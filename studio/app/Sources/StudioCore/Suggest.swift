@@ -1,0 +1,213 @@
+@_spi(Internal) import SwilChainCore
+import Foundation
+
+/// Lifecycle-aware work suggestions. Everything here is computed from the studio database and the app's repo (no agent run, no
+/// tokens): where the app stands on one OS, and the work that moves it to the next phase.
+extension AppState {
+    static let phaseLabels = ["idea": "Idea", "building": "Building the first version", "stabilizing": "Stabilizing", "testing": "Testing",
+                              "release": "Ready to release", "live": "Released", "updating": "Preparing an update"]
+    static let buildKinds = ["product", "feature", "fix"], closedStates = ["done", "cancelled", "failed"]
+
+    /// Everything the suggestions are derived from, for one app on one OS (work for all OSes counts on every OS).
+    struct LifecycleFacts {
+        var p: JSON = [:], family = "", os = "", mine: [JSON] = [], open: [JSON] = [], done: [JSON] = []
+        var steps: [JSON] = [], failing: [JSON] = [], missing: [JSON] = []
+        var needsOwner: [JSON] = [], unresolved: [JSON] = []
+        var sinceQA: [JSON] = [], sinceRelease: [JSON] = []      // finished builds after the last QA / release (newest first)
+        var built = false, qaDone = false, released = false, uploaded = false, lastDone = 0.0
+        var phase = "idea"
+    }
+
+    static func lifecycleFacts(_ slug: String, _ family: String) throws -> LifecycleFacts {
+        guard let p = try DB.project(slug) else { throw StudioError.value("unknown app \(slug)") }
+        var f = LifecycleFacts()
+        f.p = p; f.family = family; f.os = platformNames[family] ?? family
+        let work = try DB.q("SELECT w.*, json_extract(f.state,'$.qa.passed') AS qa_passed, "
+            + "json_extract(f.state,'$.verification.status') AS verification_status FROM work w LEFT JOIN wf f ON f.work_id=w.id "
+            + "WHERE w.project=? ORDER BY w.id DESC LIMIT 200", slug)
+        f.mine = work.filter { w in
+            let os = Projects.family((JSON.parse(w["payload"].str) ?? [:])["platform"].s)
+            return os.isEmpty || family.isEmpty || os == family
+        }
+        f.open = f.mine.filter { !closedStates.contains($0["state"].s) }
+        f.done = f.mine.filter { $0["state"].s == "done" }
+        f.needsOwner = f.mine.filter { ["blocked", "failed", "waiting_approval"].contains($0["state"].s) }
+        f.steps = (try platforms(p).first { $0["family"].s == family } ?? [:])["steps"].arr
+        f.failing = f.steps.filter { $0["result"].s == "fail" }
+        f.missing = f.steps.filter { $0["result"].s == "none" }
+        let kinds = f.done.map { $0["kind"].s }
+        let build = kinds.firstIndex(where: buildKinds.contains), rel = kinds.firstIndex(of: "release")
+        let qa = f.done.firstIndex { $0["kind"].s == "qa" || ($0["qa_passed"].truthy && $0["verification_status"].s == "passed") }
+        f.built = build != nil; f.qaDone = qa != nil; f.released = rel != nil
+        f.sinceQA = f.done.prefix(qa ?? f.done.count).filter { buildKinds.contains($0["kind"].s) }
+        f.sinceRelease = f.done.prefix(rel ?? f.done.count).filter { buildKinds.contains($0["kind"].s) }
+        f.lastDone = f.done.first?["updated"].dbl ?? 0
+        // A finished release item only prepared a package unless the owner approved an upload (policy "prepare", or a denial).
+        f.uploaded = try DB.one("SELECT 1 x FROM evidence WHERE project=? AND check_name LIKE 'release.%' AND kind<>'dry-run' LIMIT 1", slug) != nil
+        // A recorded failure is still unresolved when its work item gave up and no build finished after it.
+        let lastBuild = f.done.first { buildKinds.contains($0["kind"].s) }?["updated"].dbl ?? 0
+        let gaveUp = Set(f.mine.filter { ["failed", "cancelled", "blocked"].contains($0["state"].s) }.map { $0["id"].int })
+        f.unresolved = try DB.q("SELECT * FROM failures WHERE project=? AND state='open' ORDER BY id DESC LIMIT 20", slug)
+            .filter { gaveUp.contains($0["work_id"].int) && $0["ts"].dbl > lastBuild }
+        let firstOpen = f.open.contains { buildKinds.contains($0["kind"].s) }
+        if !f.built { f.phase = firstOpen ? "building" : "idea" }
+        else if !f.failing.isEmpty || !f.unresolved.isEmpty { f.phase = "stabilizing" }
+        else if f.released { f.phase = f.sinceRelease.isEmpty && !firstOpen ? "live" : "updating" }
+        else if f.qaDone && f.sinceQA.isEmpty { f.phase = "release" }
+        else { f.phase = "testing" }
+        return f
+    }
+
+    /// Where an app stands on one OS: {phase, label, summary, attention: [what waits for the owner]}.
+    public static func lifecycle(_ slug: String, _ family: String) throws -> JSON {
+        describe(try lifecycleFacts(slug, family))
+    }
+
+    static func describe(_ f: LifecycleFacts) -> JSON {
+        var parts: [String] = []
+        let checks = f.steps.count, pass = f.steps.filter { $0["result"].s == "pass" }.count
+        switch f.phase {
+        case "idea": parts.append("nothing built yet")
+        case "building": parts.append("first version in progress")
+        case "stabilizing":
+            if !f.failing.isEmpty { parts.append("\(f.failing.count) of \(checks) checks failing") }
+            if !f.unresolved.isEmpty { parts.append("\(f.unresolved.count) unresolved failure\(f.unresolved.count == 1 ? "" : "s")") }
+        case "testing": parts.append(f.qaDone ? "\(f.sinceQA.count) change\(f.sinceQA.count == 1 ? "" : "s") since the last QA" : "built, no QA pass yet")
+        case "release": parts.append("QA passed on the latest build, not released")
+        case "live": parts.append(f.uploaded ? "released, nothing changed since" : "release package prepared and nothing changed since; nothing was uploaded")
+        default: parts.append("\(f.sinceRelease.count) change\(f.sinceRelease.count == 1 ? "" : "s") since the last release")
+        }
+        if checks > 0, f.phase != "stabilizing", f.built { parts.append("\(pass) of \(checks) checks pass") }
+        if !f.open.isEmpty { parts.append("\(f.open.count) open work item\(f.open.count == 1 ? "" : "s")") }
+        let attention = f.needsOwner.prefix(3).map { "#\($0["id"].int) “\($0["title"].s.cut(60))” is \(stateWords[$0["state"].s] ?? $0["state"].s)" }
+        let label = f.phase == "live" && !f.uploaded ? "Release prepared" : phaseLabels[f.phase] ?? f.phase
+        return ["phase": J(f.phase), "label": J(label), "os": J(f.family), "uploaded": .bool(f.uploaded),
+                "summary": J("\(label): " + parts.joined(separator: ", ") + "."), "attention": J(Array(attention))]
+    }
+
+    /// The work that moves one app on one OS forward, best first, from its lifecycle phase: failing checks and unresolved failures
+    /// → fix; nothing built → first version; checks never run → verify; changes since the last QA → QA; QA'd and clean → release;
+    /// released → an update when changes piled up, features the plan deferred, a health check after a long quiet time; open GitHub
+    /// issues (via the GitHub MCP bridge); always a blank own idea last. Never repeats work that is already open.
+    /// Each is {kind, title, details, why, score, phase, start?}; queue one with enqueue (the queue_work MCP tool).
+    public static func suggestions(_ slug: String, _ family: String) throws -> [JSON] {
+        let f = try lifecycleFacts(slug, family)
+        let p = f.p, os = f.os, name = p["name"].s, onOS = os.isEmpty ? "" : " on \(os)"
+        let openTitles = Set(f.open.map { $0["title"].s.lowercased() }), openKinds = Set(f.open.map { $0["kind"].s })
+        var out: [JSON] = []
+        func add(_ score: Int, _ kind: String, _ title: String, _ details: String, _ why: String, start: String = "") {
+            guard !openTitles.contains(title.lowercased()), !out.contains(where: { $0["title"].s.lowercased() == title.lowercased() }) else { return }
+            var s: JSON = ["kind": J(kind), "title": J(title), "details": J(details), "why": J(why), "score": .int(score), "phase": J(f.phase)]
+            if !start.isEmpty { s["start"] = J(start) }
+            out.append(s)
+        }
+        let busy = f.open.first { $0["state"].s == "running" }.map { " Work #\($0["id"].int) is running and may already cover this." } ?? ""
+        for s in f.failing {
+            add(100, "fix", "Fix \(s["label"].s.lowercased())\(onOS)", "Make the \(s["label"].s) check pass\(onOS). Last result: \(s["note"].s)",
+                "\(s["label"].s) is failing." + busy)
+        }
+        for fl in f.unresolved.prefix(3) {
+            let check = firstNonEmpty(fl["check_name"].s, "failure \(fl["id"].int)")
+            add(90, "fix", "Fix \(check)".cut(90), "Work #\(fl["work_id"].int) gave up on this. Symptoms: \(fl["symptoms"].s.cut(600))"
+                + (fl["next_action"].s.isEmpty ? "" : "\nSuggested next step: \(fl["next_action"].s.cut(300))"),
+                "Work #\(fl["work_id"].int) stopped without fixing it")
+        }
+        let clean = f.failing.isEmpty && f.unresolved.isEmpty
+        if !f.built {
+            if !f.open.contains(where: { buildKinds.contains($0["kind"].s) }) {
+                add(80, "feature", "Build the first version of \(name)", "Implement the core user flow\(onOS). Keep the first version to the requested behavior.",
+                    "Build and test the first version directly")
+                add(70, "product", "Research and plan \(name) before building", "Research the market, then plan and build the smallest shippable version of \(name)\(onOS).",
+                    "Compare the market and review the scope before implementation")
+            }
+        } else {
+            let changes = { (w: [JSON]) in w.prefix(5).map { "#\($0["id"].int) \($0["title"].s.cut(60))" }.joined(separator: "; ") }
+            if !f.missing.isEmpty, f.failing.isEmpty, !openKinds.contains("qa") {
+                add(f.qaDone && f.sinceQA.isEmpty ? 65 : 72, "qa", "Run the remaining checks\(onOS)", "Run the checks that have no result yet\(onOS): "
+                    + f.missing.map { $0["label"].s }.joined(separator: "; ") + ". Then test the build and file what fails.",
+                    "\(f.missing.count) of \(f.steps.count) checks never ran", start: "verify")
+            }
+            if !f.sinceQA.isEmpty, !openKinds.contains("qa") {
+                add(clean ? 75 : 60, "qa", "QA pass\(onOS)", "Test the latest build of \(name)\(onOS); file what fails. Changes since the last QA: \(changes(f.sinceQA)).",
+                    f.qaDone ? "\(f.sinceQA.count) change\(f.sinceQA.count == 1 ? "" : "s") since the last QA" : "Latest build has no QA after it")
+            }
+            if f.qaDone, f.sinceQA.isEmpty, clean, !openKinds.contains("release"), !f.released || !f.sinceRelease.isEmpty {
+                add(70, "release", f.released ? "Release an update of \(name)\(onOS)" : "Release \(name)\(onOS)",
+                    "Package, sign and prepare \(name) for release\(onOS)." + (f.released ? " Changes since the last release: \(changes(f.sinceRelease))." : ""),
+                    f.released ? "\(f.sinceRelease.count) QA'd change\(f.sinceRelease.count == 1 ? "" : "s") not released yet" : "QA passed, not released yet")
+            }
+            for item in deferredScope(p).prefix(f.released ? 3 : 1) {
+                add(f.released ? 50 : 35, "feature", item.cut(90), "The product plan left this out of the first version: \(item)", "Deferred in the product plan")
+            }
+            let quiet = f.lastDone > 0 ? Int((now() - f.lastDone) / 86400) : 0
+            if f.released, f.open.isEmpty, quiet >= 30 {
+                add(40, "qa", "Health check of \(name)\(onOS)", "Nothing changed for \(quiet) days. Build and test \(name)\(onOS) with the current Xcode and SDK; "
+                    + "file what broke or is deprecated.", "No finished work for \(quiet) days", start: "verify")
+            }
+        }
+        let titled = Set(try DB.q("SELECT title FROM work WHERE project=?", slug).map { $0["title"].s.lowercased() })
+        for fu in try DB.kvGet(followUpKey(slug)).arr where !titled.contains(fu["title"].s.lowercased()) {
+            add(["P0": 88, "P1": 78, "P2": 50][fu["severity"].s] ?? 40, "fix", fu["title"].s,
+                fu["detail"].s + (fu["file"].s.isEmpty ? "" : "\nFile: \(fu["file"].s)"), "QA of work #\(fu["work"].int) found this outside that change")
+        }
+        for i in githubIssues(p) {
+            let bug = i["labels"].arr.contains { firstNonEmpty($0["name"].s, $0.s).lowercased().contains("bug") }
+            let enhancement = i["labels"].arr.contains { ["enhancement", "feature"].contains(firstNonEmpty($0["name"].s, $0.s).lowercased()) }
+            add(bug ? 85 : 55, enhancement && !bug ? "feature" : "fix", i["title"].s.cut(90), "GitHub issue #\(i["number"].int): \(i["body"].s.cut(600))",
+                "Open GitHub issue #\(i["number"].int)")
+        }
+        out.sort { $0["score"].int > $1["score"].int }           // stable enough: equal scores keep no promised order
+        out.append(["kind": "feature", "title": "", "details": "", "why": "Your own idea", "score": 0, "phase": J(f.phase)])
+        return out
+    }
+
+    static func followUpKey(_ slug: String) -> String { "qa_followups.\(slug)" }
+
+    /// Save QA findings that were outside their change as follow-up suggestions for the app: newest 20 kept; one is no longer
+    /// offered once any work item has its title.
+    static func addFollowUps(_ slug: String, _ work: Int, _ findings: [JSON]) throws {
+        var list = try DB.kvGet(followUpKey(slug)).arr
+        for f in findings {
+            let title = ("Follow-up: " + f["title"].s).cut(90)
+            list.removeAll { $0["title"].s.lowercased() == title.lowercased() }
+            list.insert(["title": J(title), "severity": f["severity"], "detail": J(f["detail"].s.cut(500)), "file": f["file"], "work": .int(work)], at: 0)
+        }
+        try DB.kvSet(followUpKey(slug), .array(Array(list.prefix(20))))
+    }
+
+    /// Features the newest product plan (docs/plan/work-N.json in the app's folder) left out of the first version.
+    static func deferredScope(_ p: JSON) -> [String] {
+        let fm = FileManager.default
+        for root in [p["workdir"].s, p["repo"].s] where !root.isEmpty {
+            let dir = Files.join(root, "docs/plan")
+            let plans = ((try? fm.contentsOfDirectory(atPath: dir)) ?? []).compactMap { n -> (Int, String)? in
+                guard n.hasPrefix("work-"), n.hasSuffix(".json"), let id = Int(n.dropFirst(5).dropLast(5)) else { return nil }
+                return (id, n)
+            }.sorted { $0.0 > $1.0 }
+            for (_, n) in plans {
+                if let j = Files.read(Files.join(dir, n)).flatMap(JSON.parse), !j["out_of_scope"].strings.isEmpty {
+                    return j["out_of_scope"].strings.map { $0.trimmed }.filter { !$0.isEmpty }
+                }
+            }
+            if !plans.isEmpty { return [] }
+        }
+        return []
+    }
+
+    /// Lifecycle and suggestions for an app: one OS, or every OS it builds for when `family` is empty (each suggestion then says its os).
+    public static func advise(_ slug: String, _ family: String = "") throws -> JSON {
+        guard let p = try DB.project(slug) else { throw StudioError.value("unknown app \(slug)") }
+        let fams = family.isEmpty ? Array(NSOrderedSet(array: p["platforms"].strings.map(Projects.family)).array as? [String] ?? []) : [Projects.family(family)]
+        var life: [JSON] = [], all: [JSON] = []
+        for fam in fams.isEmpty ? [""] : fams {
+            life.append(try lifecycle(slug, fam))
+            for var s in try suggestions(slug, fam) where !s["title"].s.isEmpty {
+                // Work that is not about one OS (first version, issues, deferred features) is listed once.
+                if all.contains(where: { $0["title"].s == s["title"].s }) { continue }
+                s["os"] = J(fam); all.append(s)
+            }
+        }
+        all.sort { $0["score"].int > $1["score"].int }
+        return ["app": J(slug), "lifecycle": .array(life), "suggestions": .array(all)]
+    }
+}

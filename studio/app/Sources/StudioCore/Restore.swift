@@ -1,0 +1,107 @@
+// Restore points: a guard rail for the studio improving itself (and any repo the owner wants to protect).
+//
+// A restore point = (1) the repo's working tree, uncommitted and untracked files included, saved as a commit under
+// tag `restore/<name>` without touching the checkout, index or branch; (2) a copy of the installed Game Studio.app;
+// (3) a consistent copy of studio.db (VACUUM INTO) and config.json. Kept in $GAME_STUDIO_HOME/backups/<name>/.
+// Restoring first saves the current state as a new point, so every restore can itself be undone.
+// For the studio's own repo (one holding studio/app/Package.swift) the scheduler saves an automatic point before
+// each work item; the newest `keepAuto` automatic points are kept.
+@_spi(Internal) import SwilChainCore
+import Foundation
+
+public enum Restore {
+    static let keepAuto = 5
+    static func dir() -> String { Files.join(Config.gsHome(), "backups") }
+    static func installedApp() -> String { Files.join(NSHomeDirectory(), "Applications", "Game Studio.app") }
+
+    /// The studio's own source repo (the toolkit), so changes to it are protected before they happen.
+    public static func isSelf(_ repo: String) -> Bool { Files.exists(Files.join(repo, "studio", "app", "Package.swift")) }
+
+    static func gitRoot(_ path: String) throws -> String {
+        let r = Sh.run(["git", "-C", path, "rev-parse", "--show-toplevel"])
+        guard r.ok, !r.out.trimmed.isEmpty else { throw StudioError.value("\(path) is not a git repo") }
+        return r.out.trimmed
+    }
+
+    /// Save a restore point. Returns its metadata.
+    @discardableResult
+    public static func save(repo: String, note: String = "", auto: Bool = false, push: Bool = false, withApp: Bool = true) throws -> JSON {
+        let root = try gitRoot(repo)
+        let name = fmtTime(now(), "yyyyMMdd-HHmmss") + "-" + randomHex(2)
+        // snapshot into a private index so the owner's index and files stay as they are
+        let idx = Files.join(NSTemporaryDirectory(), "gs-restore-\(name).idx")
+        defer { try? FileManager.default.removeItem(atPath: idx) }
+        let env = ProcessInfo.processInfo.environment.merging(["GIT_INDEX_FILE": idx]) { $1 }
+        let hasHead = Sh.run(["git", "-C", root, "rev-parse", "--verify", "-q", "HEAD"]).ok
+        for args in [hasHead ? ["read-tree", "HEAD"] : ["read-tree", "--empty"], ["add", "-A"]] {
+            let r = Sh.run(["git", "-C", root] + args, env: env)
+            if !r.ok { throw StudioError.runtime("git \(args[0]): \(r.err.trimmed.cut(200))") }
+        }
+        let tree = Sh.run(["git", "-C", root, "write-tree"], env: env).out.trimmed
+        let msg = "restore point \(name)" + (note.isEmpty ? "" : ": \(note)")
+        let ct = Sh.run(["git", "-C", root, "commit-tree", tree] + (hasHead ? ["-p", "HEAD"] : []) + ["-m", msg])
+        guard ct.ok else { throw StudioError.runtime("git commit-tree: \(ct.err.trimmed.cut(200))") }
+        let commit = ct.out.trimmed, tag = "restore/\(name)"
+        try Git.check(root, "tag", tag, commit)
+
+        let d = Files.join(dir(), name)
+        try Files.mkdir(d)
+        var saved: [String] = ["code"]
+        if withApp, Files.exists(installedApp()), Sh.run(["ditto", installedApp(), Files.join(d, "Game Studio.app")]).ok { saved.append("app") }
+        if (try? DB.x("VACUUM INTO ?", Files.join(d, "studio.db"))) != nil { saved.append("data") }
+        if let c = Files.read(Files.join(Config.home(), "config.json")) { try Files.write(Files.join(d, "config.json"), c); saved.append("config") }
+        var pushed = false
+        if push { pushed = Sh.run(["git", "-C", root, "push", "-q", "origin", "refs/tags/\(tag)"]).ok }
+        let meta: JSON = ["name": J(name), "note": J(note), "repo": J(root), "tag": J(tag), "commit": J(commit),
+                          "branch": J(Git.run(root, "branch", "--show-current")), "head": J(hasHead ? Git.head(root) : ""),
+                          "dirty": .bool(!Git.changed(root).isEmpty), "auto": .bool(auto), "saved": J(saved), "pushed": .bool(pushed), "at": .double(now())]
+        try Files.write(Files.join(d, "meta.json"), meta.dump(indent: 1))
+        try? DB.audit("restore.saved", project: nil, ["name": J(name), "repo": J(root), "auto": .bool(auto)])
+        if auto { prune(root) }
+        return meta
+    }
+
+    public static func list() -> [JSON] {
+        Files.ls(dir()).compactMap { n in Files.read(Files.join(dir(), n, "meta.json")).flatMap { JSON.parse($0) } }
+            .sorted { $0["at"].dbl == $1["at"].dbl ? $0["name"].s > $1["name"].s : $0["at"].dbl > $1["at"].dbl }
+    }
+
+    static func prune(_ repo: String) {
+        for m in list().filter({ $0["auto"].truthy && $0["repo"].s == repo }).dropFirst(keepAuto) {
+            _ = Git.run(repo, "tag", "-d", m["tag"].s)
+            try? FileManager.default.removeItem(atPath: Files.join(dir(), m["name"].s))
+        }
+    }
+
+    /// Put a restore point back: code (checkout returns to that state; edits that were uncommitted come back uncommitted),
+    /// the installed app, and with `data` the studio database and config (quit the app first). Saves the current state first.
+    public static func restore(_ name: String, code: Bool = true, app: Bool = true, data: Bool = false) throws -> (JSON, [String]) {
+        guard let m = list().first(where: { $0["name"].s == name || $0["tag"].s == name }) else { throw StudioError.value("no restore point \(name) (studio restore list)") }
+        let d = Files.join(dir(), m["name"].s), repo = m["repo"].s
+        let before = try save(repo: repo, note: "before restoring \(m["name"].s)", withApp: app)
+        var done: [String] = ["current state saved as \(before["name"].s) (restore it to undo)"]
+        if code {
+            let branch = m["branch"].s
+            if !branch.isEmpty, Git.run(repo, "branch", "--show-current") != branch { try Git.check(repo, "checkout", "-q", branch) }
+            try Git.check(repo, "reset", "-q", "--hard", m["commit"].s)
+            if !m["head"].s.isEmpty { try Git.check(repo, "reset", "-q", "--mixed", "HEAD~1") }  // snapshot's own commit → uncommitted edits again
+            done.append("code: \(repo) at \(m["head"].s.isEmpty ? m["commit"].s : m["head"].s)\(m["dirty"].truthy ? " + uncommitted edits" : "")")
+        }
+        if app, Files.exists(Files.join(d, "Game Studio.app")) {
+            _ = Sh.run(["rm", "-rf", installedApp()])
+            try Files.mkdir(Files.join(NSHomeDirectory(), "Applications"))
+            guard Sh.run(["ditto", Files.join(d, "Game Studio.app"), installedApp()]).ok else { throw StudioError.runtime("could not copy the app back") }
+            done.append("app: \(installedApp()) restored (quit and reopen it)")
+        }
+        if data {
+            for f in ["studio.db", "config.json"] where Files.exists(Files.join(d, f)) {
+                let dst = Files.join(Config.home(), f)
+                for ext in ["-wal", "-shm"] where f == "studio.db" { try? FileManager.default.removeItem(atPath: dst + ext) }
+                _ = Sh.run(["cp", Files.join(d, f), dst])
+            }
+            done.append("data: studio.db and config.json restored")
+        }
+        try? DB.audit("restore.applied", project: nil, ["name": J(m["name"].s), "code": .bool(code), "app": .bool(app), "data": .bool(data)])
+        return (m, done)
+    }
+}

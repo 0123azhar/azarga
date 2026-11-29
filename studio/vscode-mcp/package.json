@@ -1,0 +1,15 @@
+{
+  "name": "studio-mcp",
+  "displayName": "Game Studio MCP",
+  "description": "VS Code's language features (diagnostics, symbols, definitions, references, hover, open editors) as an MCP server for the game studio and VS Code chat.",
+  "version": "0.2.0",
+  "publisher": "game-studio",
+  "license": "MIT",
+  "engines": { "vscode": "^1.99.0" },
+  "categories": ["AI", "Other"],
+  "main": "./extension.js",
+  "activationEvents": ["onStartupFinished"],
+  "contributes": {
+    "mcpServerDefinitionProviders": [{ "id": "game-studio.vscode", "label": "VS Code (Game Studio)" }]
+  }
+}

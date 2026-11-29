@@ -1,0 +1,101 @@
+{
+  "capabilities": {
+    "extendedAgentCard": false,
+    "pushNotifications": false,
+    "streaming": false
+  },
+  "defaultInputModes": [
+    "text/plain",
+    "application/json"
+  ],
+  "defaultOutputModes": [
+    "text/plain"
+  ],
+  "description": "Autonomous product studio on the owner's Mac that plans, builds, tests and ships Apple-platform apps and games.",
+  "name": "Game Studio",
+  "securityRequirements": [
+    {
+      "schemes": {
+        "studio": {
+          "list": [
+            "studio"
+          ]
+        }
+      }
+    }
+  ],
+  "securitySchemes": {
+    "studio": {
+      "oauth2SecurityScheme": {
+        "flows": {
+          "authorizationCode": {
+            "authorizationUrl": "https://studio.example/authorize",
+            "pkceRequired": true,
+            "refreshUrl": "https://studio.example/token",
+            "scopes": {
+              "studio": "Run the studio as its owner"
+            },
+            "tokenUrl": "https://studio.example/token"
+          }
+        },
+        "oauth2MetadataUrl": "https://studio.example/.well-known/oauth-authorization-server"
+      }
+    }
+  },
+  "skills": [
+    {
+      "description": "Ask or instruct the studio in plain language: what it is doing, queue and steer work, apps, models, usage, restore points, sync. It acts only through the studio's owner tools; release, signing and upload approvals stay with the owner.",
+      "examples": [
+        "What is the studio working on?",
+        "Queue a fix for the crash on launch in MyGame",
+        "Which models are close to their quota?"
+      ],
+      "id": "studio-agent",
+      "inputModes": [
+        "text/plain"
+      ],
+      "name": "Studio agent",
+      "outputModes": [
+        "text/plain"
+      ],
+      "tags": [
+        "studio",
+        "apps",
+        "games",
+        "xcode",
+        "godot"
+      ]
+    },
+    {
+      "description": "Run one owner tool directly with a data part {\"tool\": NAME, \"args\": {...}}. GET /api/v1/actions lists the tools and their input schemas.",
+      "examples": [
+        "{\"tool\": \"list_work\", \"args\": {\"app\": \"MyGame\"}}"
+      ],
+      "id": "owner-tool",
+      "inputModes": [
+        "application/json"
+      ],
+      "name": "Owner tool call",
+      "outputModes": [
+        "text/plain"
+      ],
+      "tags": [
+        "tools",
+        "automation"
+      ]
+    }
+  ],
+  "supportedInterfaces": [
+    {
+      "protocolBinding": "JSONRPC",
+      "protocolVersion": "1.0",
+      "url": "https://studio.example/a2a"
+    },
+    {
+      "protocolBinding": "JSONRPC",
+      "protocolVersion": "0.3",
+      "url": "https://studio.example/a2a"
+    }
+  ],
+  "version": "1"
+}

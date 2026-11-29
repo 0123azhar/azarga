@@ -1,0 +1,27 @@
+{
+	// The same commands as in Terminal (studio/README.md, "Developing the studio"). The local task finds
+	// ../swilchain or ../swilchain-public itself (check.sh local); the pinned task removes SWILCHAIN_PATH so Studio builds against Package.resolved even if VS Code inherited one.
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Test with local SwilChain",
+			"detail": "SwilChain tests in ../swilchain or ../swilchain-public, then Studio tests built against that checkout (Package.resolved must stay unchanged)",
+			"type": "process",
+			"command": "${workspaceFolder}/studio/app/check.sh",
+			"args": ["local"],
+			"options": { "cwd": "${workspaceFolder}" },
+			"group": "test",
+			"problemMatcher": []
+		},
+		{
+			"label": "Verify pinned release",
+			"detail": "Studio tests against the SwilChain release pinned in studio/app/Package.resolved, with SWILCHAIN_PATH unset",
+			"type": "process",
+			"command": "/usr/bin/env",
+			"args": ["-u", "SWILCHAIN_PATH", "${workspaceFolder}/studio/app/check.sh", "pinned"],
+			"options": { "cwd": "${workspaceFolder}" },
+			"group": "test",
+			"problemMatcher": []
+		}
+	]
+}

@@ -1,0 +1,54 @@
+{
+	// Studio and the SwilChain framework side by side. Clone github.com/0123azhar/swilchain-public next to this repo (../swilchain-public).
+	// The Swift launch configurations below use the workspace folder names.
+	// Tasks (Terminal > Run Task): "Test with local SwilChain" and "Verify pinned release" (.vscode/tasks.json).
+	"folders": [
+		{ "name": "game-producer", "path": "." },
+		{ "name": "swilchain-public", "path": "../swilchain-public" }
+	],
+	"settings": {},
+	"launch": {
+		"configurations": [
+			{
+				"type": "swift",
+				"request": "launch",
+				"args": [],
+				"cwd": "${workspaceFolder:game-producer}/studio/app",
+				"name": "Debug studio (game-producer/studio/app)",
+				"target": "studio",
+				"configuration": "debug",
+				"preLaunchTask": "swift: Build Debug studio (game-producer/studio/app)"
+			},
+			{
+				"type": "swift",
+				"request": "launch",
+				"args": [],
+				"cwd": "${workspaceFolder:game-producer}/studio/app",
+				"name": "Release studio (game-producer/studio/app)",
+				"target": "studio",
+				"configuration": "release",
+				"preLaunchTask": "swift: Build Release studio (game-producer/studio/app)"
+			},
+			{
+				"type": "swift",
+				"request": "launch",
+				"args": [],
+				"cwd": "${workspaceFolder:game-producer}/studio/app",
+				"name": "Debug StudioApp (game-producer/studio/app)",
+				"target": "StudioApp",
+				"configuration": "debug",
+				"preLaunchTask": "swift: Build Debug StudioApp (game-producer/studio/app)"
+			},
+			{
+				"type": "swift",
+				"request": "launch",
+				"args": [],
+				"cwd": "${workspaceFolder:game-producer}/studio/app",
+				"name": "Release StudioApp (game-producer/studio/app)",
+				"target": "StudioApp",
+				"configuration": "release",
+				"preLaunchTask": "swift: Build Release StudioApp (game-producer/studio/app)"
+			}
+		]
+	}
+}

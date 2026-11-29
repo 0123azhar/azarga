@@ -1,0 +1,93 @@
+[
+  {
+    "args": [
+      "/usr/bin/env",
+      "GEMINI_CLI_SYSTEM_SETTINGS_PATH=<tmp>/studio-gemini-<hex>/settings.json",
+      "/usr/local/bin/gemini",
+      "-p",
+      "You are the engineer.\n\nFix the crash on launch\n\nReturn only valid JSON matching this schema:\n{\"additionalProperties\":false,\"properties\":{\"summary\":{\"type\":\"string\"}},\"required\":[\"summary\"],\"type\":\"object\"}",
+      "--output-format",
+      "stream-json",
+      "--model",
+      "",
+      "--approval-mode",
+      "yolo"
+    ],
+    "cwd": "/tmp/demo",
+    "result": {
+      "cost_usd": null,
+      "data": {
+        "summary": "fixed the crash"
+      },
+      "error": "",
+      "model": "",
+      "needs_auth": false,
+      "ok": true,
+      "provider": "gemini",
+      "resets_at": null,
+      "retries": [],
+      "session_id": "G1",
+      "text": "{\"summary\": \"fixed the crash\"}",
+      "throttled": false,
+      "tools": [
+        {
+          "ended": true,
+          "error": null,
+          "name": "read_file",
+          "started": true
+        }
+      ],
+      "usage": {
+        "cached": 100,
+        "input": 900,
+        "output": 40
+      }
+    },
+    "sessions": [
+      "G1"
+    ],
+    "stdin": "",
+    "timeout_s": 1800.0
+  },
+  {
+    "args": [
+      "/usr/bin/env",
+      "GEMINI_CLI_SYSTEM_SETTINGS_PATH=<tmp>/studio-gemini-<hex>/settings.json",
+      "/usr/local/bin/gemini",
+      "-p",
+      "Reply OK",
+      "--output-format",
+      "stream-json",
+      "--model",
+      "",
+      "--approval-mode",
+      "yolo",
+      "--resume",
+      "R1"
+    ],
+    "cwd": "/tmp/demo",
+    "result": {
+      "cost_usd": null,
+      "data": null,
+      "error": "Please sign in with Google to continue",
+      "model": "",
+      "needs_auth": true,
+      "ok": false,
+      "provider": "gemini",
+      "resets_at": null,
+      "retries": [],
+      "session_id": "R1",
+      "text": "",
+      "throttled": false,
+      "tools": [],
+      "usage": {
+        "cached": 0,
+        "input": 0,
+        "output": 0
+      }
+    },
+    "sessions": [],
+    "stdin": "",
+    "timeout_s": 90.0
+  }
+]

@@ -1,0 +1,320 @@
+// Proof gate: per-criterion evidence, hardware runs with runtime probes, the evidence audit, per-check owner answers and the
+// learned stages. Hardware is simulated through kv `sim_device_run` (workflow.checks = sim).
+@_spi(Internal) import SwilChainCore
+import Foundation
+import XCTest
+@testable import StudioCore
+
+final class ProofTests: WorkflowBase {
+    func state(_ w: Int) throws -> JSON { try XCTUnwrap(JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", w)!["state"].s)) }
+
+    /// What the scheduler does with a blocked run, so the item shows up among the owner's decisions.
+    func markBlocked(_ w: Int) throws { try DB.workSet(w, ["state": "blocked", "blocker": try state(w)["blocked"].s]) }
+
+    let camera: JSON = ["instructions": "Show the camera preview", "acceptance": ["Camera preview shows the live feed"]]
+
+    func testDeviceAssertionsReachRepairDespiteSigningTextInLog() {
+        let log = "Device \"iPad\" isn't registered in your developer account."
+        let failures = ["testDisable(): XCTAssertTrue failed - alarm remained scheduled",
+                        "testRearm(): XCTAssertNil failed - fallback was used"]
+        XCTAssertFalse(Apple.blockerOf(log).isEmpty)
+        XCTAssertTrue(Apple.blockerOf(log, tests: ["failed": 2, "failures": J(failures)]).isEmpty)
+        let findings = DeviceRun.findings(["result": "fail", "test_failures": J(failures)])
+        XCTAssertEqual(findings.map { $0["detail"].s }, failures)
+    }
+
+    func testLaterBuildKeepsCandidateTestEvidence() throws {
+        let wid = try Projects.enqueue(slug, "fix", "Check sorting")
+        let work = try XCTUnwrap(DB.work(wid))
+        let report: JSON = ["acceptance_checks": [["criterion": "AC1: Sort entries", "passed": true]]]
+        func evidence(_ kind: String, _ check: String, _ result: String) throws {
+            try DB.x("INSERT INTO evidence(project,work_id,commit_sha,kind,check_name,target,result) VALUES(?,?,?,?,?,?,?)",
+                     slug, wid, "candidate", kind, check, kind, result)
+        }
+        func ledger() throws -> JSON { try Proof.ledger(work, criteria: ["Sort entries"], report: report, candidate: "candidate") }
+        try evidence("simulator", "test", "fail")
+        try evidence("build-only", "build", "pass")
+        XCTAssertFalse(try ledger()["checks_pass"].truthy)
+        try evidence("simulator", "test", "pass")
+        try evidence("build-only", "build", "pass")
+        XCTAssertTrue(try ledger()["items"][0]["proof"]["automated"].s.contains("simulator test"))
+    }
+
+    /// Work 23: AC2 lacked only automated proof (QA did not pass it). The owner answered "Works", but that could never count and
+    /// no check was offered for it, so the item stayed blocked on "AC2 (owner confirms)" forever.
+    func testOwnerConfirmsSettlesACriterionMissingOnlyAutomatedProof() throws {
+        Config.set("learn.needs.enabled", false)
+        defer { Config.set("learn.needs.enabled", true) }
+        let wid = try Projects.enqueue(slug, "fix", "Clear the legacy request")
+        let work = try XCTUnwrap(DB.work(wid))
+        let report: JSON = ["acceptance_checks": [["criterion": J("AC1: \(Self.ac2)"), "passed": false, "method": "simulator", "evidence": "needs AlarmKit"]]]
+        func evidence(_ kind: String, _ check: String, _ result: String) throws {
+            try DB.x("INSERT INTO evidence(project,work_id,commit_sha,kind,check_name,target,result) VALUES(?,?,?,?,?,?,?)",
+                     slug, wid, "candidate", kind, check, kind, result)
+        }
+        func ledger() throws -> JSON { try Proof.ledger(work, criteria: [Self.ac2], report: report, candidate: "candidate") }
+        try evidence("simulator", "test", "pass")
+        try evidence("real-device", "install+launch", "pass")
+        XCTAssertEqual(try ledger()["items"][0]["missing"], J(["automated"]))
+        XCTAssertEqual(Proof.quickChecks(try ledger()).map { $0["id"].s }, ["AC1"], "the owner is offered the check")
+        try evidence("owner-observed", "AC1", "pass")
+        let done = try ledger()
+        XCTAssertTrue(done["proven"].truthy, done.dump())
+        XCTAssertTrue(try ledger()["items"][0]["proof"]["automated"].s.hasPrefix("owner confirms"))
+    }
+
+    func testPassingProbeOnHardwareProvesTheCriterionWithoutTheOwner() throws {
+        try DB.kvSet("sim_device_run", [["result": "pass", "probes": [["id": "AC1", "pass": true, "detail": "preview frames at 30 fps"]]]])
+        let w = try Projects.enqueue(slug, "feature", "Camera preview", payload: camera)
+        let out = try Workflow.run(w)
+        XCTAssertEqual(out["verification"]["status"].s, "passed", out.dump())
+        XCTAssertEqual(out["device_run"]["result"].s, "pass")
+        XCTAssertNotNil(try steps(w)["audit:0"], "probe-made proof is audited by an independent agent")
+        XCTAssertEqual(try count("SELECT COUNT(*) n FROM evidence WHERE work_id=? AND kind='runtime' AND check_name='AC1' AND result='pass' AND commit_sha=?",
+                                 w, out["candidate_sha"].s), 1)
+        XCTAssertEqual(try count("SELECT COUNT(*) n FROM evidence WHERE work_id=? AND kind='owner-observed'", w), 0)
+        let lines = Proof.lines(try Proof.report(w)).joined(separator: "\n")
+        XCTAssertTrue(lines.contains("AC1 proven") && lines.contains("real-device: probe"), lines)
+    }
+
+    func testCrashOnHardwareIsDebuggedAndTheProvenFixBecomesALesson() throws {
+        Config.set("proof.audit", "off")
+        try DB.kvSet("sim_device_run", [["result": "fail", "crash": "EXC_BAD_ACCESS SIGSEGV at App`CameraModel.start()",
+                                          "probes": [["id": "AC1", "pass": false, "detail": "capture session never started"]]],
+                                         ["result": "pass", "probes": [["id": "AC1", "pass": true, "detail": "frames arriving"]]]])
+        let w = try Projects.enqueue(slug, "feature", "Camera preview", payload: camera)
+        let out = try Workflow.run(w)
+        XCTAssertEqual(out["verification"]["status"].s, "passed", out.dump())
+        XCTAssertNotNil(try steps(w)["debug:1"])
+        XCTAssertEqual(try count("SELECT COUNT(*) n FROM evidence WHERE work_id=? AND kind='real-device' AND check_name='crash' AND result='fail'", w), 1)
+        let lessons = try Lessons.list(slug)
+        XCTAssertTrue(lessons.contains { $0["text"].s.contains("Symptom (device)") && $0["text"].s.contains("Proven by: ran") }, "\(lessons)")
+        XCTAssertTrue(try DB.kvGet(Learn.examplesKey).arr.contains { $0["src"].s == "device" && $0["t"].s == "Camera preview shows the live feed" })
+    }
+
+    func testOneOwnerAnswerCoversAllDisplayedChecks() throws {
+        let criteria = (1...4).map { "The alarm rings on time for preset \($0)" }
+        let w = try Projects.enqueue(slug, "feature", "Add presets", payload: ["acceptance": J(criteria)])
+        assertBlocked(w)
+        try markBlocked(w)
+        let before = try steps(w)
+        let item = try XCTUnwrap(try Decide.items().first { $0["work"]["id"].int == w })
+        for c in criteria { XCTAssertTrue(item["text"].s.contains(c)) }
+        XCTAssertEqual(try state(w)["verification"]["ids"].strings, ["AC1", "AC2", "AC3", "AC4"])
+        _ = try Decide.apply(item, Decide.verified, actor: "test")
+        XCTAssertEqual(try Workflow.run(w)["verification"]["status"].s, "passed")
+        XCTAssertEqual(try steps(w), before)
+    }
+
+    /// Missing proof no longer starts debug rounds, but a check that still fails at the candidate is a defect: it must not end
+    /// as an owner checklist that no answer can settle ("owner confirms" needs passing checks).
+    func testChecksStillFailingAtTheCandidateGoToDebugNotTheOwner() throws {
+        let w = try Projects.enqueue(slug, "feature", "Sort entries", payload: ["acceptance": ["Entries are sorted by name"]])
+        let done = try Workflow.run(w)
+        XCTAssertEqual(done["verification"]["status"].s, "passed")
+        let candidate = done["candidate_sha"].s
+        try DB.x("INSERT INTO evidence(ts,project,work_id,kind,check_name,target,result,summary,commit_sha) VALUES(?,?,?,?,?,?,?,?,?)",
+                 now(), slug, w, "simulated", "xcode.test", "sim", "fail", "simulated check: fail", candidate)
+        var st = try state(w)
+        st["gate_checks"] = J(candidate)                          // the gate already ran the checks at this commit
+        st["verification"] = .null
+        try Workflow.save(w, "acceptance_gate", st)
+        _ = try? Workflow.run(w)
+        let keys = try steps(w).keys.sorted()
+        XCTAssertTrue(keys.contains { $0.hasPrefix("debug") }, keys.joined(separator: ","))
+        XCTAssertNotEqual(try state(w)["verification"]["status"].s, "human-needed")
+    }
+
+    func testOwnerAnswersEachQuickCheckSeparately() throws {
+        let w = try Projects.enqueue(slug, "fix", "Wake-up alarm", payload: ["instructions": "Fix the wake-up alarm", "acceptance": [
+            "The alarm rings at the set time while the phone is locked", "The notification banner appears on the lock screen", "Snooze length is saved in settings"]])
+        assertBlocked(w)
+        XCTAssertEqual(try state(w)["verification"]["ids"].strings, ["AC1", "AC2"])
+        XCTAssertTrue((try DB.work(w)?["next_action"].s ?? "").contains("2. [AC2] The notification banner appears on the lock screen"))
+        try markBlocked(w)
+        let item = try XCTUnwrap(try Decide.items().first { $0["work"]["id"].int == w })
+        let fails = try XCTUnwrap(item["options"].strings.first { $0.hasPrefix(Decide.failsPrefix + "AC2") })
+        XCTAssertTrue(try Decide.apply(item, fails, actor: "test").contains("AC2 still fails"))
+        XCTAssertEqual(try count("SELECT COUNT(*) n FROM evidence WHERE work_id=? AND kind='owner-observed' AND check_name='AC1' AND result='pass'", w), 1)
+        XCTAssertEqual(try count("SELECT COUNT(*) n FROM evidence WHERE work_id=? AND kind='owner-observed' AND check_name='AC2' AND result='fail'", w), 1)
+        assertBlocked(w)                                          // debugged, then asked again: the old answers were for the old commit
+        XCTAssertNotNil(try steps(w)["debug:1"])
+        XCTAssertEqual(try state(w)["verification"]["ids"].strings, ["AC1", "AC2"])
+        try Workflow.ownerVerification(w, passed: true, actor: "test")
+        XCTAssertEqual(try Workflow.run(w)["verification"]["status"].s, "passed")
+    }
+
+    /// Work 22: the owner verified on the phone, but the run was stopped by the token budget, so only retry/cancel were offered.
+    /// Works / Fails ACn are offered whatever the block reason, and owner proof that completes the ledger closes the work at the
+    /// zero-token gate: no device run, no audit, no other model step.
+    func testOwnerCanAnswerChecksWhenBlockedForAnotherReasonAndThatClosesTheWork() throws {
+        Config.set("proof.audit", "always")
+        let w = try Projects.enqueue(slug, "fix", "Wake-up alarm", payload: ["instructions": "Fix the wake-up alarm", "acceptance": [
+            "The alarm rings at the set time while the phone is locked", "The notification banner appears on the lock screen"]])
+        assertBlocked(w)
+        var st = try state(w)
+        st["blocked"] = "token budget: work #\(w) used its 400k-token limit"
+        st["audit"] = .null                                       // stopped before its audit
+        try DB.x("UPDATE wf SET state=? WHERE work_id=?", st.dump(), w)
+        try markBlocked(w)
+        let before = try DB.q("SELECT key FROM steps WHERE work_id=?", w).count
+        let item = try XCTUnwrap(try Decide.items().first { $0["work"]["id"].int == w })
+        let opts = item["options"].strings
+        XCTAssertEqual(opts.first, Decide.verified, "\(opts)")
+        XCTAssertTrue(opts.contains { $0.hasPrefix(Decide.failsPrefix + "AC2") } && opts.contains(Decide.retry) && opts.contains(Decide.cancel), "\(opts)")
+        _ = try Decide.apply(item, Decide.verified, actor: "test")
+        XCTAssertEqual(try state(w)["owner_proven"].s, try state(w)["verification"]["commit"].s)
+        XCTAssertEqual(try Workflow.run(w)["verification"]["status"].s, "passed")
+        XCTAssertEqual(try DB.q("SELECT key FROM steps WHERE work_id=?", w).count, before, "no model step after owner proof")
+    }
+
+    func testNonProofBlockWithoutAnyBuildOffersOnlyRetry() throws {
+        let w = try Projects.enqueue(slug, "fix", "Wake-up alarm", payload: ["acceptance": ["The alarm rings while the phone is locked"]])
+        try DB.x("INSERT INTO wf(work_id,next,state,updated) VALUES(?,?,?,?)", w, "build", (["work_id": J(w), "blocked": "token budget"] as JSON).dump(), now())
+        try DB.workSet(w, ["state": "blocked", "blocker": "token budget"])
+        XCTAssertNil(try Workflow.ownerPending(w))
+        XCTAssertEqual(try XCTUnwrap(try Decide.items().first { $0["work"]["id"].int == w })["options"].strings, [Decide.retry, Decide.cancel, Decide.later])
+        XCTAssertThrowsError(try Workflow.ownerVerification(w, passed: true, actor: "test"))
+    }
+
+    func testAuditCanSendAProbeProvenCriterionToTheOwner() throws {
+        let audit: JSON = ["audit": ["verdict": "not-proven", "summary": "a frame counter is not a visible preview",
+                                     "items": [["id": "AC1", "proven": false, "next": "owner-check", "reason": "only a person can see the preview"]]]]
+        try DB.kvSet("sim", ["claude": ["used_pct": 10, "data": audit], "codex": ["used_pct": 30, "data": audit]])
+        try DB.kvSet("sim_device_run", [["result": "pass", "probes": [["id": "AC1", "pass": true, "detail": "frames counted"]]]])
+        let w = try Projects.enqueue(slug, "feature", "Camera preview", payload: camera)
+        assertBlocked(w)
+        let st = try state(w)
+        XCTAssertEqual(st["audit_owner"].strings, ["AC1"])
+        XCTAssertEqual(st["verification"]["ids"].strings, ["AC1"])
+        XCTAssertTrue(st["blocked"].s.contains("AC1 (owner check)"), st["blocked"].s)
+        try Workflow.ownerVerification(w, passed: true, actor: "test")
+        let out = try Workflow.run(w)
+        XCTAssertEqual(out["verification"]["status"].s, "passed")
+        XCTAssertNil(try steps(w)["audit:1"], "the same commit is not audited twice")
+    }
+
+    func testBlockedDeviceRunAsksTheOwnerAndTryAgainRunsItAgain() throws {
+        Config.set("proof.audit", "off")
+        try DB.kvSet("sim_device_run", [["result": "blocked", "blocker": "Unlock the device and keep it awake, then resume."],
+                                         ["result": "pass", "probes": [["id": "AC1", "pass": true, "detail": "frames arriving"]]]])
+        let w = try Projects.enqueue(slug, "feature", "Camera preview", payload: camera)
+        assertBlocked(w)
+        XCTAssertTrue((try DB.work(w)?["next_action"].s ?? "").contains("Unlock the device"))
+        try markBlocked(w)
+        let item = try XCTUnwrap(try Decide.items().first { $0["work"]["id"].int == w })
+        XCTAssertTrue(item["options"].strings.contains(Decide.retry))
+        _ = try Decide.apply(item, Decide.retry, actor: "test")
+        XCTAssertEqual(try Workflow.run(w)["verification"]["status"].s, "passed")
+    }
+
+    func testGateRunsMissingChecksItselfAndCountsThemForTheCandidate() throws {
+        let w = try Projects.enqueue(slug, "fix", "Alarm did not ring on time", payload: ["acceptance": ["A system alarm rings at the set time on an iPhone"]])
+        assertBlocked(w)
+        try DB.x("DELETE FROM evidence WHERE work_id=? AND kind='simulated'", w)     // e.g. reopened after a hand fix
+        try Workflow.ownerVerification(w, passed: true, actor: "test")
+        let out = try Workflow.run(w)
+        XCTAssertEqual(out["verification"]["status"].s, "passed", out.dump())
+        XCTAssertNil(try steps(w)["debug:1"], "a passing re-check is proof, not a reason to debug")
+        XCTAssertEqual(try count("SELECT COUNT(*) n FROM evidence WHERE work_id=? AND kind='simulated' AND commit_sha=?", w, out["candidate_sha"].s), 1)
+    }
+
+    func testLearnedNeedsClassifierLearnsFromHardwareResults() throws {
+        let owner = try XCTUnwrap(Learn.needs("A chime is audible when the countdown finishes"))   // known words, new combination
+        XCTAssertGreaterThan(owner.owner, 0.5)
+        let none = try XCTUnwrap(Learn.needs("The list sorts items by name"))
+        XCTAssertLessThan(none.device, 0.5)
+        let text = "Pairing with the heart-rate strap survives a relaunch"
+        let before = Learn.needs(text)?.device ?? 0
+        Learn.label(text, device: true, owner: false, weight: 1, source: "device")
+        let after = try XCTUnwrap(Learn.needs(text)).device
+        XCTAssertGreaterThan(after, max(before, 0.6))
+        Config.set("learn.needs.enabled", false)
+        XCTAssertNil(Learn.needs(text))
+    }
+
+    func testLearnedRoutingMovesUpOnlyWithSameBucketSupport() throws {
+        Config.set("learn.routing.min_samples", 10)
+        Config.set("learn.routing.min_support", 8)
+        let w = try Projects.enqueue(slug, "feature", "Add a settings screen")
+        let wj = try XCTUnwrap(try DB.work(w))
+        let (spec, _) = try Experts.pickSpecialist("build", p["kind"].s, p["platforms"].strings)
+        let tier = Experts.specialist(spec)!.tier, up = Experts.tiers[(Experts.tiers.firstIndex(of: tier) ?? 1) + 1]
+        func seed(_ verifiedAt: String) throws {
+            try DB.x("DELETE FROM routing")
+            for prov in Providers.names() {
+                let c = Models.choice(wj, spec, project: p)
+                for (t, ok) in [(tier, verifiedAt == tier), (up, verifiedAt == up)] {
+                    for _ in 0..<12 {
+                        try DB.x("INSERT INTO routing(ts,work_id,project,node,inputs,specialist,provider,model,reason,scores,outcome) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                                 now(), w, slug, "build", (["kind": "build", "risk": "low", "platforms": p["platforms"]] as JSON).dump(), spec, prov,
+                                 Models.model(prov, t, c), "seed", "{}", ok ? "verified" : "rejected")
+                    }
+                }
+            }
+        }
+        try seed(up)
+        let (r, _) = try Experts.route(w, "build", "build")
+        XCTAssertEqual(r?["tier"].s, up, r?["reason"].s ?? "")
+        XCTAssertTrue((r?["reason"].s ?? "").contains("learned P(verified)"))
+        let inputs = try XCTUnwrap(JSON.parse(try DB.one("SELECT inputs FROM routing WHERE id=?", r?["id"])!["inputs"].s))
+        XCTAssertGreaterThanOrEqual(inputs["learned_support"][r?["provider"].s ?? ""].int, 8)
+        try seed(tier)
+        let (r2, _) = try Experts.route(w, "build", "build")
+        XCTAssertEqual(r2?["tier"].s, tier, r2?["reason"].s ?? "")
+    }
+
+    func testProbeLinesAndCrashSignature() throws {
+        let text = "noise\nSTUDIO_PROBE {\"id\":\"ac2\",\"pass\":false,\"detail\":\"permission denied\",\"run\":\"r1\"}\n"
+            + "STUDIO_PROBE {\"id\":\"AC3\",\"pass\":true,\"run\":\"another-run\"}\nSTUDIO_PROBE {\"id\":\"AC2\",\"pass\":true,\"run\":\"r1\"}\n"
+        let probes = Proof.parseProbes(text, run: "r1")
+        XCTAssertEqual(probes.map { $0["id"].s }, ["AC2"])
+        XCTAssertTrue(probes[0]["pass"].truthy, "the newest result of a check counts")
+        let ips = "{\"app_name\":\"Demo\",\"bug_type\":\"309\"}\n" + #"{"exception":{"type":"EXC_BREAKPOINT","signal":"SIGTRAP"},"asi":{"libswiftCore.dylib":["Fatal error: Index out of range"]},"faultingThread":0,"threads":[{"frames":[{"imageIndex":1,"symbol":"Model.load()"},{"imageIndex":0,"symbol":"start"}]}],"usedImages":[{"name":"dyld"},{"name":"Demo"}]}"#
+        let sig = try XCTUnwrap(DeviceRun.signature(ips, path: "/tmp/x.ips"))
+        XCTAssertEqual(sig["signature"].s, "EXC_BREAKPOINT SIGTRAP Fatal error: Index out of range at Demo`Model.load() < dyld`start")
+        XCTAssertEqual(Proof.split("AC12: Sorts by date").0, "AC12")
+        XCTAssertEqual(Proof.split("[ac3] Plays").1, "Plays")
+    }
+
+    func testTemplateProbeIsTheOneTheStudioInstalls() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let file = root.appendingPathComponent("plugins/game-studio/templates/swift/App/StudioProbe.swift").path
+        XCTAssertEqual(try String(contentsOfFile: file, encoding: .utf8), Proof.probeSource)
+    }
+
+    /// Work 23's exact criteria (wf.verification.checks): identifiers and test-asking criteria must not demand an owner check.
+    static let ac1 = "A unit test shows that launching with the alarm off removes a pending \"sample.alarm\" request"
+    static let ac2 = "Launching with the alarm on still schedules only the AlarmKit alarm, with no legacy notification"
+    static let ac5 = "Explain why the related earlier attempt(s) did not prove or resolve this symptom, and verify the original behavior end to end."
+
+    func testWork23CriteriaNeedNoRuleOwnerCheck() {
+        Config.set("learn.needs.enabled", false)
+        defer { Config.set("learn.needs.enabled", true) }
+        let req = Proof.requirements([:], [Self.ac1, Self.ac2, Self.ac5], .null)
+        XCTAssertEqual(req[0]["needs"], J(["automated"]), "AC1 asks for a unit test; \"sample.alarm\" is an identifier")
+        XCTAssertEqual(req[1]["needs"], J(["automated", "real-device"]), "AC2 is AlarmKit scheduling: device, not a person")
+        XCTAssertEqual(req[2]["needs"], J(["automated"]), "discipline criterion")
+        XCTAssertFalse(Verification.inferredMethods("removes the `sample.alarm` request and alarmEnabled flag").contains("owner"))
+        XCTAssertTrue(Verification.inferredMethods("The alarm rings at the set time").contains("owner"))
+    }
+
+    func testQAOwnerMethodIsRejectedOnDisciplineCriteria() {
+        Config.set("learn.needs.enabled", false)
+        defer { Config.set("learn.needs.enabled", true) }
+        let report: JSON = ["acceptance_checks": [["criterion": J("AC1: \(Self.ac5)"), "method": "owner", "passed": false, "evidence": ""]]]
+        XCTAssertEqual(Proof.requirements([:], [Self.ac5], report)[0]["needs"], J(["automated"]))
+    }
+
+    func testConfidentLearnedAutomatedOnlyOverridesRuleHit() {
+        let saved = Proof.learned
+        defer { Proof.learned = saved }
+        Proof.learned = { _ in (device: 0.05, owner: 0.02, basis: "test") }
+        let r = Proof.requirements([:], ["The alarm rings at the set time"], .null)[0]
+        XCTAssertEqual(r["needs"], J(["automated"]))
+        XCTAssertTrue(r["why"]["automated"].s.hasPrefix("learned"), r["why"].dump())
+        Proof.learned = { _ in (device: 0.5, owner: 0.5, basis: "test") }
+        XCTAssertEqual(Proof.requirements([:], ["The alarm rings at the set time"], .null)[0]["needs"], J(["automated", "real-device", "owner"]), "unsure model keeps the rule")
+    }
+}

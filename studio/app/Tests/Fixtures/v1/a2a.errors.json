@@ -1,0 +1,294 @@
+[
+  {
+    "body": {
+      "error": {
+        "code": -32700,
+        "message": "parse error: send one JSON-RPC request object"
+      },
+      "id": null,
+      "jsonrpc": "2.0"
+    },
+    "status": 400
+  },
+  {
+    "body": {
+      "error": {
+        "code": -32700,
+        "message": "parse error: send one JSON-RPC request object"
+      },
+      "id": null,
+      "jsonrpc": "2.0"
+    },
+    "status": 400
+  },
+  {
+    "body": {
+      "error": {
+        "code": -32601,
+        "message": "unknown method Nope"
+      },
+      "id": 7,
+      "jsonrpc": "2.0"
+    }
+  },
+  {
+    "body": {
+      "error": {
+        "code": -32007,
+        "data": [
+          {
+            "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+            "domain": "a2a-protocol.org",
+            "reason": "EXTENDED_AGENT_CARD_NOT_CONFIGURED"
+          }
+        ],
+        "message": "there is no extended agent card"
+      },
+      "id": 7,
+      "jsonrpc": "2.0"
+    }
+  },
+  {
+    "body": {
+      "error": {
+        "code": -32004,
+        "message": "there is no extended agent card"
+      },
+      "id": 7,
+      "jsonrpc": "2.0"
+    }
+  },
+  {
+    "body": {
+      "error": {
+        "code": -32004,
+        "data": [
+          {
+            "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+            "domain": "a2a-protocol.org",
+            "reason": "UNSUPPORTED_OPERATION"
+          }
+        ],
+        "message": "streaming is not supported; use SendMessage and poll GetTask"
+      },
+      "id": 7,
+      "jsonrpc": "2.0"
+    }
+  },
+  {
+    "body": {
+      "error": {
+        "code": -32004,
+        "message": "streaming is not supported; use SendMessage and poll GetTask"
+      },
+      "id": 7,
+      "jsonrpc": "2.0"
+    }
+  },
+  {
+    "body": {
+      "error": {
+        "code": -32004,
+        "data": [
+          {
+            "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+            "domain": "a2a-protocol.org",
+            "reason": "UNSUPPORTED_OPERATION"
+          }
+        ],
+        "message": "streaming is not supported; use SendMessage and poll GetTask"
+      },
+      "id": 7,
+      "jsonrpc": "2.0"
+    }
+  },
+  {
+    "body": {
+      "error": {
+        "code": -32004,
+        "message": "streaming is not supported; use SendMessage and poll GetTask"
+      },
+      "id": 7,
+      "jsonrpc": "2.0"
+    }
+  },
+  {
+    "body": {
+      "error": {
+        "code": -32003,
+        "data": [
+          {
+            "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+            "domain": "a2a-protocol.org",
+            "reason": "PUSH_NOTIFICATION_NOT_SUPPORTED"
+          }
+        ],
+        "message": "push notifications are not supported; poll GetTask"
+      },
+      "id": 7,
+      "jsonrpc": "2.0"
+    }
+  },
+  {
+    "body": {
+      "error": {
+        "code": -32003,
+        "message": "push notifications are not supported; poll GetTask"
+      },
+      "id": 7,
+      "jsonrpc": "2.0"
+    }
+  },
+  {
+    "body": {
+      "error": {
+        "code": -32001,
+        "data": [
+          {
+            "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+            "domain": "a2a-protocol.org",
+            "reason": "TASK_NOT_FOUND"
+          }
+        ],
+        "message": "task not found"
+      },
+      "id": 7,
+      "jsonrpc": "2.0"
+    }
+  },
+  {
+    "body": {
+      "error": {
+        "code": -32001,
+        "message": "task not found"
+      },
+      "id": 7,
+      "jsonrpc": "2.0"
+    }
+  },
+  {
+    "body": {
+      "error": {
+        "code": -32001,
+        "data": [
+          {
+            "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+            "domain": "a2a-protocol.org",
+            "reason": "TASK_NOT_FOUND"
+          }
+        ],
+        "message": "task not found"
+      },
+      "id": 7,
+      "jsonrpc": "2.0"
+    }
+  },
+  {
+    "body": {
+      "error": {
+        "code": -32602,
+        "message": "message.messageId and message.parts are required"
+      },
+      "id": 7,
+      "jsonrpc": "2.0"
+    }
+  },
+  {
+    "body": {
+      "error": {
+        "code": -32602,
+        "message": "message is longer than 20000 characters"
+      },
+      "id": 7,
+      "jsonrpc": "2.0"
+    }
+  },
+  {
+    "body": {
+      "error": {
+        "code": -32005,
+        "data": [
+          {
+            "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+            "domain": "a2a-protocol.org",
+            "reason": "CONTENT_TYPE_NOT_SUPPORTED"
+          }
+        ],
+        "message": "send a text part, or a data part {\"tool\": NAME, \"args\": {...}}"
+      },
+      "id": 7,
+      "jsonrpc": "2.0"
+    }
+  },
+  {
+    "body": {
+      "error": {
+        "code": -32005,
+        "message": "send a text part, or a data part {\"tool\": NAME, \"args\": {...}}"
+      },
+      "id": 7,
+      "jsonrpc": "2.0"
+    }
+  },
+  {
+    "body": {
+      "error": {
+        "code": -32001,
+        "data": [
+          {
+            "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+            "domain": "a2a-protocol.org",
+            "reason": "TASK_NOT_FOUND"
+          }
+        ],
+        "message": "task not found"
+      },
+      "id": 7,
+      "jsonrpc": "2.0"
+    }
+  },
+  {
+    "body": {
+      "error": {
+        "code": -32009,
+        "data": [
+          {
+            "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+            "domain": "a2a-protocol.org",
+            "reason": "VERSION_NOT_SUPPORTED"
+          }
+        ],
+        "message": "A2A version 2.0 is not supported; use 1.0 or 0.3"
+      },
+      "id": 7,
+      "jsonrpc": "2.0"
+    }
+  },
+  {
+    "body": {
+      "error": {
+        "code": -32009,
+        "message": "A2A version 0.2 is not supported; use 1.0 or 0.3"
+      },
+      "id": 7,
+      "jsonrpc": "2.0"
+    }
+  },
+  {
+    "body": {
+      "error": {
+        "code": -32001,
+        "data": [
+          {
+            "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+            "domain": "a2a-protocol.org",
+            "reason": "TASK_NOT_FOUND"
+          }
+        ],
+        "message": "task not found"
+      },
+      "id": 7,
+      "jsonrpc": "2.0"
+    }
+  }
+]

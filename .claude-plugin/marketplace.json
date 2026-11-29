@@ -1,0 +1,11 @@
+{
+  "name": "game-producer",
+  "owner": { "name": "azhar" },
+  "plugins": [
+    {
+      "name": "game-studio",
+      "source": "./plugins/game-studio",
+      "description": "End-to-end game production: concept to Steam / App Store, multi-project state, specialist agents, release tooling."
+    }
+  ]
+}

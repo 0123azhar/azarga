@@ -1,0 +1,135 @@
+// Cross-run memory: a short lesson is saved when verify, QA or the proof gate (device run, owner check, evidence audit) failed
+// and a debug round then fixed it — a proof lesson only once the gate passes, so it says how the fix was proven. The few most relevant,
+// unexpired lessons go into later plan/build/debug/qa prompts within a fixed character budget. Stored in the RAG index (kind 'lesson').
+// Each lesson has a track record (kv 'lesson_track'): a first-try pass after it was used counts as helped, a failure as missed.
+// Proven lessons rank first, live longer and are shared with every project; lessons that never help are retired.
+@_spi(Internal) import SwilChainCore
+import Foundation
+
+public enum Lessons {
+    /// Remember what the debug round found; it becomes a lesson only once the fix is verified. A round that changed nothing
+    /// fixed nothing: its "no defect here" conclusion must not become a lesson (work 22 learned exactly that, and later rounds
+    /// were primed with it while the real defect stayed in the code).
+    static func pending(_ s: inout JSON, _ failing: JSON, _ debug: JSON, changed: Bool) {
+        guard changed else { s["lesson_pending"] = .null; return }
+        let symptom = (failing.arr.first.map { firstNonEmpty($0["summary"].s, $0["title"].s, $0["detail"].s) } ?? failing.dump()).cut(240)
+        s["lesson_pending"] = ["symptom": J(symptom), "cause": J(debug["root_cause"].s.cut(300)), "fix": J(debug["fix_summary"].s.cut(300)),
+                              "origin": J(firstNonEmpty(s["proof_failure"].s, s["qa"]["passed"] == .bool(false) ? "qa" : "verify"))]
+    }
+
+    /// The fix passed `node` (verify, qa, or proof for device/owner/audit/checks failures): save the pending lesson, if any.
+    static func confirm(_ s: inout JSON, _ slug: String, _ node: String, proof: String = "") {
+        let l = s["lesson_pending"], origin = l["origin"].s
+        guard l.truthy, (["verify", "qa"].contains(origin) ? origin : "proof") == node, !l["cause"].s.isEmpty || !l["fix"].s.isEmpty else { return }
+        s["lesson_pending"] = .null
+        let text = "Symptom (\(origin)): \(l["symptom"].s)\nCause: \(l["cause"].s)\nFix: \(l["fix"].s)" + (proof.isEmpty ? "" : "\nProven by: \(proof.cut(200))")
+        let r = try? Rag.ingestText("project:\(slug)", "lesson:work-\(s["work_id"].int)-\(s["debug_round"].int)", text, "lesson",
+                                title: "lesson", ttlDays: max(1, Config.get("lessons")["ttl_days"].dbl))
+        if r == "added" || r == "updated" { Activity.append(s["work_id"].int, "📝 lesson saved: \(l["cause"].s.cut(100))") }
+    }
+
+    /// A repeat (the symptom came back after earlier "done" fixes) passed the proof gate: save why the earlier fixes missed it, so the
+    /// next report of a similar symptom starts from the real cause and the cleanup it needed. Once per work item.
+    static func repeatCase(_ s: JSON, _ w: JSON, _ slug: String) {
+        let linked = s["repeat_of"].arr, cause = firstNonEmpty(s["latest_cause"].s, s["build"]["root_cause"].s)
+        guard !linked.isEmpty, !cause.isEmpty else { return }
+        let believed = linked.map { $0["root_cause"].s }.filter { !$0.isEmpty }.last ?? "not recorded"
+        let text = "Repeated symptom: \(w["title"].s.cut(160)) (closed as done in " + linked.map { "#\($0["id"].int)" }.joined(separator: ", ")
+            + " but it came back)\nEarlier belief: \(believed.cut(240))\nReal cause: \(cause.cut(300))\nRule: when a symptom returns, search history "
+            + "for every old delivery path, write a failing test first, and prove on a device that what earlier builds left behind is cleaned up."
+        let r = try? Rag.ingestText("project:\(slug)", "lesson:repeat-work-\(s["work_id"].int)", text, "lesson", title: "lesson",
+                                    ttlDays: max(1, Config.get("lessons")["ttl_days"].dbl))
+        if r == "added" || r == "updated" { Activity.append(s["work_id"].int, "📝 lesson saved: repeat of " + linked.map { "#\($0["id"].int)" }.joined(separator: ", ")) }
+    }
+
+    /// Saved lessons, newest first, optionally for one project: {id, project, source, text, saved, expires}.
+    public static func list(_ slug: String? = nil, limit: Int = 50) throws -> [JSON] {
+        let track = (try? DB.kvGet(trackKey)) ?? [:]
+        return try DB.q("SELECT d.id, CASE WHEN d.scope='shared' THEN 'all apps' ELSE substr(d.scope, 9) END project, d.source, d.retrieved saved, d.expires, "
+            + "(SELECT group_concat(f.text, ' ') FROM rag_fts f WHERE f.doc_id=d.id) text FROM rag_docs d "
+            + "WHERE d.kind='lesson' AND (? IS NULL OR d.scope='project:' || ? OR d.scope='shared') AND (d.expires IS NULL OR d.expires>?) "
+            + "ORDER BY d.retrieved DESC LIMIT ?", slug, slug, now(), limit)
+            .map { var j = $0; j["text"] = J(j["text"].s.replacingOccurrences(of: "[lesson]\n", with: ""))
+                   let r = track[String(j["id"].int)]; j["used"] = .int(r["used"].int); j["helped"] = .int(r["helped"].int); j["missed"] = .int(r["missed"].int)
+                   return j }
+    }
+
+    /// Forget one lesson so it is no longer added to prompts.
+    public static func forget(_ id: Int) throws {
+        guard try DB.one("SELECT id FROM rag_docs WHERE id=? AND kind='lesson'", id) != nil else { throw StudioError.value("no lesson \(id)") }
+        try Wiring.lessons.forget(String(id))
+        try DB.audit("lesson.forgotten", ref: "rag:\(id)")
+    }
+
+    static let trackKey = "lesson_track", usedKey = "lesson_used"
+
+    /// Proven lessons first (helped minus missed); relevance breaks ties. The ranking of `Wiring.lessons`.
+    static func byMerit(_ items: [MemoryItem]) -> [MemoryItem] {
+        let rec = (try? DB.kvGet(trackKey)) ?? [:]
+        let merit = { (m: MemoryItem) -> Int in let r = rec[m.id]; return r["helped"].int - r["missed"].int }
+        return items.enumerated().sorted { (merit($0.element), -$0.offset) > (merit($1.element), -$1.offset) }.map(\.element)
+    }
+
+    /// Prompt block with the top relevant lessons (proven ones first), or "" when none or disabled (lessons.k = 0, or the lessons component off).
+    /// Recall (SwilChainMemory's RetrieverMemory, `Wiring.lessons`) keeps k lessons within `lessons.max_chars`, deduplicated, without
+    /// injection suspects. `track`: remember which lessons this work item was given, so its first verify can score them (see `outcome`).
+    static func forPrompt(_ slug: String, _ query: String, work: Int? = nil, track: Bool = false) -> String {
+        let cfg = Config.get("lessons")
+        guard Components.isOn("lessons"), let items = try? Wiring.lessons.recall(query.cut(2000), scope: "project:\(slug)", k: cfg["k"].int, maxChars: cfg["max_chars"].int),
+              !items.isEmpty else { return "" }
+        let rec = (try? DB.kvGet(trackKey)) ?? [:]
+        var out = "", used = 0, ids: [Int] = []
+        for it in items {
+            let r = rec[it.id]
+            out += "- " + (r["helped"].int > 0 ? "(helped \(r["helped"].int)x) " : "") + it.text.replacingOccurrences(of: "\n", with: "; ") + "\n"
+            used += it.text.count
+            ids.append(Int(it.id) ?? 0)
+        }
+        if let w = work, used > 0 {
+            Activity.append(w, "📝 using \(ids.count) lesson(s) from earlier runs")
+            if track {
+                try? DB.tx {
+                    var u = try DB.kvGet(usedKey); if u.isNull { u = [:] }
+                    u[String(w)] = J(Array(Set(u[String(w)].arr.map(\.int) + ids)).sorted())
+                    try DB.kvSet(usedKey, u)
+                }
+            }
+        }
+        return out.isEmpty ? "" : "LESSONS FROM EARLIER RUNS (advisory; verify before relying on them):\n" + out + "\n"
+    }
+
+    /// The first verify after a build: score the lessons that plan/build were given. A pass counts as helped (the lesson lives
+    /// longer; after 2 it is shared with every project), a failure as missed (3 misses and no help retires it).
+    static func outcome(_ work: Int, passed: Bool) {
+        try? DB.tx {
+            var u = try DB.kvGet(usedKey)
+            let ids = u[String(work)].arr.map(\.int)
+            guard !ids.isEmpty else { return }
+            u[String(work)] = .null
+            try DB.kvSet(usedKey, u)
+            var rec = try DB.kvGet(trackKey); if rec.isNull { rec = [:] }
+            let ttl = max(1, Config.get("lessons")["ttl_days"].dbl) * 86400
+            for id in ids {
+                guard let d = try DB.one("SELECT scope, source FROM rag_docs WHERE id=? AND kind='lesson'", id) else { rec[String(id)] = .null; continue }
+                var r = rec[String(id)]; if r.isNull { r = [:] }
+                r["used"] = .int(r["used"].int + 1)
+                r[passed ? "helped" : "missed"] = .int(r[passed ? "helped" : "missed"].int + 1)
+                rec[String(id)] = r
+                if passed {
+                    try DB.x("UPDATE rag_docs SET expires=? WHERE id=?", now() + ttl * Double(min(r["helped"].int + 1, 6)), id)
+                    if r["helped"].int == 2, d["scope"].s != "shared",
+                       let text = try DB.one("SELECT group_concat(text, '\n') t FROM rag_fts WHERE doc_id=?", id)?["t"].str {
+                        _ = try? Rag.ingestText("shared", d["source"].s, text.replacingOccurrences(of: "[lesson]\n", with: ""), "lesson", title: "lesson", ttlDays: ttl / 86400 * 3)
+                        try DB.audit("lesson.shared", ref: "rag:\(id)")
+                        Activity.append(work, "📝 a lesson helped twice; now shared with every app")
+                    }
+                } else if r["missed"].int >= 3, r["helped"].int == 0 {
+                    try DB.x("UPDATE rag_docs SET expires=? WHERE id=?", now() - 1, id)
+                    try DB.audit("lesson.retired", ref: "rag:\(id)", ["missed": r["missed"]])
+                    Activity.append(work, "📝 a lesson that never helped was retired")
+                }
+            }
+            try DB.kvSet(trackKey, rec)
+        }
+    }
+}

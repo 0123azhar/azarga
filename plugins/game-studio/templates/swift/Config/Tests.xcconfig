@@ -1,0 +1,9 @@
+// Unit tests run inside the app (test host), so they can `@testable import {{PRODUCT}}`.
+PRODUCT_NAME = $(TARGET_NAME)
+PRODUCT_BUNDLE_IDENTIFIER = {{BUNDLE}}.tests
+GENERATE_INFOPLIST_FILE = YES
+TEST_HOST[sdk=macosx*] = $(BUILT_PRODUCTS_DIR)/{{PRODUCT}}.app/Contents/MacOS/{{PRODUCT}}
+TEST_HOST[sdk=iphone*] = $(BUILT_PRODUCTS_DIR)/{{PRODUCT}}.app/{{PRODUCT}}
+BUNDLE_LOADER = $(TEST_HOST)
+LD_RUNPATH_SEARCH_PATHS = $(inherited) @loader_path/../Frameworks @executable_path/../Frameworks
+LD_RUNPATH_SEARCH_PATHS[sdk=iphone*] = $(inherited) @loader_path/Frameworks @executable_path/Frameworks

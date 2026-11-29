@@ -1,0 +1,388 @@
+{
+  "failed": {
+    "contextId": "ctx-2",
+    "history": [
+      {
+        "contextId": "ctx-2",
+        "messageId": "m2",
+        "parts": [
+          {
+            "data": {
+              "tool": "nope"
+            }
+          }
+        ],
+        "role": "ROLE_USER",
+        "taskId": "<uuid>"
+      },
+      {
+        "contextId": "ctx-2",
+        "messageId": "<uuid>-reply",
+        "parts": [
+          {
+            "text": "FAIL: unknown tool nope"
+          }
+        ],
+        "role": "ROLE_AGENT",
+        "taskId": "<uuid>"
+      }
+    ],
+    "id": "<uuid>",
+    "status": {
+      "message": {
+        "contextId": "ctx-2",
+        "messageId": "<uuid>-reply",
+        "parts": [
+          {
+            "text": "FAIL: unknown tool nope"
+          }
+        ],
+        "role": "ROLE_AGENT",
+        "taskId": "<uuid>"
+      },
+      "state": "TASK_STATE_FAILED",
+      "timestamp": "<ts>"
+    }
+  },
+  "get_h0": {
+    "id": 7,
+    "jsonrpc": "2.0",
+    "result": {
+      "artifacts": [
+        {
+          "artifactId": "<uuid>-result",
+          "name": "reply",
+          "parts": [
+            {
+              "text": "OK: research_parallel updated"
+            }
+          ]
+        }
+      ],
+      "contextId": "ctx-1",
+      "id": "<uuid>",
+      "status": {
+        "state": "TASK_STATE_COMPLETED",
+        "timestamp": "<ts>"
+      }
+    }
+  },
+  "get_h1": {
+    "id": 7,
+    "jsonrpc": "2.0",
+    "result": {
+      "artifacts": [
+        {
+          "artifactId": "<uuid>-result",
+          "name": "reply",
+          "parts": [
+            {
+              "text": "OK: research_parallel updated"
+            }
+          ]
+        }
+      ],
+      "contextId": "ctx-1",
+      "history": [
+        {
+          "contextId": "ctx-1",
+          "messageId": "<uuid>-reply",
+          "parts": [
+            {
+              "text": "OK: research_parallel updated"
+            }
+          ],
+          "role": "ROLE_AGENT",
+          "taskId": "<uuid>"
+        }
+      ],
+      "id": "<uuid>",
+      "status": {
+        "state": "TASK_STATE_COMPLETED",
+        "timestamp": "<ts>"
+      }
+    }
+  },
+  "get_v03": {
+    "id": 7,
+    "jsonrpc": "2.0",
+    "result": {
+      "artifacts": [
+        {
+          "artifactId": "<uuid>-result",
+          "name": "reply",
+          "parts": [
+            {
+              "kind": "text",
+              "text": "OK: research_parallel updated"
+            }
+          ]
+        }
+      ],
+      "contextId": "ctx-1",
+      "history": [
+        {
+          "contextId": "ctx-1",
+          "kind": "message",
+          "messageId": "m1",
+          "parts": [
+            {
+              "data": {
+                "args": {
+                  "key": "research_parallel",
+                  "value": 2
+                },
+                "tool": "set_reliability"
+              },
+              "kind": "data"
+            }
+          ],
+          "role": "user",
+          "taskId": "<uuid>"
+        },
+        {
+          "contextId": "ctx-1",
+          "kind": "message",
+          "messageId": "<uuid>-reply",
+          "parts": [
+            {
+              "kind": "text",
+              "text": "OK: research_parallel updated"
+            }
+          ],
+          "role": "agent",
+          "taskId": "<uuid>"
+        }
+      ],
+      "id": "<uuid>",
+      "kind": "task",
+      "status": {
+        "state": "completed",
+        "timestamp": "<ts>"
+      }
+    }
+  },
+  "list": {
+    "id": 7,
+    "jsonrpc": "2.0",
+    "result": {
+      "nextPageToken": "",
+      "pageSize": 50,
+      "tasks": [
+        {
+          "contextId": "ctx-1",
+          "history": [
+            {
+              "contextId": "ctx-1",
+              "messageId": "m1",
+              "parts": [
+                {
+                  "data": {
+                    "args": {
+                      "key": "research_parallel",
+                      "value": 2
+                    },
+                    "tool": "set_reliability"
+                  }
+                }
+              ],
+              "role": "ROLE_USER",
+              "taskId": "<uuid>"
+            },
+            {
+              "contextId": "ctx-1",
+              "messageId": "<uuid>-reply",
+              "parts": [
+                {
+                  "text": "OK: research_parallel updated"
+                }
+              ],
+              "role": "ROLE_AGENT",
+              "taskId": "<uuid>"
+            }
+          ],
+          "id": "<uuid>",
+          "status": {
+            "state": "TASK_STATE_COMPLETED",
+            "timestamp": "<ts>"
+          }
+        }
+      ],
+      "totalSize": 1
+    }
+  },
+  "list_artifacts": {
+    "id": 7,
+    "jsonrpc": "2.0",
+    "result": {
+      "nextPageToken": "",
+      "pageSize": 50,
+      "tasks": [
+        {
+          "artifacts": [
+            {
+              "artifactId": "<uuid>-result",
+              "name": "reply",
+              "parts": [
+                {
+                  "text": "OK: research_parallel updated"
+                }
+              ]
+            }
+          ],
+          "contextId": "ctx-1",
+          "history": [
+            {
+              "contextId": "ctx-1",
+              "messageId": "m1",
+              "parts": [
+                {
+                  "data": {
+                    "args": {
+                      "key": "research_parallel",
+                      "value": 2
+                    },
+                    "tool": "set_reliability"
+                  }
+                }
+              ],
+              "role": "ROLE_USER",
+              "taskId": "<uuid>"
+            },
+            {
+              "contextId": "ctx-1",
+              "messageId": "<uuid>-reply",
+              "parts": [
+                {
+                  "text": "OK: research_parallel updated"
+                }
+              ],
+              "role": "ROLE_AGENT",
+              "taskId": "<uuid>"
+            }
+          ],
+          "id": "<uuid>",
+          "status": {
+            "state": "TASK_STATE_COMPLETED",
+            "timestamp": "<ts>"
+          }
+        }
+      ],
+      "totalSize": 1
+    }
+  },
+  "send": {
+    "id": 7,
+    "jsonrpc": "2.0",
+    "result": {
+      "task": {
+        "artifacts": [
+          {
+            "artifactId": "<uuid>-result",
+            "name": "reply",
+            "parts": [
+              {
+                "text": "OK: research_parallel updated"
+              }
+            ]
+          }
+        ],
+        "contextId": "ctx-1",
+        "history": [
+          {
+            "contextId": "ctx-1",
+            "messageId": "m1",
+            "parts": [
+              {
+                "data": {
+                  "args": {
+                    "key": "research_parallel",
+                    "value": 2
+                  },
+                  "tool": "set_reliability"
+                }
+              }
+            ],
+            "role": "ROLE_USER",
+            "taskId": "<uuid>"
+          },
+          {
+            "contextId": "ctx-1",
+            "messageId": "<uuid>-reply",
+            "parts": [
+              {
+                "text": "OK: research_parallel updated"
+              }
+            ],
+            "role": "ROLE_AGENT",
+            "taskId": "<uuid>"
+          }
+        ],
+        "id": "<uuid>",
+        "status": {
+          "state": "TASK_STATE_COMPLETED",
+          "timestamp": "<ts>"
+        }
+      }
+    }
+  },
+  "send_v03": {
+    "id": 7,
+    "jsonrpc": "2.0",
+    "result": {
+      "artifacts": [
+        {
+          "artifactId": "<uuid>-result",
+          "name": "reply",
+          "parts": [
+            {
+              "kind": "text",
+              "text": "OK: research_parallel updated"
+            }
+          ]
+        }
+      ],
+      "contextId": "ctx-3",
+      "history": [
+        {
+          "contextId": "ctx-3",
+          "kind": "message",
+          "messageId": "m3",
+          "parts": [
+            {
+              "data": {
+                "args": {
+                  "key": "research_parallel",
+                  "value": 3
+                },
+                "tool": "set_reliability"
+              },
+              "kind": "data"
+            }
+          ],
+          "role": "user",
+          "taskId": "<uuid>"
+        },
+        {
+          "contextId": "ctx-3",
+          "kind": "message",
+          "messageId": "<uuid>-reply",
+          "parts": [
+            {
+              "kind": "text",
+              "text": "OK: research_parallel updated"
+            }
+          ],
+          "role": "agent",
+          "taskId": "<uuid>"
+        }
+      ],
+      "id": "<uuid>",
+      "kind": "task",
+      "status": {
+        "state": "completed",
+        "timestamp": "<ts>"
+      }
+    }
+  }
+}

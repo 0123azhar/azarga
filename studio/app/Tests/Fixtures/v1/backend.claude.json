@@ -1,0 +1,132 @@
+[
+  {
+    "args": [
+      "/usr/local/bin/claude",
+      "-p",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--model",
+      "sonnet",
+      "--setting-sources",
+      "project",
+      "--strict-mcp-config",
+      "--disable-slash-commands",
+      "--permission-mode",
+      "acceptEdits",
+      "--permission-prompts",
+      "none",
+      "--tools",
+      "",
+      "--mcp-config",
+      "{\"mcpServers\":{\"studio\":{\"args\":[\"mcp\",\"--role\",\"engineer\",\"--project\",\"demo\"],\"command\":\"/opt/studio/studio\",\"env\":{\"GAME_STUDIO_HOME\":\"<tmp>/gshome\",\"GAME_STUDIO_TOOLKIT\":\"<tmp>/toolkit\",\"STUDIO_ACTOR\":\"agent:engineer@claude\"}}}}",
+      "--allowedTools",
+      "mcp__studio",
+      "--effort",
+      "medium",
+      "--append-system-prompt",
+      "You are the engineer.",
+      "--json-schema",
+      "{\"additionalProperties\":false,\"properties\":{\"summary\":{\"type\":\"string\"}},\"required\":[\"summary\"],\"type\":\"object\"}",
+      "--session-id",
+      "<uuid>",
+      "--name",
+      "work-7 debug"
+    ],
+    "cwd": "/tmp/demo",
+    "result": {
+      "cost_usd": 0.0123,
+      "data": {
+        "summary": "fixed the crash"
+      },
+      "error": "",
+      "model": "sonnet",
+      "needs_auth": false,
+      "ok": true,
+      "provider": "claude",
+      "resets_at": null,
+      "retries": [],
+      "session_id": "S1",
+      "text": "fixed",
+      "throttled": false,
+      "tools": [
+        {
+          "ended": true,
+          "error": null,
+          "name": "mcp__studio__file_read",
+          "started": true
+        },
+        {
+          "ended": true,
+          "error": "FAIL: exit 1",
+          "name": "mcp__studio__term_run",
+          "started": true
+        }
+      ],
+      "usage": {
+        "cached": 3400,
+        "input": 1212,
+        "output": 76
+      }
+    },
+    "sessions": [
+      "<uuid>"
+    ],
+    "stdin": "Fix the crash on launch",
+    "timeout_s": 1800.0
+  },
+  {
+    "args": [
+      "/usr/local/bin/claude",
+      "-p",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--model",
+      "haiku",
+      "--setting-sources",
+      "project",
+      "--strict-mcp-config",
+      "--disable-slash-commands",
+      "--permission-mode",
+      "acceptEdits",
+      "--permission-prompts",
+      "none",
+      "--tools",
+      "WebSearch,WebFetch",
+      "--allowedTools",
+      "WebSearch,WebFetch",
+      "--effort",
+      "high",
+      "--resume",
+      "R1",
+      "--no-session-persistence"
+    ],
+    "cwd": "/tmp/demo",
+    "result": {
+      "cost_usd": null,
+      "data": null,
+      "error": "Claude AI usage limit reached",
+      "model": "haiku",
+      "needs_auth": false,
+      "ok": false,
+      "provider": "claude",
+      "resets_at": null,
+      "retries": [],
+      "session_id": "R1",
+      "text": "Claude AI usage limit reached",
+      "throttled": true,
+      "tools": [],
+      "usage": {
+        "cached": 0,
+        "input": 0,
+        "output": 0
+      }
+    },
+    "sessions": [
+      "R1"
+    ],
+    "stdin": "Reply OK",
+    "timeout_s": 90.0
+  }
+]

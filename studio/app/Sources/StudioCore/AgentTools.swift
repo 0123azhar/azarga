@@ -1,0 +1,68 @@
+// Studio's own development tools for agents, served by the role MCP server instead of each provider's built-in tools:
+// files (AgentFiles), a sandboxed terminal on a pty (AgentTerm + Seatbelt) and the web (AgentWeb). One implementation, the same
+// limits and audit trail for Claude, Codex and Gemini; the owner watches the commands in the work item's terminal window.
+// The implementations live in SwilChainTools; these facades bind them to the studio's settings (Wiring.swift).
+@_spi(Internal) import SwilChainAgents
+@_spi(Internal) import SwilChainTools
+import Foundation
+
+/// macOS sandbox for agent commands (`Wiring.sandbox`): writes only inside the app's folder (never `.git`) and build caches, no reads
+/// of credentials or the studio's own data, no network unless the owner allows it (`terminal.network`).
+public enum Seatbelt {
+    public static let exe = Sandbox.exe
+    public static var available: Bool { Wiring.sandbox.available }
+    static func real(_ path: String) -> String { Sandbox.real(path) }
+    public static func profile(root: String, network: Bool? = nil) -> String { Wiring.sandbox.profile(root: root, network: network) }
+    /// The command line that runs `script` in a shell, sandboxed when the sandbox is available.
+    public static func shell(_ script: String, root: String) -> [String] { Wiring.sandbox.shell(script, root: root) }
+}
+
+extension AgentTerm {
+    /// A terminal in the studio's sandbox whose commands show in the work item's activity log.
+    public init(root: String, workId: Int?) {
+        self.init(root: root, sandbox: Wiring.sandbox, log: workId.map { w in { @Sendable (line: String) in Activity.append(w, line) } })
+    }
+}
+
+/// Web pages and search for research agents (`Wiring.web`). Everything returned is untrusted data.
+public enum AgentWeb {
+    /// Test hook: (url) -> (status, body).
+    static var fetcher: WebTools.Fetch = WebTools.httpFetch
+
+    public static func plain(_ html: String) -> String { WebTools.plain(html) }
+    public static func fetch(_ url: String, offset: Int = 0, max: Int = 6000) throws -> String { try Wiring.web.fetch(url, offset: offset, max: max) }
+    public static func search(_ query: String, k: Int = 6) throws -> String { try Wiring.web.search(query, k: k) }
+}
+
+/// The owner's own view of an app's files (the Files tab of a work item's window): browse, read and save inside the app folder.
+public enum OwnerFiles {
+    static func resolve(_ root: String, _ rel: String) throws -> String {
+        let base = Files.resolve(root), full = Files.resolve(Files.join(base, rel))
+        guard !rel.isEmpty, full.hasPrefix(base + "/") else { throw StudioError.value("path is outside the app folder") }
+        let r = String(full.dropFirst(base.count + 1))
+        if r.lowercased() == ".git" || r.lowercased().hasPrefix(".git/") { throw StudioError.value("git internals are off limits") }   // the disk ignores case
+        return full
+    }
+
+    /// Every file git does not ignore, sorted, and the ones that differ from the last commit.
+    public static func list(_ root: String) -> (files: [String], changed: Set<String>) {
+        let base = Files.resolve(root)
+        guard Files.isDir(base) else { return ([], []) }
+        var files: [String]
+        if AgentFiles.isRepo(base) {
+            files = Sh.run(["git", "-C", base, "ls-files", "-co", "--exclude-standard", "-z"]).out.components(separatedBy: "\0").filter { !$0.isEmpty }
+        } else {
+            files = (FileManager.default.enumerator(atPath: base)?.compactMap { $0 as? String } ?? []).filter { !Files.isDir(Files.join(base, $0)) }
+        }
+        return (files.filter { Files.exists(Files.join(base, $0)) }.sorted(), Set(Git.changed(base)))
+    }
+
+    public static func read(_ root: String, _ rel: String) throws -> String { try AgentFiles.text(try resolve(root, rel), rel) }
+
+    public static func save(_ root: String, _ rel: String, _ text: String) throws {
+        let full = try resolve(root, rel)
+        try Files.mkdir((full as NSString).deletingLastPathComponent)
+        try Files.write(full, text)
+        _ = try? DB.audit("owner.file.saved", ref: rel, ["bytes": .int(text.utf8.count)])
+    }
+}

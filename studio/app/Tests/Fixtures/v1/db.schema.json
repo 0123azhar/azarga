@@ -1,0 +1,237 @@
+[
+  {
+    "name": "approvals",
+    "sql": "CREATE TABLE approvals(\n  id TEXT PRIMARY KEY, project TEXT, work_id INTEGER, action TEXT, scope TEXT, digest TEXT, code_hash TEXT, state TEXT DEFAULT 'pending',\n  urgency TEXT DEFAULT 'normal', summary TEXT, evidence TEXT, recommended TEXT, defer_consequence TEXT, requested REAL, expires REAL,\n  decided REAL, decided_by TEXT, decision_channel TEXT, default_action TEXT DEFAULT '')",
+    "type": "table"
+  },
+  {
+    "name": "audit",
+    "sql": "CREATE TABLE audit(\n  seq INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, actor TEXT, event TEXT, project TEXT, work_id INTEGER, ref TEXT, data TEXT,\n  prev_hash TEXT, hash TEXT)",
+    "type": "table"
+  },
+  {
+    "name": "board",
+    "sql": "CREATE TABLE board(\n  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, project TEXT, work_id INTEGER, node TEXT, provider TEXT, kind TEXT, file TEXT,\n  lines TEXT, blob TEXT, text TEXT)",
+    "type": "table"
+  },
+  {
+    "name": "board_project",
+    "sql": "CREATE INDEX board_project ON board(project, id)",
+    "type": "index"
+  },
+  {
+    "name": "context_selections",
+    "sql": "CREATE TABLE context_selections(\n  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, work_id INTEGER, project TEXT, criterion_hash TEXT, cache_key TEXT,\n  candidate TEXT, selected_rank INTEGER, token_count INTEGER, outcome TEXT DEFAULT 'pending', policy_version TEXT)",
+    "type": "table"
+  },
+  {
+    "name": "criterion_outcomes",
+    "sql": "CREATE TABLE criterion_outcomes(\n  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, work_id INTEGER, project TEXT, commit_sha TEXT, criterion_id TEXT,\n  criterion_hash TEXT, state TEXT, automated INTEGER, device INTEGER, owner INTEGER, regressed_7d INTEGER,\n  evidence TEXT, policy_version TEXT)",
+    "type": "table"
+  },
+  {
+    "name": "criterion_outcomes_work",
+    "sql": "CREATE INDEX criterion_outcomes_work ON criterion_outcomes(work_id, id)",
+    "type": "index"
+  },
+  {
+    "name": "decision_features",
+    "sql": "CREATE TABLE decision_features(\n  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, work_id INTEGER, project TEXT, stage TEXT, schema_version TEXT,\n  policy_version TEXT, features TEXT, redacted INTEGER DEFAULT 1)",
+    "type": "table"
+  },
+  {
+    "name": "decision_features_work",
+    "sql": "CREATE INDEX decision_features_work ON decision_features(work_id, id)",
+    "type": "index"
+  },
+  {
+    "name": "decision_predictions",
+    "sql": "CREATE TABLE decision_predictions(\n  id INTEGER PRIMARY KEY AUTOINCREMENT, feature_id INTEGER, route_id INTEGER, action TEXT, p_verified REAL, token_p50 REAL, token_p90 REAL,\n  wall_p50 REAL, wall_p90 REAL, p_owner REAL, utility REAL, confidence REAL, selected INTEGER DEFAULT 0,\n  shadow INTEGER DEFAULT 1, policy_version TEXT, outcome TEXT DEFAULT 'pending')",
+    "type": "table"
+  },
+  {
+    "name": "decision_predictions_feature",
+    "sql": "CREATE INDEX decision_predictions_feature ON decision_predictions(feature_id, id)",
+    "type": "index"
+  },
+  {
+    "name": "decisions",
+    "sql": "CREATE TABLE decisions(\n  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, project TEXT, work_id INTEGER, kind TEXT, title TEXT, status TEXT, path TEXT,\n  commit_sha TEXT, data TEXT)",
+    "type": "table"
+  },
+  {
+    "name": "evidence",
+    "sql": "CREATE TABLE evidence(\n  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, project TEXT, work_id INTEGER, kind TEXT, check_name TEXT, target TEXT, sdk TEXT, os TEXT,\n  device TEXT, result TEXT, summary TEXT, log_path TEXT, commit_sha TEXT, detail TEXT DEFAULT '{}')",
+    "type": "table"
+  },
+  {
+    "name": "external_actions",
+    "sql": "CREATE TABLE external_actions(\n  key TEXT PRIMARY KEY, project TEXT, action TEXT, state TEXT, attempts INTEGER DEFAULT 0, request TEXT, response TEXT DEFAULT '{}',\n  created REAL, updated REAL)",
+    "type": "table"
+  },
+  {
+    "name": "failures",
+    "sql": "CREATE TABLE failures(\n  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, project TEXT, work_id INTEGER, check_name TEXT, symptoms TEXT, attempts TEXT DEFAULT '[]',\n  verification TEXT DEFAULT '', next_action TEXT DEFAULT '', state TEXT DEFAULT 'open')",
+    "type": "table"
+  },
+  {
+    "name": "kv",
+    "sql": "CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT)",
+    "type": "table"
+  },
+  {
+    "name": "leases",
+    "sql": "CREATE TABLE leases(resource TEXT PRIMARY KEY, holder TEXT, acquired REAL, expires REAL)",
+    "type": "table"
+  },
+  {
+    "name": "model_runs",
+    "sql": "CREATE TABLE model_runs(\n  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, name TEXT, schema_version TEXT, data_cutoff REAL, samples INTEGER,\n  split TEXT, metrics TEXT, calibration TEXT, artifact_checksum TEXT, policy_version TEXT, state TEXT)",
+    "type": "table"
+  },
+  {
+    "name": "notifications",
+    "sql": "CREATE TABLE notifications(\n  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, channel TEXT, urgency TEXT, project TEXT, subject TEXT, body TEXT, approval_id TEXT,\n  state TEXT DEFAULT 'queued', sent REAL, ref TEXT DEFAULT '')",
+    "type": "table"
+  },
+  {
+    "name": "prefs",
+    "sql": "CREATE TABLE prefs(project TEXT DEFAULT '', key TEXT, value TEXT, updated REAL, PRIMARY KEY(project, key))",
+    "type": "table"
+  },
+  {
+    "name": "projects",
+    "sql": "CREATE TABLE projects(\n  slug TEXT PRIMARY KEY, name TEXT, repo TEXT, kind TEXT, platforms TEXT, bundle_id TEXT, state TEXT DEFAULT 'active',\n  workdir TEXT, workspace TEXT, chats TEXT DEFAULT '{}', policy TEXT DEFAULT '{}', created REAL, updated REAL, served REAL DEFAULT 0)",
+    "type": "table"
+  },
+  {
+    "name": "quota",
+    "sql": "CREATE TABLE quota(\n  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, pool TEXT, win TEXT, used_pct REAL, resets_at REAL, label TEXT, source TEXT, plan TEXT,\n  detail TEXT DEFAULT '{}')",
+    "type": "table"
+  },
+  {
+    "name": "quota_pool",
+    "sql": "CREATE INDEX quota_pool ON quota(pool, win, ts)",
+    "type": "index"
+  },
+  {
+    "name": "rag_docs",
+    "sql": "CREATE TABLE rag_docs(\n  id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT, source TEXT, kind TEXT, title TEXT, revision TEXT, sdk TEXT, retrieved REAL,\n  expires REAL, sha TEXT, stale INTEGER DEFAULT 0, UNIQUE(scope, source))",
+    "type": "table"
+  },
+  {
+    "name": "rag_fts",
+    "sql": "CREATE VIRTUAL TABLE rag_fts USING fts5(text, scope UNINDEXED, kind UNINDEXED, doc_id UNINDEXED, ord UNINDEXED,\n  tokenize='porter unicode61')",
+    "type": "table"
+  },
+  {
+    "name": "rag_fts_config",
+    "sql": "CREATE TABLE 'rag_fts_config'(k PRIMARY KEY, v) WITHOUT ROWID",
+    "type": "table"
+  },
+  {
+    "name": "rag_fts_content",
+    "sql": "CREATE TABLE 'rag_fts_content'(id INTEGER PRIMARY KEY, c0, c1, c2, c3, c4)",
+    "type": "table"
+  },
+  {
+    "name": "rag_fts_data",
+    "sql": "CREATE TABLE 'rag_fts_data'(id INTEGER PRIMARY KEY, block BLOB)",
+    "type": "table"
+  },
+  {
+    "name": "rag_fts_docsize",
+    "sql": "CREATE TABLE 'rag_fts_docsize'(id INTEGER PRIMARY KEY, sz BLOB)",
+    "type": "table"
+  },
+  {
+    "name": "rag_fts_idx",
+    "sql": "CREATE TABLE 'rag_fts_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID",
+    "type": "table"
+  },
+  {
+    "name": "rag_vec",
+    "sql": "CREATE TABLE rag_vec(chunk INTEGER PRIMARY KEY, doc_id INTEGER, model TEXT, vec BLOB)",
+    "type": "table"
+  },
+  {
+    "name": "rag_vec_doc",
+    "sql": "CREATE INDEX rag_vec_doc ON rag_vec(doc_id)",
+    "type": "index"
+  },
+  {
+    "name": "routing",
+    "sql": "CREATE TABLE routing(\n  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, work_id INTEGER, project TEXT, node TEXT, inputs TEXT, specialist TEXT, provider TEXT,\n  model TEXT, reason TEXT, scores TEXT, second_of INTEGER, outcome TEXT DEFAULT 'pending', outcome_detail TEXT DEFAULT '')",
+    "type": "table"
+  },
+  {
+    "name": "spans",
+    "sql": "CREATE TABLE spans(id INTEGER PRIMARY KEY, parent INTEGER, work_id INTEGER, project TEXT, kind TEXT, name TEXT,\n    provider TEXT, model TEXT, ref TEXT, started REAL, ended REAL, dur_s REAL, ok INTEGER, error TEXT,\n    input INTEGER, cached INTEGER, output INTEGER, cost_usd REAL)",
+    "type": "table"
+  },
+  {
+    "name": "spans_work",
+    "sql": "CREATE INDEX spans_work ON spans(work_id, id)",
+    "type": "index"
+  },
+  {
+    "name": "sqlite_autoindex_approvals_1",
+    "sql": null,
+    "type": "index"
+  },
+  {
+    "name": "sqlite_autoindex_external_actions_1",
+    "sql": null,
+    "type": "index"
+  },
+  {
+    "name": "sqlite_autoindex_kv_1",
+    "sql": null,
+    "type": "index"
+  },
+  {
+    "name": "sqlite_autoindex_leases_1",
+    "sql": null,
+    "type": "index"
+  },
+  {
+    "name": "sqlite_autoindex_prefs_1",
+    "sql": null,
+    "type": "index"
+  },
+  {
+    "name": "sqlite_autoindex_projects_1",
+    "sql": null,
+    "type": "index"
+  },
+  {
+    "name": "sqlite_autoindex_rag_docs_1",
+    "sql": null,
+    "type": "index"
+  },
+  {
+    "name": "sqlite_sequence",
+    "sql": "CREATE TABLE sqlite_sequence(name,seq)",
+    "type": "table"
+  },
+  {
+    "name": "steps",
+    "sql": "CREATE TABLE steps(\n  id INTEGER PRIMARY KEY AUTOINCREMENT, work_id INTEGER, project TEXT, node TEXT, role TEXT, provider TEXT, model TEXT, session_id TEXT,\n  state TEXT, started REAL, ended REAL, tokens TEXT DEFAULT '{}', cost_usd REAL, summary TEXT DEFAULT '', key TEXT, result TEXT, effort TEXT DEFAULT '')",
+    "type": "table"
+  },
+  {
+    "name": "wf",
+    "sql": "CREATE TABLE wf(work_id INTEGER PRIMARY KEY, next TEXT, state TEXT, updated REAL)",
+    "type": "table"
+  },
+  {
+    "name": "work",
+    "sql": "CREATE TABLE work(\n  id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT, kind TEXT, title TEXT, payload TEXT DEFAULT '{}', state TEXT DEFAULT 'queued',\n  priority INTEGER DEFAULT 0, stage TEXT DEFAULT '', last_result TEXT DEFAULT '', next_action TEXT DEFAULT '', blocker TEXT DEFAULT '',\n  attempts INTEGER DEFAULT 0, not_before REAL DEFAULT 0, created REAL, updated REAL)",
+    "type": "table"
+  },
+  {
+    "name": "work_state",
+    "sql": "CREATE INDEX work_state ON work(state, not_before)",
+    "type": "index"
+  }
+]

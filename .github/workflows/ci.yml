@@ -1,0 +1,51 @@
+# Local-first: these checks normally run on a developer's Mac (studio/app/check.sh toolkit | pinned | local). Nothing here
+# starts automatically; a maintainer can start it by hand. SwilChain is public, so no extra access or secrets are needed.
+name: CI
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  toolkit:
+    name: Toolkit checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate scripts, tests, and installers
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS= read -r -d '' script; do bash -n "$script"; done < <(find plugins/game-studio -type f -name '*.sh' -print0)
+          python3 -m unittest discover -s plugins/game-studio/tests
+          export GAME_STUDIO_HOME="$RUNNER_TEMP/gshome"
+          python3 plugins/game-studio/scripts/new_project.py "$RUNNER_TEMP/demo" --name Demo
+          pushd "$RUNNER_TEMP/demo" >/dev/null
+          .game/gs brief >/dev/null
+          .game/gs tools >/dev/null
+          popd >/dev/null
+          python3 plugins/game-studio/scripts/install_codex.py --agents-home "$RUNNER_TEMP/agents" --codex-home "$RUNNER_TEMP/codex"
+          export CODEX_AGENTS="$RUNNER_TEMP/codex/agents"
+          python3 -c 'import glob,os,tomllib; paths=glob.glob(os.environ["CODEX_AGENTS"]+"/*.toml"); assert paths; [tomllib.load(open(p,"rb")) for p in paths]'
+
+  studio:
+    name: Studio tests
+    runs-on: macos-15
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: studio/app
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test Swift engine and app
+        run: GAME_STUDIO_HOME="$RUNNER_TEMP/gshome" swift test
+      - name: Build release app
+        run: ./build_app.sh

@@ -1,0 +1,515 @@
+[
+  {
+    "help": "projects, work and pending approvals",
+    "name": "status",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": "[--project P]"
+  },
+  {
+    "help": "Claude and Codex usage by pool",
+    "name": "usage",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": "[--refresh]"
+  },
+  {
+    "help": "store a manual usage reading",
+    "name": "quota-set",
+    "pos": [
+      3,
+      3
+    ],
+    "usage": "<pool> <win> <used_pct> [--resets-at TS]"
+  },
+  {
+    "help": "create a product repo (optionally on GitHub via gh)",
+    "name": "new",
+    "pos": [
+      1,
+      1
+    ],
+    "usage": "<name> [--kind app] [--platforms ios,ipados] [--bundle ID] [--parent DIR] [--no-scaffold] [--github private|public]"
+  },
+  {
+    "help": "adopt an existing repo (worked on in a worktree); --check only reports",
+    "name": "adopt",
+    "pos": [
+      2,
+      2
+    ],
+    "usage": "<repo> <name> [--kind app] [--platforms ios,ipados] [--bundle ID] [--base BRANCH] [--check]"
+  },
+  {
+    "help": "show or merge project policy: checks, write, providers, guidance",
+    "name": "policy",
+    "pos": [
+      1,
+      1
+    ],
+    "usage": "<project> [--set JSON]"
+  },
+  {
+    "help": "where the app stands in its life cycle and the work that moves it forward, best first; --queue N queues suggestion N",
+    "name": "suggest",
+    "pos": [
+      1,
+      1
+    ],
+    "usage": "<project> [--os ios|ipados|macos] [--queue N]"
+  },
+  {
+    "help": "queue work: product|feature|fix|release|qa, optionally on a chosen provider, model and effort",
+    "name": "enqueue",
+    "pos": [
+      3,
+      3
+    ],
+    "usage": "<project> <kind> <title> [--payload JSON] [--priority N] [--provider P] [--model M] [--effort E]"
+  },
+  {
+    "help": "pause a work item, a project or everything",
+    "name": "pause",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": "--project P | --work N | --all"
+  },
+  {
+    "help": "resume a work item, a project or everything",
+    "name": "resume",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": "--project P | --work N | --all"
+  },
+  {
+    "help": "cancel a work item or a project",
+    "name": "cancel",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": "--project P | --work N"
+  },
+  {
+    "help": "answer an approval with its one-time code",
+    "name": "approve",
+    "pos": [
+      1,
+      1
+    ],
+    "usage": "<code> [--deny]"
+  },
+  {
+    "help": "pending approvals",
+    "name": "approvals",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": "[--project P]"
+  },
+  {
+    "help": "write and show the VS Code workspace",
+    "name": "workspace",
+    "pos": [
+      1,
+      1
+    ],
+    "usage": "<project>"
+  },
+  {
+    "help": "show or set the project's dev chat",
+    "name": "chat",
+    "pos": [
+      2,
+      2
+    ],
+    "usage": "<project> <claude|codex> [--id ID]"
+  },
+  {
+    "help": "one scheduling round in the foreground (--drain: until nothing is runnable; --wait-quota: also stay for quota waits)",
+    "name": "run",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": "[--drain [--wait-quota]] [--ticks N]"
+  },
+  {
+    "help": "run the scheduler service loop",
+    "name": "serve",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": ""
+  },
+  {
+    "help": "turn a phone push channel on or off",
+    "name": "notify-setup",
+    "pos": [
+      1,
+      1
+    ],
+    "usage": "<ntfy|imessage> [--to X] [--topic T] [--server URL] [--off]"
+  },
+  {
+    "help": "send a test push to the phone",
+    "name": "notify-test",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": ""
+  },
+  {
+    "help": "show or choose the OSes a project builds for",
+    "name": "platforms",
+    "pos": [
+      1,
+      1
+    ],
+    "usage": "<project> [--set ios,macos]"
+  },
+  {
+    "help": "show or choose providers, models and effort (per tier, specialist or work item)",
+    "name": "models",
+    "pos": [
+      0,
+      7
+    ],
+    "usage": "[tier … | specialist … | limit … | add-provider <name> <adapter> <path> <cheap> <standard> <deep> | onboard <provider> | remove|logout <provider>]"
+  },
+  {
+    "help": "open the Studio app: status, what waits for you and why, a button per choice",
+    "name": "ui",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": ""
+  },
+  {
+    "help": "answer what the studio waits on (in the app, or with --dialogs one dialog per item)",
+    "name": "decide",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": "[--dialogs]"
+  },
+  {
+    "help": "what the studio waits on and why; --popup shows it now",
+    "name": "waiting",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": "[--popup] [--auto on|off]"
+  },
+  {
+    "help": "send batched notifications now",
+    "name": "notify-flush",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": ""
+  },
+  {
+    "help": "verify the audit hash chain",
+    "name": "audit-verify",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": ""
+  },
+  {
+    "help": "refresh the index (and embed new passages), or search a scope; --keyword skips semantic ranking",
+    "name": "rag",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": "[--scope S] [--query Q] [--keyword]"
+  },
+  {
+    "help": "what the studio can do: no topic lists capabilities, a topic searches the guide and manuals; --refresh re-indexes the guide",
+    "name": "guide",
+    "pos": [
+      0,
+      12
+    ],
+    "usage": "[topic…] [--refresh]"
+  },
+  {
+    "help": "readiness checks without provider calls",
+    "name": "doctor",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": ""
+  },
+  {
+    "help": "keep Claude Code and Codex instructions, memories and personal skills in sync (zero tokens; launchd service + Codex hook)",
+    "name": "aimem",
+    "pos": [
+      0,
+      2
+    ],
+    "usage": "[sync|check|status|context|install|uninstall|key [PATH]]"
+  },
+  {
+    "help": "sign in to App Store Connect with an API key (verified with Apple, then used for uploads)",
+    "name": "apple",
+    "pos": [
+      1,
+      1
+    ],
+    "usage": "connect --issuer ID [--key AuthKey_X.p8] [--key-id ID] [--team TEAMID] | status | disconnect"
+  },
+  {
+    "help": "tests, iOS compile and install+launch on connected devices",
+    "name": "device-check",
+    "pos": [
+      1,
+      1
+    ],
+    "usage": "<project> [--device NAME]"
+  },
+  {
+    "help": "fault-injection soak on the simulator (scratch GAME_STUDIO_HOME only)",
+    "name": "soak",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": "[--seconds 60] [--projects 3] [--seed 0]"
+  },
+  {
+    "help": "MCP server for agents (stdio); not for interactive use",
+    "name": "mcp",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": "--role R --project P [--work N]"
+  },
+  {
+    "help": "attach the studio to Claude and ChatGPT/Codex chats (owner MCP tools, including digest-bound approvals)",
+    "name": "connect",
+    "pos": [
+      0,
+      1
+    ],
+    "usage": "[claude-desktop|claude-code|codex|xcode|vscode|all] [--remove]"
+  },
+  {
+    "help": "owner preferences added to every specialist prompt; --set saves one (no --project = every app, empty --value removes it)",
+    "name": "prefs",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": "[--project P] [--set KEY --value V] [--all]"
+  },
+  {
+    "help": "a work item's proof ledger: per acceptance criterion what evidence it needs, what proves it, what is missing or failed; no id = the learned stages' status",
+    "name": "proof",
+    "pos": [
+      0,
+      1
+    ],
+    "usage": "[WORK_ID]"
+  },
+  {
+    "help": "lessons saved from fixed failures (added to later build/debug/qa prompts); --forget removes one",
+    "name": "lessons",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": "[--project P] [--forget ID]"
+  },
+  {
+    "help": "notes agents left for later agents (file map, ruled-out causes), shown while the file is unchanged; --forget removes one",
+    "name": "board",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": "[--project P] [--work N] [--forget ID]"
+  },
+  {
+    "help": "span tree of a work item: steps, agent calls, tool calls with durations, tokens, cost, errors",
+    "name": "trace",
+    "pos": [
+      1,
+      1
+    ],
+    "usage": "WORK_ID"
+  },
+  {
+    "help": "debug bundle for an outside AI agent: triage, redacted database snapshot, logs, traces, environment, replay.sh",
+    "name": "dump",
+    "pos": [
+      0,
+      1
+    ],
+    "usage": "[WORK_ID]"
+  },
+  {
+    "help": "live read-only diagnostics of the studio, secrets redacted (owner tool studio_diagnostics)",
+    "name": "diag",
+    "pos": [
+      1,
+      200
+    ],
+    "usage": "triage | schema | sql QUERY | logs | log FILE [--line N] | grep FILE PATTERN | trace WORK_ID | diagnose WORK_ID | disk [--offset N]"
+  },
+  {
+    "help": "studio pipeline vs one agent with the same tools on fixed tasks: tokens, wall time, owner actions, held on device",
+    "name": "bench",
+    "pos": [
+      1,
+      3
+    ],
+    "usage": "start PROJECT TASK --mode studio|single [--provider P] | report | mark RUN held|broke | tasks"
+  },
+  {
+    "help": "rerun a work item from a debug bundle on the Sim provider in a new scratch GAME_STUDIO_HOME (the bundle's replay.sh sets it)",
+    "name": "replay",
+    "pos": [
+      2,
+      2
+    ],
+    "usage": "BUNDLE WORK_ID [--from-start] [--ticks N]"
+  },
+  {
+    "help": "run health per step: failure rate, retries, provider switches, tokens, cost",
+    "name": "runs",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": "[--days N] [--project P]"
+  },
+  {
+    "help": "list the component switches, or turn one on or off (--yes to turn off a risky one, like the terminal sandbox)",
+    "name": "components",
+    "pos": [
+      0,
+      1
+    ],
+    "usage": "[<id> --on|--off [--yes]]"
+  },
+  {
+    "help": "where the studio works: your own folder and branch (shared) or a private worktree on studio/<app> (separate)",
+    "name": "folder",
+    "pos": [
+      1,
+      1
+    ],
+    "usage": "<app> --shared|--separate"
+  },
+  {
+    "help": "bring the studio branch up to date with the owner's base branch (backup kept; merge aborts on conflict)",
+    "name": "sync",
+    "pos": [
+      1,
+      1
+    ],
+    "usage": "<app> [--status|--reset|--undo|--combine]"
+  },
+  {
+    "help": "restore points: repo (incl. uncommitted files) as tag restore/NAME + installed app + studio data; back saves the current state first",
+    "name": "restore",
+    "pos": [
+      1,
+      2
+    ],
+    "usage": "save [REPO] [--note TEXT] [--push] [--no-app] | list | back NAME [--no-code] [--no-app] [--data]"
+  },
+  {
+    "help": "the Game Studio MCP extension (VS Code language tools for the studio and VS Code chat): report it, install or update it, remove it, reload windows",
+    "name": "vscode-ext",
+    "pos": [
+      0,
+      1
+    ],
+    "usage": "[status|install|remove|reload] [--window PID]"
+  },
+  {
+    "help": "security checkup: data permissions, remote access, agent permissions; --verify also recomputes the audit chain",
+    "name": "security",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": "[--verify]"
+  },
+  {
+    "help": "screen privacy: who is using the screen, stop it, auto-off time for desktop control, desktop screenshot retention, protected apps",
+    "name": "privacy",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": "[--stop | --resume | --purge] [--session-minutes 0|15|60|480] [--keep-days N] [--protect BUNDLE_ID] [--unprotect BUNDLE_ID]"
+  },
+  {
+    "help": "internal: the screen-in-use frame and Stop button, started automatically",
+    "name": "screen-indicator",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": ""
+  },
+  {
+    "help": "remote access for ChatGPT: Cloudflare tunnel + OAuth sign-in confirmed with a code from the Mac app",
+    "name": "remote",
+    "pos": [
+      1,
+      2
+    ],
+    "usage": "start [--port N] [--tunnel NAME --hostname HOST] | stop | status | revoke [CLIENT_ID|--all]"
+  },
+  {
+    "help": "the studio agent: knows the whole studio and acts only through its owner tools; direct on lets it do the work itself",
+    "name": "agent",
+    "pos": [
+      1,
+      2
+    ],
+    "usage": "ask TEXT [--new] [--provider P] | history | reset | provider P | effort LEVEL|default | direct on|off"
+  },
+  {
+    "help": "phone chat over Telegram with no tunnel (outgoing requests only); setup reads the BotFather token from stdin",
+    "name": "phone",
+    "pos": [
+      1,
+      2
+    ],
+    "usage": "setup [--provider P] | start | stop | status | pair | unpair | provider P | ask TEXT | run"
+  },
+  {
+    "help": "everything the app shows, as JSON",
+    "name": "state",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": ""
+  }
+]

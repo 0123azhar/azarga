@@ -1,0 +1,161 @@
+// Port of the data half of tests/test_ui.py: AppState is what the Mac app renders and acts through (no HTTP page in Swift).
+@_spi(Internal) import SwilChainCore
+import Foundation
+import XCTest
+@testable import StudioCore
+
+final class AppStateTests: Base {
+    var w = 0, started = 0
+    private var oldStarter: (() -> Void)!
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        oldStarter = Decide.starter
+        Decide.starter = { [unowned self] in started += 1 }
+        w = try project()
+    }
+
+    override func tearDownWithError() throws {
+        Decide.starter = oldStarter
+        try super.tearDownWithError()
+    }
+
+    func testQuotaWaitStartsStudioAndDiagnoses() throws {
+        try DB.workSet(w, ["state": "waiting_quota", "blocker": "codex 81% used, inside the 20% reserve", "not_before": now() + 3600])
+        var d = try AppState.diagnose(w)
+        XCTAssertTrue(d["verdict"].strings.joined().contains("Waiting for quota until"))
+        XCTAssertTrue(d["verdict"].strings.joined().contains("STALL: the studio is not running"))
+        XCTAssertEqual(try Quota.releaseWaits(), 1)
+        d = try AppState.diagnose(w)
+        XCTAssertTrue(d["verdict"].strings.joined().contains("STALL: runnable now"), d.dump())
+        XCTAssertTrue(d["trail"].strings.joined().contains("quota.released"))
+        XCTAssertFalse(try AppState.start().contains("Nothing to start"))          // released waits count as work to start
+        XCTAssertEqual(started, 1)
+    }
+
+    func testStateAndApproveFromTheApp() throws {
+        let (aid, code) = try Approvals.request("demo", "upload", SCOPE, workId: w, summary: "Upload build 7")
+        try DB.workSet(w, ["state": "waiting_approval", "blocker": "approval \(aid)"])
+        let st = try AppState.state()
+        XCTAssertFalse(st.dump().contains(try XCTUnwrap(code).prefix(4)))
+        XCTAssertFalse(st["running"].truthy)
+        XCTAssertEqual(st["decisions"][0]["work"].int, w)
+        XCTAssertTrue(st["decisions"][0]["text"].s.contains("may I upload build 7?"))
+        XCTAssertFalse(try AppState.act(w, Decide.retry)["ok"].truthy)             // not offered for approvals
+        let r = try AppState.act(w, Decide.approve)
+        XCTAssertTrue(r["ok"].truthy)
+        XCTAssertTrue(r["message"].s.contains("started working"))
+        XCTAssertEqual(try DB.one("SELECT state FROM approvals WHERE id=?", aid)?["state"].s, "approved")
+        XCTAssertEqual(started, 1)
+        XCTAssertEqual(try AppState.state()["decisions"].arr, [])
+    }
+
+    func testAppSectionsShowProgressPerPlatform() throws {
+        try DB.x("UPDATE projects SET platforms=? WHERE slug='demo'", "[\"ios\", \"ipados\", \"macos-appstore\"]")
+        try DB.workSet(w, ["state": "blocked", "stage": "debug", "blocker": "iPad is locked"])
+        let ev = [("mac", "build", "macOS", "this Mac", "pass"), ("mac", "test", "macOS", "this Mac", "fail"), ("mac", "test", "macOS", "this Mac", "pass"),
+                  ("build-only", "build", "iOS (compile only, unsigned)", "", "pass"), ("real-device", "build", "iPhone (iPhone 13 Pro)", "iPhone", "pass"),
+                  ("real-device", "install+launch", "iPhone (iPhone 13 Pro)", "iPhone", "pass"),
+                  ("real-device", "install+launch", "iPad (iPad (10th generation))", "My iPad", "fail")]
+        for (kind, check, target, device, result) in ev {
+            try DB.x("INSERT INTO evidence(ts,project,work_id,kind,check_name,target,device,result,summary) VALUES(?,?,?,?,?,?,?,?,?)",
+                     now(), "demo", w, kind, check, target, device, result, result == "fail" ? "device was locked" : "ok")
+        }
+        try project("other")
+        let apps = Dictionary(uniqueKeysWithValues: try AppState.apps().map { ($0["slug"].s, $0) })
+        XCTAssertEqual(Set(apps.keys), ["demo", "other"])
+        let a = try XCTUnwrap(apps["demo"])
+        XCTAssertTrue(a["now"].s.contains("blocked, needs you (iPad is locked)"), a["now"].s)
+        XCTAssertEqual(a["platforms"].arr.map { $0["name"].s }, ["iOS (iPhone)", "iPadOS (iPad)", "macOS"])
+        let pl = Dictionary(uniqueKeysWithValues: a["platforms"].arr.map { ($0["name"].s, $0) })
+        XCTAssertEqual(pl["iOS (iPhone)"]!["state"].s, "pass"); XCTAssertEqual(pl["iOS (iPhone)"]!["summary"].s, "All 4 checks pass")
+        XCTAssertEqual(pl["macOS"]!["state"].s, "partial")                         // latest test run passed; launch not done yet
+        XCTAssertEqual(pl["macOS"]!["steps"].arr.map { $0["result"].s }, ["pass", "pass", "none"])
+        let ipad = pl["iPadOS (iPad)"]!
+        XCTAssertEqual(ipad["state"].s, "fail")
+        XCTAssertEqual(ipad["steps"].arr.map { $0["result"].s }, ["pass", "pass", "none", "fail"])
+        XCTAssertEqual(ipad["steps"][3]["note"].s, "device was locked")
+        XCTAssertEqual(a["platforms"].arr.map { $0["work"].s }, Array(repeating: "1 open work item · #\(w) blocked, needs you", count: 3))
+        _ = AppState.enqueue("demo", "fix", "iPad only", os: "ipados")
+        let again = try XCTUnwrap(try AppState.apps().first { $0["slug"].s == "demo" })
+        XCTAssertEqual(again["platforms"].arr.map { $0["open"].int }, [1, 2, 1])   // OS work counts only on its OS
+        XCTAssertEqual(again["work"].arr.first { $0["title"].s == "iPad only" }?["os"].s, "ipados")
+        let pipe = Dictionary(uniqueKeysWithValues: a["pipeline"].arr.map { ($0["label"].s, $0["state"].s) })
+        XCTAssertEqual([pipe["Research"], pipe["Build"], pipe["Build and test"], pipe["Independent QA"]], ["skip", "done", "cur stuck", "todo"])
+        XCTAssertEqual(apps["other"]!["platforms"].arr.map { $0["summary"].s }, ["Not started"])
+        XCTAssertEqual(["iOS (iPhone)", "iPadOS (iPad)", "macOS"].map { pl[$0]!["pct"].int }, [100, 50, 67])
+    }
+
+    func testNowNamesTheRunningItemAndEachItemHasItsOwnSteps() throws {
+        try DB.workSet(w, ["state": "running", "stage": "qa"])
+        let later = try DB.x("INSERT INTO work(project,kind,title,state,created,updated) VALUES('demo','fix','Later fix','queued',?,?)", now(), now()).lastRowId
+        let build = Spans.open("step", "build", work: w, project: "demo", parent: 0)
+        let agent = Spans.open("agent", "build:x", work: w, project: "demo", parent: build)
+        Spans.tools([["name": "t", "start": .double(now()), "error": "boom"], ["name": "t", "start": .double(now())]], parent: agent, work: w, project: "demo", provider: "sim")
+        Spans.close(agent, ok: true); Spans.close(build, ok: true)
+        for n in ["verify", "debug", "verify"] { Spans.close(Spans.open("step", n, work: w, project: "demo", parent: 0), ok: true) }
+        let a = try XCTUnwrap(try AppState.apps().first { $0["slug"].s == "demo" })
+        XCTAssertTrue(a["now"].s.hasPrefix("Now: #\(w) "), a["now"].s)                // not the newer queued item
+        let items = Dictionary(uniqueKeysWithValues: a["work"].arr.map { ($0["id"].int, $0) })
+        XCTAssertEqual([items[w]!["current"].truthy, items[later]!["current"].truthy], [true, false])
+        let steps = Dictionary(uniqueKeysWithValues: items[w]!["pipeline"].arr.map { ($0["label"].s, $0) })
+        XCTAssertEqual(steps["Build"]!["note"].s, "Ran once, 0s in total; 2 tool calls, 1 failed.")
+        XCTAssertTrue(steps["Build and test"]!["ran"].s.hasPrefix("ran 3×"), steps["Build and test"]!["ran"].s)   // debug rounds count here
+        XCTAssertEqual(Set(items[later]!["pipeline"].arr.map { $0["state"].s }), ["skip", "todo"])      // queued: its own lane, nothing run
+        XCTAssertEqual(items[later]!["loop"]["state"].s, "none")                                         // the fix loop only lights up once it runs
+        try DB.workSet(w, ["state": "done"])
+        XCTAssertTrue(try AppState.apps()[0]["now"].s.hasPrefix("Now: #\(later) "))
+    }
+
+    func testChooseWhichOsToBuildFor() throws {
+        XCTAssertEqual(try AppState.apps()[0]["choices"].arr.map { "\($0["family"].s):\($0["on"].truthy)" }, ["ios:true", "ipados:false", "macos:false"])
+        XCTAssertFalse(AppState.setPlatform("demo", "ios", false)["ok"].truthy)    // the last OS cannot be removed
+        XCTAssertTrue(AppState.setPlatform("demo", "macos", true)["ok"].truthy)
+        XCTAssertTrue(AppState.setPlatform("demo", "ios", false)["ok"].truthy)
+        let p = try XCTUnwrap(DB.project("demo"))
+        XCTAssertEqual(p["platforms"].strings, ["macos-appstore"])
+        XCTAssertEqual(Workflow.checkTargets(p).map { "\($0.0):\($0.1)" }, ["macos:test"])   // no iOS compile once iOS and iPadOS are off
+        XCTAssertEqual(try AppState.apps()[0]["platforms"].arr.map { $0["name"].s }, ["macOS"])
+        XCTAssertFalse(AppState.setPlatform("demo", "watchos", true)["ok"].truthy)
+        XCTAssertEqual(try Projects.setPlatform("demo", "ios", true), ["ios", "macos-appstore"])
+        XCTAssertFalse(try AppState.act(w, Decide.approve)["ok"].truthy)           // nothing waiting
+    }
+
+    func testOwnerCanAssignOnlyBuiltInToolsToAgentRoles() throws {
+        XCTAssertTrue(MCPServer.allowedTools(for: "engineer").contains("apple_build"))
+        try MCPServer.setTool("engineer", "apple_build", enabled: false)
+        XCTAssertFalse(MCPServer.allowedTools(for: "engineer").contains("apple_build"))
+        XCTAssertTrue(Models.state()["tools"]["roles"].arr.first { $0["role"].s == "engineer" }!["tools"].strings.contains("project_check"))
+        try MCPServer.setTool("engineer", "apple_build", enabled: true)
+        XCTAssertTrue(MCPServer.allowedTools(for: "engineer").contains("apple_build"))
+        XCTAssertThrowsError(try MCPServer.setTool("research", "apple_build", enabled: true))
+    }
+
+    func testOwnerCanBuildCustomAgentFromDescribedRoleAndTools() throws {
+        let id = try MCPServer.saveCustomAgent(name: "Build Sheriff", description: "Checks every build before release.",
+                                               baseRole: "engineer", tools: ["repo_status", "project_check"])
+        XCTAssertTrue(id.hasPrefix("custom_"))
+        let state = Models.state()
+        XCTAssertEqual(state["tools"]["role_descriptions"]["engineer"].s, "Builds, changes and verifies product code.")
+        XCTAssertFalse(state["tools"]["descriptions"]["project_check"].s.isEmpty)
+        XCTAssertEqual(Set(MCPServer.allowedTools(for: id)), ["repo_status", "project_check"])
+        XCTAssertNotNil(Experts.specialist(id))
+        XCTAssertTrue(state["specialists"].arr.contains { $0["name"].s == id })
+        XCTAssertThrowsError(try MCPServer.saveCustomAgent(name: "Unsafe", description: "No", baseRole: "research", tools: ["apple_build"]))
+        try MCPServer.deleteCustomAgent(id)
+        XCTAssertNil(Experts.specialist(id))
+    }
+
+    func testOwnerCanCreateRoleThenAssignItToNamedAgent() throws {
+        let role = try MCPServer.saveCustomRole(name: "Build review", description: "Checks builds before release.",
+                                                baseRole: "engineer", tools: ["repo_status", "project_check"])
+        let agent = try MCPServer.saveCustomAgent(name: "Riley", description: "Owns build review.",
+                                                  baseRole: role, tools: ["project_check"])
+        XCTAssertEqual(Set(MCPServer.allowedTools(for: role)), ["repo_status", "project_check"])
+        XCTAssertEqual(Set(MCPServer.allowedTools(for: agent)), ["project_check"])
+        XCTAssertNotNil(Experts.specialist(agent))
+        XCTAssertThrowsError(try MCPServer.deleteCustomRole(role))
+        try MCPServer.deleteCustomAgent(agent)
+        try MCPServer.deleteCustomRole(role)
+    }
+}

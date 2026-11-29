@@ -1,0 +1,13 @@
+build/
+DerivedData/
+xcuserdata/
+*.xcresult
+*.tmp
+.DS_Store
+.game/.toolkit
+.game/.lock
+.env
+*.p8
+*.p12
+*.mobileprovision
+*.cer

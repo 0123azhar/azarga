@@ -1,0 +1,60 @@
+// Rag recall, isolation, exclusions and expiry.
+@_spi(Internal) import SwilChainCore
+import Foundation
+import XCTest
+@testable import StudioCore
+@_spi(Internal) import SwilChainTools
+
+final class RagTests: Base {
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        _ = try Rag.ingestText("project:a", "docs/a.md", "# Saving\n\nAlpha saves progress with a versioned plist migration.", "requirements")
+        _ = try Rag.ingestText("project:b", "docs/b.md", "# Saving\n\nBravo stores highscores in iCloud key value storage.", "requirements")
+        _ = try Rag.ingestText("shared", "apple:storekit", "# StoreKit\n\nStoreKit 2 transactions are verified on device.", "apple-doc")
+    }
+
+    func testRecallAndIsolation() throws {
+        let ev = try Rag.evaluate([["scope": "project:a", "query": "versioned migration", "expect": "docs/a.md"],
+                                   ["scope": "project:b", "query": "iCloud highscores", "expect": "docs/b.md"],
+                                   ["scope": "project:a", "query": "StoreKit transactions", "expect": "apple:storekit"]])
+        XCTAssertEqual(ev["recall_at_k"].dbl, 1.0)
+        let hits = try Rag.search("project:a", "iCloud highscores Bravo")
+        XCTAssertTrue(hits.allSatisfy { ["project:a", "shared"].contains($0["scope"].s) })
+        XCTAssertFalse(hits.map { $0["source"].s }.contains("docs/b.md"))
+        XCTAssertEqual(try Rag.search("project:%", "Saving"), [])             // scopes match exactly, no wildcards
+        XCTAssertThrowsError(try Rag.search("b", "x"))
+    }
+
+    func testSecretAndEmployerExclusion() throws {
+        XCTAssertTrue(try Rag.ingestText("project:a", "config/.env", "TOKEN=1", "requirements").hasPrefix("excluded"))
+        XCTAssertTrue(try Rag.ingestText("project:a", "keys/AuthKey.p8", "x", "requirements").hasPrefix("excluded"))
+        _ = try Rag.ingestText("project:a", "docs/leak.md", "zebracorn sk-abcdefghijklmnopqrstuvwx", "requirements")
+        XCTAssertEqual(try Rag.search("project:a", "zebracorn"), [])
+        Config.set("rag.employer_terms", ["Initech"])
+        XCTAssertEqual(try Rag.ingestText("project:a", "docs/w.md", "Initech roadmap", "requirements"), "excluded: employer material")
+    }
+
+    func testExpiry() throws {
+        _ = try Rag.ingestText("shared", "web:old", "# Old\n\nquokka guidance", "apple-doc", ttlDays: 1)
+        try DB.x("UPDATE rag_docs SET expires=? WHERE source='web:old'", now() - 1)
+        XCTAssertEqual(try Rag.refresh("shared")["shared"]["marked_stale"].int, 1)
+        _ = try Rag.ingestText("project:a", "web:gone", "# Gone\n\nzebracorn guidance", "apple-doc", ttlDays: -1)
+        let expired: [(label: String, scope: String, query: String)] = [
+            ("expired, then marked by refresh", "shared", "quokka"),
+            ("already expired when ingested", "project:a", "zebracorn"),
+        ]
+        for c in expired {
+            XCTAssertEqual(try Rag.search(c.scope, c.query), [], c.label)                                  // hidden by default
+            XCTAssertEqual(try Rag.search(c.scope, c.query, includeStale: true).first?["stale"], true, c.label)
+        }
+    }
+}
+
+final class BugHuntRagTests: Base {
+    // rag_search caps k at 8 but not below: k = -1 reached prefix(k * 4) in the semantic ranking and trapped the role MCP server.
+    func testNegativeKIsNotACrash() throws {
+        Embed.override = ConceptEmbedder()
+        defer { Embed.override = nil }
+        XCTAssertEqual(try Rag.search("project:demo", "save progress", k: -1).count, 0)
+    }
+}

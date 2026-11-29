@@ -1,0 +1,178 @@
+// Completion intelligence: cheap repeated-work context, fix acceptance defaults, QA evidence checks and owner evidence (gate: Proof).
+@_spi(Internal) import SwilChainCore
+import Foundation
+
+public enum Verification {
+    static let stop = Set(["about", "after", "again", "apple", "before", "broken", "change", "device", "does", "error", "fail", "feature", "from",
+                           "have", "into", "issue", "make", "problem", "should", "system", "that", "this", "when", "with", "work", "fix", "fixed", "failing"])
+
+    /// Old product items often store the same generic suggestion in both idea and instructions.
+    /// Keep the owner's title and every distinct detail in their original order.
+    static func brief(_ w: JSON) -> String {
+        let p = w["payload"]
+        var parts: [String] = []
+        for field in [w["title"], p["instructions"], p["details"], p["idea"]] {
+            let text = field.s.trimmed
+            if !text.isEmpty, !parts.contains(text) { parts.append(text) }
+        }
+        return parts.joined(separator: "\n")
+    }
+
+    static func text(_ w: JSON) -> String {
+        let p = w["payload"]
+        return ([w["title"].s, p["instructions"].s, p["details"].s, p["idea"].s] + p["acceptance"].strings).joined(separator: " ")
+    }
+
+    static func terms(_ text: String) -> Set<String> {
+        Set(Rx("[A-Za-z0-9_]{4,}").all(text.lowercased()).map { raw in
+            let s = raw[0]
+            return s.count > 5 && s.hasSuffix("s") && !s.hasSuffix("ss") && !s.hasSuffix("us") && !s.hasSuffix("is") ? String(s.dropLast()) : s
+        }.filter { !stop.contains($0) })
+    }
+
+    /// Earlier work about the same symptom. This is deterministic and free: no embedding or agent call.
+    public static func similar(_ workId: Int, limit: Int = 5) -> [JSON] {
+        guard let cur = try? DB.work(workId) else { return [] }
+        let mine = terms(text(cur))
+        guard !mine.isEmpty else { return [] }
+        let rows = (try? DB.q("SELECT * FROM work WHERE project=? AND id<? AND kind IN ('feature','fix') ORDER BY id DESC LIMIT 40",
+                              cur["project"], workId)) ?? []
+        return Array(rows.filter { row in
+            var old = row
+            old["payload"] = JSON.parse(row["payload"].s) ?? [:]
+            let theirs = terms(text(old)), common = mine.intersection(theirs).count
+            return common >= 2 || (common == 1 && min(mine.count, theirs.count) <= 3)
+        }.prefix(limit))
+    }
+
+    /// Files an item's build, quick-fix and debug rounds changed (from their step results).
+    static func filesChanged(_ workId: Int) -> Set<String> {
+        let rows = (try? DB.q("SELECT result FROM steps WHERE work_id=? AND node IN ('build','quick_fix','debug') AND state='done'", workId)) ?? []
+        return Set(rows.flatMap { (JSON.parse($0["result"].s) ?? [:])["files_changed"].strings })
+    }
+
+    /// Earlier items closed as done that this one repeats: the same symptom (`similar`), or an earlier fix that changed at least half of
+    /// the files this fix changed. A repeat means the earlier fix did not hold: pilot app #15–#22 closed the same alarm symptom six
+    /// times on simulator proof while a repeating notification left by the first build kept firing. [{id, title, root_cause, files}]
+    public static func repeats(_ workId: Int, files: [String] = []) -> [JSON] {
+        guard let cur = try? DB.work(workId), ["fix", "feature"].contains(cur["kind"].s) else { return [] }
+        var rows = similar(workId, limit: 8).filter { $0["state"].s == "done" }
+        let mine = Set(files)
+        if cur["kind"].s == "fix", !mine.isEmpty {
+            let seen = Set(rows.map { $0["id"].int })
+            for r in (try? DB.q("SELECT * FROM work WHERE project=? AND id<? AND state='done' AND kind='fix' ORDER BY id DESC LIMIT 20",
+                                cur["project"], workId)) ?? [] where !seen.contains(r["id"].int) {
+                if Double(filesChanged(r["id"].int).intersection(mine).count) >= Double(mine.count) / 2 { rows.append(r) }
+            }
+        }
+        return rows.sorted { $0["id"].int < $1["id"].int }.suffix(5).map { r in
+            let st = ((try? DB.one("SELECT state FROM wf WHERE work_id=?", r["id"].int)) ?? nil).flatMap { JSON.parse($0["state"].str) } ?? [:]
+            return ["id": r["id"], "title": J(r["title"].s.cut(120)), "root_cause": J(st["build"]["root_cause"].s.cut(240)),
+                    "files": J(Array(filesChanged(r["id"].int)).sorted().prefix(8).map { $0 })]
+        }
+    }
+
+    /// Completion criteria for a repeat: the cause is found in history, proven by a test that failed first, and every way the earlier
+    /// builds still deliver the old behaviour is cleaned up — on a real device, so a pass needs device or owner proof, never a simulator.
+    static func repeatCriteria(_ linked: [JSON]) -> [String] {
+        guard !linked.isEmpty else { return [] }
+        let ids = linked.map { "#\($0["id"].int)" }.joined(separator: ", ")
+        return ["History: search git history (repo_log search/regex) for the code paths changed by earlier fix(es) \(ids), and name every path that still delivers the old behaviour.",
+                "A regression test failed before this fix and passes after it (name the test and show its failing run on the old code).",
+                "Every earlier delivery path is cleaned up on upgrade on a real device: pending or repeating requests (notifications, alarms, timers) and stored state left by earlier builds."]
+    }
+
+    /// Builder/QA brief for a repeat: what the earlier fixes changed and believed, so the agent starts from why they did not hold.
+    static func repeatPrompt(_ linked: [JSON]) -> String {
+        guard !linked.isEmpty else { return "" }
+        return "REPEATED SYMPTOM: earlier item(s) were closed as done but the problem came back, so their cause was wrong or incomplete:\n"
+            + linked.map { "- #\($0["id"].int) \($0["title"].s)" + ($0["root_cause"].s.isEmpty ? "" : " | believed cause: \($0["root_cause"].s)")
+                           + ($0["files"].arr.isEmpty ? "" : " | files: " + $0["files"].strings.joined(separator: ", ")) }.joined(separator: "\n")
+            + "\nBefore editing: search history (repo_log with search/regex and path) for the old code paths those fixes touched, and list every way "
+            + "earlier builds still deliver the behaviour (pending or repeating requests, stored state on the device). Write a test that fails "
+            + "on the current code first, then fix, then make the fix clean up what earlier builds left behind.\n\n"
+    }
+
+    static func historyPrompt(_ workId: Int) -> String {
+        let rows = similar(workId)
+        guard !rows.isEmpty else { return "" }
+        let lines = rows.map { "- #\($0["id"].int) [\($0["state"].s)] \($0["title"].s.cut(120))" }.joined(separator: "\n")
+        return "RELATED EARLIER WORK (do not assume it solved the symptom; inspect its diff/evidence only if useful):\n\(lines)\n\n"
+    }
+
+    /// High risk (one model tier up) from the second report of a symptom: one closed earlier item it repeats, or two similar items.
+    static func risk(_ workId: Int, kind: String, linked: [JSON]? = nil) -> String {
+        guard kind == "fix" || (kind == "feature" && !(linked ?? []).isEmpty) else { return "low" }
+        return !(linked ?? repeats(workId)).isEmpty || similar(workId).count >= 2 ? "high" : "low"
+    }
+
+    /// Guardrails every fix needs even when the queue request omitted acceptance criteria.
+    static func fixCriteria(_ workId: Int) -> [String] {
+        var out = [
+            "Establish the root cause with reproduction or concrete evidence before claiming the fix.",
+            "Prove the reported behavior works; do not merely hide an error, swallow a failure, or substitute a weaker fallback. Add a regression test, or name the device/manual check automation cannot prove."
+        ]
+        if !similar(workId).isEmpty {
+            out.append("Explain why the related earlier attempt(s) did not prove or resolve this symptom, and verify the original behavior end to end.")
+        }
+        return out
+    }
+
+    static func inferredMethods(_ w: JSON, _ criteria: [String]) -> Set<String> {
+        inferredMethods(text(w) + " " + criteria.joined(separator: " "))
+    }
+
+    /// Prose only: quoted strings, `code` and dotted/camelCase identifiers ("sample.alarm", alarmEnabled) never imply hardware or a person.
+    static func prose(_ text: String) -> String {
+        var s = text
+        for p in ["`[^`]*`", "\"[^\"]*\"", "[“”][^“”]*[“”]", "\\b\\w+(\\.\\w+)+\\b", "\\b[a-z]+[A-Z]\\w*\\b"] {
+            s = s.replacingOccurrences(of: p, with: " ", options: .regularExpression)
+        }
+        return s.lowercased()
+    }
+
+    /// The criterion itself asks for an automated test ("A unit test shows …"): rules add no device/owner need.
+    static func asksAutomated(_ c: String) -> Bool {
+        Rx("^\\s*(an? )?(unit|ui|automated|regression|integration)? ?tests? (shows?|proves?|verif(y|ies)|asserts?|confirms?|checks?)\\b", ci: true).test(c)
+    }
+
+    static func inferredMethods(_ text: String) -> Set<String> {
+        let all = prose(text)
+        let device = Rx("\\b(alarmkit|alarm|push notification|local notification|notification (delivery|sound|arriv)|background (execution|delivery|task)|camera|microphone|bluetooth|healthkit|motion|location|biometric|face id|touch id|storekit|in-app purchase|receipt|apns|entitlement|permission|physical device|real device|haptics?|vibrat\\w*|gps|accelerometer|gyroscope|arkit|nfc|lock screen|live activit(y|ies)|game center|icloud|frame rate|fps|battery|thermal)\\b", ci: true)
+        let observed = Rx("\\b(alarm (rings?|rang|sounds?|goes off|went off|fires?)|ring|rings|rang|wake|wakes|go off|goes off|went off|on time|set time|plays? sound|haptic|vibrates?|audible|hears?|notification arrives?|banner appears?)\\b", ci: true)
+        var out = Set<String>()
+        if device.test(all) { out.insert("real-device") }
+        if observed.test(all) { out.insert("owner") ; out.insert("real-device") }
+        return out
+    }
+
+    static func norm(_ s: String) -> String { s.lowercased().split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") }
+
+    /// Criteria an independent QA answer omitted or claimed without non-device evidence become real QA findings, not a pass.
+    /// A check matches its criterion by id ("AC2: …") or by the exact text.
+    static func qaFindings(_ criteria: [String], _ report: JSON) -> [JSON] {
+        criteria.enumerated().compactMap { i, criterion in
+            guard let c = Proof.qaCheck(report, i, criterion) else {
+                return ["severity": "P1", "title": "Acceptance criterion was not checked", "detail": J("\(Proof.id(i)): \(criterion)"), "file": ""]
+            }
+            if ["real-device", "owner"].contains(c["method"].s) { return nil } // the gate enforces provenance (Proof.requirements drops owner on discipline criteria) // provenance is enforced by the proof gate
+            guard c["passed"].truthy, !c["evidence"].s.trimmed.isEmpty else {
+                return ["severity": "P1", "title": "Acceptance criterion lacks passing evidence",
+                        "detail": J("\(Proof.id(i)): \(criterion) — \(c["evidence"].s)"), "file": ""]
+            }
+            return nil
+        }
+    }
+
+    @discardableResult
+    static func recordOwner(_ w: JSON, candidate: String, passed: Bool, detail: String, checks: [String] = [], checkId: String = "reported-behavior") throws -> Int {
+        let summary = firstNonEmpty(detail, passed ? "owner tested the reported behavior on a physical device and confirmed it works"
+                                                    : "owner tested the reported behavior on a physical device and it still fails")
+        let id = try DB.x("INSERT INTO evidence(ts,project,work_id,kind,check_name,target,device,result,summary,commit_sha,detail) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                          now(), w["project"], w["id"], "owner-observed", checkId, "physical device", "owner",
+                          passed ? "pass" : "fail", summary, candidate, (["checks": J(checks), "owner_note": J(detail)] as JSON).dump()).lastRowId
+        try DB.audit("evidence.owner_observed", project: w["project"].s, work: w["id"].int, ref: "evidence:\(id)",
+                     ["result": J(passed ? "pass" : "fail"), "commit": J(candidate), "check": J(checkId)])
+        return id
+    }
+}

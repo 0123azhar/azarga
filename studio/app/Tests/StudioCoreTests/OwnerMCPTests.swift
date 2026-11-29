@@ -1,0 +1,250 @@
+// Owner MCP (chat apps): tools over JSON-RPC, approvals refused, stuck work answerable, and `studio connect` config writers.
+@_spi(Internal) import SwilChainCore
+import Foundation
+@testable import StudioCore
+import XCTest
+
+final class OwnerMCPTests: Base {
+    var w = 0
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        w = try project()
+    }
+
+    func rpc(_ m: OwnerMCP, _ name: String, _ args: JSON = [:]) -> String {
+        m.handle(["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": J(name), "arguments": args]])!["result"]["content"][0]["text"].s
+    }
+
+    func testDirectModeGivesOnlyTheStudioAgentAppDo() throws {
+        XCTAssertFalse(OwnerMCP(actor: "agent:chat@claude").toolNames.contains("app_do"))               // off by default
+        XCTAssertFalse(StudioAgent.system(direct: false).contains("Direct mode is on"))
+        StudioAgent.setDirect(true)
+        XCTAssertTrue(StudioAgent.status()["direct"].truthy)
+        XCTAssertFalse(OwnerMCP(actor: "remote").toolNames.contains("app_do"))                          // never for remote or chat apps
+        XCTAssertFalse(OwnerMCP().toolNames.contains("app_do"))
+        let sys = StudioAgent.system(direct: true)
+        XCTAssertTrue(sys.contains("Direct mode is on") && !sys.contains("You have no shell"))
+        let dir = Files.join(tmp, "direct")
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        _ = try project("direct", workdir: dir)
+        let m = OwnerMCP(actor: "agent:chat@claude")
+        XCTAssertTrue(rpc(m, "app_do", ["app": "direct", "tool": "help"]).contains("file_write(path, content)"))
+        XCTAssertTrue(rpc(m, "app_do", ["app": "direct", "tool": "file_write", "args": ["path": "App/a.txt", "content": "hi"]]).hasPrefix("OK"))
+        XCTAssertEqual(try String(contentsOfFile: dir + "/App/a.txt", encoding: .utf8), "hi")
+        XCTAssertTrue(rpc(m, "app_do", ["app": "direct", "tool": "file_write", "args": ["path": "../x", "content": "hi"]]).hasPrefix("FAIL"))
+        StudioAgent.setDirect(false)                                                                    // switched off mid-run: refused
+        XCTAssertTrue(rpc(m, "app_do", ["app": "direct", "tool": "file_read", "args": ["path": "App/a.txt"]]).hasPrefix("FAIL"))
+    }
+
+    func testToolsListAndOverviewAndQueueAndSpecialist() throws {
+        let m = OwnerMCP()
+        let full = m.handle(["jsonrpc": "2.0", "id": 1, "method": "tools/list"])!["result"]["tools"].arr
+        XCTAssertTrue(full.first { $0["name"].s == "studio_overview" }!["annotations"]["readOnlyHint"].truthy)
+        XCTAssertTrue(full.first { $0["name"].s == "decide" }!["annotations"]["destructiveHint"].truthy)
+        XCTAssertFalse(full.first { $0["name"].s == "queue_work" }!["annotations"]["readOnlyHint"].truthy)
+        let listed = full.map { $0["name"].s }
+        XCTAssertEqual(Set(listed), Set(m.toolNames))
+        XCTAssertTrue(rpc(m, "studio_overview").hasPrefix("OK"))
+        XCTAssertTrue(rpc(m, "queue_work", ["app": "demo", "kind": "feature", "title": "Add a pause menu", "os": "macos"]).hasPrefix("OK"))
+        let item = try XCTUnwrap(DB.one("SELECT payload FROM work WHERE title='Add a pause menu'"))
+        XCTAssertEqual(JSON.parse(item["payload"].str)?["platform"].s, "macos")
+        XCTAssertTrue(rpc(m, "queue_work", ["app": "demo", "kind": "deploy", "title": "x"]).hasPrefix("FAIL"))
+        XCTAssertTrue(rpc(m, "set_specialist", ["specialist": "apple_engineering", "effort": "high", "app": "demo", "os": "macos"]).hasPrefix("OK"))
+        XCTAssertEqual(Config.get("routing.scoped")["app:demo|os:macos"]["apple_engineering"]["effort"].s, "high")
+        XCTAssertTrue(rpc(m, "set_specialist", ["specialist": "apple_engineering", "app": "demo", "os": "macos", "clear": true]).hasPrefix("OK"))
+        XCTAssertTrue(Config.get("routing.scoped").obj.isEmpty)
+        XCTAssertTrue(rpc(m, "set_specialist", ["effort": "high"]).contains("missing argument 'specialist'"))
+        XCTAssertTrue(try dumpRows("SELECT * FROM audit WHERE actor='chat'").contains("queue_work"))
+    }
+
+    func testAuthenticatedOwnerCanAnswerApprovalsAndRetryStuckWork() throws {
+        let m = OwnerMCP(actor: "remote")
+        try DB.workSet(w, ["state": "waiting_approval"])
+        let (id, _) = try Approvals.request("demo", "upload", SCOPE, workId: w, summary: "Upload build 7")
+        try DB.workSet(w, ["blocker": J("approval \(id)")])
+        let out = rpc(m, "decide", ["work": .int(w), "choice": J(Decide.approve)])
+        XCTAssertTrue(out.hasPrefix("OK") && out.contains("approved"), out)
+        XCTAssertEqual(try DB.one("SELECT state FROM approvals WHERE id=?", id)?["state"].s, "approved")
+        try DB.workSet(w, ["state": "failed", "blocker": "tests failed"])
+        XCTAssertTrue(rpc(m, "decide", ["work": .int(w), "choice": J(Decide.retry)]).hasPrefix("OK"))
+        XCTAssertEqual(try DB.work(w)?["state"].s, "queued")
+    }
+
+    func testConnectWritesAndRemovesClientConfigs() throws {
+        let home = tmp
+        let desktop = "\(home)/Library/Application Support/Claude/claude_desktop_config.json", code = "\(home)/.claude.json"
+        let toml = "\(home)/.codex/config.toml"
+        try Files.write(code, #"{"theme": "dark", "mcpServers": {"other": {"command": "x"}}}"#)
+        try Files.write(toml, "model = \"gpt-5\"\n\n[mcp_servers.other]\ncommand = \"x\"\n")
+        let r = OwnerMCP.connect("all", studio: "/opt/homebrew/bin/studio", home: home)
+        XCTAssertEqual(r.filter { $0.hasPrefix("OK") }.count, 3, r.joined(separator: "\n"))
+        XCTAssertTrue(r.contains { $0.hasPrefix("skip Xcode") })                                       // Xcode agents not set up here
+        XCTAssertTrue(Files.read(toml)!.contains("tool_timeout_sec = 1800"))
+        XCTAssertEqual(JSON.parse(Files.read(desktop)!)?["mcpServers"]["game-studio"]["args"].strings, ["mcp", "--role", "owner"])
+        let c = JSON.parse(Files.read(code)!)!
+        XCTAssertEqual([c["theme"].s, c["mcpServers"]["other"]["command"].s], ["dark", "x"])         // other settings kept
+        XCTAssertTrue(FileManager.default.fileExists(atPath: code + ".bak-studio"))
+        XCTAssertTrue(r.contains { $0.hasPrefix("skip VS Code") })
+        try FileManager.default.createDirectory(atPath: "\(home)/Library/Application Support/Code/User", withIntermediateDirectories: true)
+        XCTAssertTrue(OwnerMCP.connect("vscode", studio: "s", home: home)[0].hasPrefix("OK"))
+        XCTAssertEqual(JSON.parse(Files.read("\(home)/Library/Application Support/Code/User/mcp.json")!)?["servers"]["game-studio"]["command"].s, "s")
+        let links = OwnerMCP.links(home: home, remote: ["running": false, "clients": []], github: "off").arr
+        XCTAssertEqual(links.map { $0["id"].s }, ["vscode", "claude-desktop", "claude-code", "codex", "xcode", "github", "xcode-tools", "vscode-tools", "remote"])
+        XCTAssertEqual(links.map { $0["state"].s }, ["off", "off", "off", "off", "none", "off", "on", "none", "none"])    // configured, no live sessions (test fakes the Xcode bridge)
+        for (client, i) in [("Visual Studio Code", 0), ("claude-code", 2), ("codex-mcp-client", 3)] {   // this process poses as each client
+            Presence.mark(client)
+            let l = OwnerMCP.links(home: home, remote: ["running": false, "clients": []], github: "off").arr
+            XCTAssertEqual(l.map { $0["state"].s == "on" }, (0..<9).map { $0 == i || $0 == 6 }, client)
+            XCTAssertTrue(l[i]["detail"].s.contains("live"), l[i]["detail"].s)
+        }
+        Presence.mark("renamed-editor")                                                                // a client name no connection expects
+        XCTAssertEqual(Connections.unmatched(), ["renamed-editor"])
+        Presence.clear()
+        XCTAssertEqual(links[2]["defaults"]["key"].s, "mcpServers")                                    // assumed defaults are reported, unedited
+        XCTAssertFalse(links[2]["edited"].truthy)
+        XCTAssertTrue(links[5]["assumes"].s.contains("github-mcp-server stdio"))
+        let remote = OwnerMCP.links(home: home, remote: ["running": true, "clients": [["signed_in": true]]], github: "off").arr
+        XCTAssertEqual(remote.last?["state"].s, "on")
+        // deactivate / reactivate / delete / re-add a built-in client through the common registry
+        XCTAssertTrue(Connections.setActive("vscode", false, studio: "s", home: home).hasPrefix("OK"))
+        XCTAssertFalse(Connections.isActive("vscode", home: home))
+        XCTAssertEqual(OwnerMCP.links(home: home, remote: [:], github: "off").arr[0]["detail"].s, "deactivated")
+        XCTAssertTrue(Connections.setActive("vscode", true, studio: "s", home: home).hasPrefix("OK"))
+        XCTAssertTrue(Connections.isActive("vscode", home: home))
+        XCTAssertTrue(Connections.delete("vscode", studio: "s", home: home).hasPrefix("OK"))
+        XCTAssertNil(Connections.get("vscode"))
+        XCTAssertTrue(Connections.addable().contains { $0.id == "vscode" })
+        XCTAssertTrue(Connections.addClient(preset: "vscode", studio: "s", home: home).hasPrefix("OK"))
+        XCTAssertTrue(Connections.isActive("vscode", home: home))
+        // built-in servers: switch off, not reconfigurable
+        XCTAssertTrue(Connections.setActive("github", false).hasPrefix("OK"))
+        XCTAssertEqual(GitHubBridge.status(), "none")
+        XCTAssertTrue(Connections.update("github", ["name": "x"]).hasPrefix("FAIL"))
+        XCTAssertTrue(Connections.setActive("github", true).hasPrefix("OK"))
+        _ = OwnerMCP.connect("codex", studio: "/opt/homebrew/bin/studio", home: home)                    // idempotent
+        XCTAssertEqual(Files.read(toml)!.components(separatedBy: "[mcp_servers.game-studio]").count, 2)
+        XCTAssertTrue(Files.read(toml)!.contains("[mcp_servers.other]"))
+        _ = OwnerMCP.connect("all", remove: true, studio: "", home: home)
+        XCTAssertFalse(Files.read(toml)!.contains("game-studio"))
+        XCTAssertNil(JSON.parse(Files.read(code)!)?["mcpServers"].obj["game-studio"])
+        try Files.write(code, "{broken")
+        XCTAssertTrue(OwnerMCP.connect("claude-code", studio: "s", home: home)[0].hasPrefix("FAIL"))
+        XCTAssertEqual(Files.read(code), "{broken")
+    }
+}
+
+final class OwnerWorkEditTests: Base {
+    func testSetupChecklistAndFormatDrift() throws {
+        defer { Setup.find = Setup.locate; Setup.ghSignedIn = { GitHubBridge.token() != nil }; Setup.invalidate() }
+        Setup.find = { _ in "" }; Setup.ghSignedIn = { false }
+        var r = Setup.check()
+        XCTAssertEqual([r["required_missing"].int, r["missing"].int], [2, r["items"].arr.count])
+        XCTAssertTrue(r["items"].arr.allSatisfy { !$0["fix"].s.isEmpty || !$0["note"].s.isEmpty })     // every missing tool says how to get it
+        Setup.find = { "/bin/\($0)" }
+        r = Setup.check()
+        XCTAssertEqual([r["required_missing"].int, r["missing"].int], [0, 1])                           // gh installed, not signed in
+        XCTAssertEqual(r["items"].arr.first { !$0["ok"].truthy }?["fix"].s, "gh auth login")
+        Setup.ghSignedIn = { true }
+        XCTAssertEqual(Setup.check()["missing"].int, 0)
+        // An app that moved its servers to another key: the row explains it instead of silently staying off.
+        let home = Files.join(tmp, "drift")
+        try Files.mkdir(home)
+        try Files.write(Files.join(home, ".claude.json"), "{\"servers\": {}}")
+        let row = OwnerMCP.links(home: home, remote: [:], github: "off").arr.first { $0["id"].s == "claude-code" }!
+        XCTAssertTrue(row["hint"].s.contains("`servers`"), row["hint"].s)
+    }
+
+    func testQueueListUpdate() throws {
+        _ = try Projects.new("Edit Me", parent: tmp, scaffold: false)
+        try Projects.pauseAll(true)
+        let m = OwnerMCP()
+        XCTAssertTrue(m.call("queue_work", ["app": "edit-me", "kind": "feature", "title": "Dark mode", "details": "Follow system",
+                                            "acceptance": "toggle in settings\nremembers choice", "priority": 2]).hasPrefix("OK"))
+        let w = try XCTUnwrap(try AppState.listWork("edit-me").first)
+        let pl = JSON.parse(w["payload"].s)!
+        XCTAssertEqual([pl["instructions"].s, w["priority"].int.description], ["Follow system", "2"])
+        XCTAssertEqual(pl["acceptance"].strings, ["toggle in settings", "remembers choice"])
+        let id = w["id"].int
+        XCTAssertTrue(m.call("update_work", ["work": .int(id), "title": "Dark theme", "priority": 5]).hasPrefix("OK"))
+        let w2 = try DB.work(id)!
+        XCTAssertEqual([w2["title"].s, w2["priority"].int.description], ["Dark theme", "5"])
+        XCTAssertEqual(try AppState.listWork("edit-me").first.flatMap { JSON.parse($0["payload"].s) }?["acceptance"].strings.count, 2)            // untouched fields kept
+        let out = m.call("list_work", ["app": "edit-me"]); XCTAssertTrue(out.contains("Dark theme"), out)
+        try DB.workSet(id, ["state": "running"])
+        XCTAssertTrue(m.call("update_work", ["work": .int(id), "title": "x"]).hasPrefix("FAIL"))
+        XCTAssertTrue(m.call("update_work", ["work": .int(id), "action": "cancel"]).contains("cancelled"))
+    }
+}
+
+final class SuggestionTests: Base {
+    func testNextObviousTask() throws {
+        _ = try Projects.new("Nudge", parent: tmp, scaffold: false)
+        var s = try AppState.suggestions("nudge", "ios")
+        XCTAssertEqual(s.first?["kind"].s, "feature")                              // no work yet → first version
+        XCTAssertTrue(s.contains { $0["kind"].s == "product" })
+        XCTAssertEqual(s.last?["title"].s, "")                                     // always a blank own-idea option
+        let id = try Projects.enqueue("nudge", "feature", "Dark mode")
+        try DB.workSet(id, ["state": "done"])
+        s = try AppState.suggestions("nudge", "ios")
+        XCTAssertEqual(s.first?["kind"].s, "qa")                                   // built, not QA'd → QA
+        let q = try Projects.enqueue("nudge", "qa", "QA")
+        try DB.workSet(q, ["state": "done"])
+        XCTAssertEqual(try AppState.suggestions("nudge", "ios").first?["kind"].s, "release")
+    }
+
+    func testLifecyclePhasesAndSignals() throws {
+        let p = try Projects.new("Orbit", parent: tmp, scaffold: false)
+        XCTAssertEqual(try AppState.lifecycle("orbit", "ios")["phase"].s, "idea")
+        let first = try Projects.enqueue("orbit", "product", "First version")
+        XCTAssertEqual(try AppState.lifecycle("orbit", "ios")["phase"].s, "building")
+        XCTAssertFalse(try AppState.suggestions("orbit", "ios").contains { $0["kind"].s == "product" })      // already queued: not suggested again
+        try DB.workSet(first, ["state": "done"])
+        // A failing check outranks everything and moves the app to stabilizing.
+        try DB.x("INSERT INTO evidence(ts,project,work_id,kind,check_name,target,result,summary) VALUES(?,?,?,?,?,?,?,?)", now(), "orbit", first, "mac", "test", "macOS", "fail", "2 tests failed")
+        var s = try AppState.suggestions("orbit", "ios")
+        XCTAssertEqual(s.first?["kind"].s, "fix")
+        XCTAssertEqual(s.first?["phase"].s, "stabilizing")
+        XCTAssertFalse(s.contains { $0["kind"].s == "release" })
+        try DB.x("INSERT INTO evidence(ts,project,work_id,kind,check_name,target,result,summary) VALUES(?,?,?,?,?,?,?,?)", now(), "orbit", first, "mac", "test", "macOS", "pass", "")
+        // Work that gave up leaves an unresolved failure until a later build finishes.
+        let bad = try Projects.enqueue("orbit", "fix", "Crash on launch")
+        try DB.workSet(bad, ["state": "failed"])
+        try DB.x("INSERT INTO failures(ts,project,work_id,check_name,symptoms,next_action) VALUES(?,?,?,?,?,?)", now() + 1, "orbit", bad, "launch", "crashes at start", "check the storyboard")
+        s = try AppState.suggestions("orbit", "ios")
+        XCTAssertEqual(s.first?["title"].s, "Fix launch")
+        XCTAssertEqual(try AppState.lifecycle("orbit", "ios")["attention"].arr.count, 1)
+        try DB.x("DELETE FROM failures")
+        // Checks that never ran are offered as a verify run; QA is due; no release before QA.
+        s = try AppState.suggestions("orbit", "ios")
+        XCTAssertEqual(s.first?["kind"].s, "qa")
+        XCTAssertTrue(s.contains { $0["start"].s == "verify" })
+        let qa = try Projects.enqueue("orbit", "qa", "QA", payload: ["platform": "macos"])
+        try DB.workSet(qa, ["state": "done"])
+        XCTAssertEqual(try AppState.lifecycle("orbit", "ios")["phase"].s, "testing")                         // macOS QA does not count for iOS
+        let qa2 = try Projects.enqueue("orbit", "qa", "QA")
+        try DB.workSet(qa2, ["state": "done"])
+        XCTAssertEqual(try AppState.lifecycle("orbit", "ios")["phase"].s, "release")
+        let rel = try Projects.enqueue("orbit", "release", "Ship")
+        try DB.workSet(rel, ["state": "done"])
+        XCTAssertEqual(try AppState.lifecycle("orbit", "ios")["phase"].s, "live")
+        // Released: features the plan deferred come next; an update is due only after new QA'd changes.
+        try Files.write(Files.join(p["workdir"].s, "docs/plan/work-\(first).json"), "{\"out_of_scope\": [\"iCloud sync\", \"Widgets\"]}")
+        s = try AppState.suggestions("orbit", "ios")
+        XCTAssertTrue(s.contains { $0["title"].s == "iCloud sync" && $0["kind"].s == "feature" })
+        XCTAssertFalse(s.contains { $0["kind"].s == "release" })
+        let feat = try Projects.enqueue("orbit", "feature", "iCloud sync")
+        XCTAssertFalse(try AppState.suggestions("orbit", "ios").contains { $0["title"].s == "iCloud sync" })    // open work is not suggested again
+        try DB.workSet(feat, ["state": "done"])
+        XCTAssertEqual(try AppState.lifecycle("orbit", "ios")["phase"].s, "updating")
+        let qa3 = try Projects.enqueue("orbit", "qa", "QA again")
+        try DB.workSet(qa3, ["state": "done"])
+        s = try AppState.suggestions("orbit", "ios")
+        XCTAssertTrue(s.contains { $0["kind"].s == "release" && $0["title"].s.hasPrefix("Release an update") })
+        XCTAssertEqual(s.last?["title"].s, "")
+        // Every OS at once, each suggestion with its OS; the CLI and the owner tool use this.
+        let all = try AppState.advise("orbit")
+        XCTAssertEqual(all["lifecycle"].arr.count, p["platforms"].strings.count)
+        XCTAssertFalse(all["suggestions"].arr.contains { $0["title"].s.isEmpty })
+    }
+}

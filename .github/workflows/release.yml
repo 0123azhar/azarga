@@ -1,0 +1,89 @@
+# Local-first: releases are built on the owner's Mac (studio/app/build_app.sh --package after studio/app/check.sh pinned).
+# Nothing here starts automatically, and no Actions secrets are configured; see studio/README.md, "Developing the studio".
+name: Release
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Required checks
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    name: Package and release
+    needs: checks
+    runs-on: macos-15
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    env:
+      HAS_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 != '' }}
+      HAS_APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY_BASE64 != '' }}
+    defaults:
+      run:
+        working-directory: studio/app
+    steps:
+      - uses: actions/checkout@v7
+      - name: Match release tag to toolkit version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version="$(python3 -c 'import json; print(json.load(open("../../plugins/game-studio/.claude-plugin/plugin.json"))["version"])')"
+          test "$GITHUB_REF_NAME" = "v$version" || { echo "Tag $GITHUB_REF_NAME must match toolkit v$version"; exit 1; }
+      - name: Import Developer ID certificate
+        if: env.HAS_APPLE_CERTIFICATE == 'true'
+        env:
+          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.APPLE_KEYCHAIN_PASSWORD }}
+        run: |
+          certificate="$RUNNER_TEMP/developer-id.p12"
+          keychain="$RUNNER_TEMP/app-signing.keychain-db"
+          printf '%s' "$CERTIFICATE" | base64 -D > "$certificate"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$keychain"
+          security import "$certificate" -P "$CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$keychain"
+          security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
+      - name: Configure notarization
+        if: env.HAS_APPLE_NOTARY_KEY == 'true'
+        env:
+          NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          key="$RUNNER_TEMP/AuthKey.p8"
+          printf '%s' "$NOTARY_KEY" | base64 -D > "$key"
+          xcrun notarytool store-credentials ci-notary --key "$key" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID"
+      - name: Build universal DMG
+        env:
+          STUDIO_NOTARY_PROFILE: ${{ env.HAS_APPLE_NOTARY_KEY == 'true' && 'ci-notary' || '' }}
+        run: |
+          ./build_app.sh --package
+          cd dist
+          shasum -a 256 "Game Studio.dmg" > "Game Studio.dmg.sha256"
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: Game-Studio-${{ github.ref_name }}
+          path: |
+            studio/app/dist/Game Studio.dmg
+            studio/app/dist/Game Studio.dmg.sha256
+          if-no-files-found: error
+          retention-days: 14
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: studio/app/dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
+          gh release upload "$GITHUB_REF_NAME" "Game Studio.dmg" "Game Studio.dmg.sha256" --clobber

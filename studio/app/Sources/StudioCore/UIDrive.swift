@@ -1,0 +1,371 @@
+// Drive the app under test like a person would: launch it on this Mac or in the iOS Simulator, look at it (accessibility tree +
+// screenshot), and tap, type, press keys and scroll. Uses the macOS Accessibility API on the app (or on Simulator.app, which exposes
+// the simulated app's elements), so it needs the Accessibility permission for the process that runs the studio, and Screen Recording
+// for macOS window screenshots (simulator screenshots need neither). Missing permissions are reported as blockers for the owner.
+@_spi(Internal) import SwilChainCore
+import Foundation
+import ApplicationServices
+import AppKit
+
+public enum UIDrive {
+    struct El { let ax: AXUIElement; let role: String, label: String, value: String; let frame: CGRect }
+
+    /// Session of the app being driven, kept per project so it survives agent restarts.
+    static var qaSession: String?
+    static func sessionPath(_ project: String) -> String {
+        if project == "game-producer", let path = qaSession { return path }
+        return Files.join(Config.artifacts(project), "ui-session.json")
+    }
+    static func session(_ project: String) -> JSON { JSON.parse(Files.read(sessionPath(project)) ?? "") ?? [:] }
+
+    public static func trusted(prompt: Bool = false) -> Bool {
+        AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt] as CFDictionary)
+    }
+    static let needAX = "Accessibility permission missing: the owner must allow Game Studio (or the terminal running studio) in "
+        + "System Settings > Privacy & Security > Accessibility"
+
+    // ------------------------------------------------------------------ launch
+    /// Build if needed, launch, and remember the session. platform: macos | ios-sim. Returns result, summary.
+    public static func launch(_ project: String, _ workId: Int?, _ platform: String, simulator: String = "") throws -> JSON {
+        if project == "game-producer" {
+            guard platform == "macos" else { throw StudioError.value("studio self-QA supports macos only") }
+            quit(project)
+            let home = Files.join(NSTemporaryDirectory(), "game-studio-qa-home-\(UUID().uuidString)")
+            try Files.mkdir(home)
+            let (app, _) = try Apple.studioQAApp()
+            let session = Files.join(home, "ui-session.json")
+            qaSession = session
+            let cfg = NSWorkspace.OpenConfiguration(); cfg.createsNewApplicationInstance = true; cfg.activates = true
+            cfg.environment = ["GAME_STUDIO_HOME": home, "STUDIO_QA": "1", "STUDIO_REMOTE_DISABLED": "1"]
+            var pid: pid_t = 0, err = ""
+            let sem = DispatchSemaphore(value: 0)
+            NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: app), configuration: cfg) { ra, e in pid = ra?.processIdentifier ?? 0; err = e.map { "\($0)" } ?? ""; sem.signal() }
+            _ = sem.wait(timeout: .now() + 30)
+            guard pid > 0 else { throw StudioError.value("could not launch Game Studio QA: \(err)") }
+            try Files.write(session, (["platform": J("macos"), "pid": .int(Int(pid)), "own": .bool(true), "qa_home": J(home)] as JSON).dump())
+            Thread.sleep(forTimeInterval: 3)
+            guard alive(project) else { return ["result": "fail", "summary": "the QA app exited right after launch"] }
+            return ["result": "pass", "summary": "launched isolated Game Studio QA instance"]
+        }
+        guard let p = try DB.project(project) else { throw StudioError.value("unknown project \(project)") }
+        quit(project)
+        var s: JSON = ["platform": J(platform)]
+        switch platform {
+        case "macos":
+            let b = try Apple.xcode(project, workId, "macos", "build")
+            if b["result"].s != "pass" { return ["result": b["result"], "summary": J("build failed: \(b["summary"].s)")] }
+            let app = Apple.appPath(project, "macos")
+            guard !app.isEmpty else { return ["result": "fail", "summary": "no macOS build to launch"] }
+            let cfg = NSWorkspace.OpenConfiguration()
+            cfg.createsNewApplicationInstance = true
+            cfg.activates = true
+            var pid: pid_t = 0, err = ""
+            let sem = DispatchSemaphore(value: 0)
+            NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: app), configuration: cfg) { ra, e in
+                pid = ra?.processIdentifier ?? 0
+                err = e.map { "\($0)" } ?? ""
+                sem.signal()
+            }
+            _ = sem.wait(timeout: .now() + 30)
+            guard pid > 0 else { return ["result": "fail", "summary": J("could not launch \(app): \(err)")] }
+            s["pid"] = .int(Int(pid))
+            s["own"] = true
+        case "ios-sim":
+            let (sel, st) = Apple.readySimulator(simulator)
+            guard let d = sel else { return ["result": "blocked", "summary": st["detail"]] }
+            let udid = d["udid"].s
+            _ = Apple.sh(["open", "-a", Apple.simulatorApp(), "--args", "-CurrentDeviceUDID", udid], timeout: 60)
+            let b = try Apple.xcode(project, workId, "ios-sim", "build", device: d)
+            if b["result"].s != "pass" { return ["result": b["result"], "summary": J("simulator build failed: \(b["summary"].s)")] }
+            let app = Apple.appPath(project, "ios-sim")
+            guard !app.isEmpty else { return ["result": "fail", "summary": "no simulator build to install"] }
+            let i = Apple.sh(["xcrun", "simctl", "install", udid, app], timeout: 300)
+            if i.0 != 0 { return ["result": "fail", "summary": J("install failed: \(i.1.trimmed.tail(300))")] }
+            let l = Apple.sh(["xcrun", "simctl", "launch", "--terminate-running-process", udid, p["bundle_id"].s], timeout: 120)
+            if l.0 != 0 { return ["result": "fail", "summary": J("launch failed: \(l.1.trimmed.tail(300))")] }
+            // Simulator.app was opened before the build; it may have been closed meanwhile or not be listed yet: open it again and wait
+            func running() -> NSRunningApplication? {
+                NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.iphonesimulator").first
+                    ?? Apple.sh(["pgrep", "-x", "Simulator"], timeout: 10).1.lines.compactMap { pid_t($0.trimmed) }.first.flatMap { NSRunningApplication(processIdentifier: $0) }
+            }
+            var found = running()
+            if found == nil {
+                let o = Apple.sh(["open", "-a", Apple.simulatorApp(), "--args", "-CurrentDeviceUDID", udid], timeout: 60)
+                for _ in 0..<30 where found == nil { Thread.sleep(forTimeInterval: 0.5); found = running() }
+                if found == nil {
+                    return ["result": "blocked", "summary": J("the app runs in Simulator \(d["name"].s) but Simulator.app did not open"
+                                                            + (o.0 == 0 ? "" : ": \(o.1.trimmed.cut(200))") + "; open Simulator, then call ui_launch again")]
+                }
+            }
+            guard let sim = found else { return ["result": "fail", "summary": "Simulator.app is not running"] }
+            sim.activate()
+            s["pid"] = .int(Int(sim.processIdentifier))
+            s["udid"] = J(udid)
+            s["device"] = d["name"]
+        default: throw StudioError.value("platform must be macos or ios-sim")
+        }
+        try Files.write(sessionPath(project), s.dump())
+        Thread.sleep(forTimeInterval: 3)
+        if !alive(project) { return ["result": "fail", "summary": "the app exited right after launch (crash on launch?)"] }
+        let where_ = platform == "macos" ? "this Mac" : "Simulator \(s["device"].s)"
+        try Apple.record(project, workId, "ui", "launch", where_, "pass", "launched for UI testing on \(where_)")
+        return ["result": "pass", "summary": J("launched on \(where_)" + (trusted() ? "" : ". Warning: \(needAX)"))]
+    }
+
+    static func pid(_ project: String) -> pid_t { pid_t(session(project)["pid"].optInt ?? 0) }
+    static func alive(_ project: String) -> Bool { let p = pid(project); return p > 0 && kill(p, 0) == 0 }
+
+    /// What `quit` found: no session, the app gone, or the app still running 5 s after the quit request (a modal sheet, a hang).
+    public enum QuitResult: Equatable { case nothing, quit, stillRunning(pid_t) }
+
+    /// Quit the app the studio launched (never Simulator.app itself; the simulated app is terminated instead). An app still
+    /// running after 5 s keeps its session, so ui_view and ui_quit still reach it.
+    static var quitGrace = 5.0                                   // tests shorten it
+
+    @discardableResult
+    public static func quit(_ project: String) -> QuitResult {
+        let s = session(project)
+        if s["platform"].s == "ios-sim", let p = try? DB.project(project) {
+            _ = Apple.sh(["xcrun", "simctl", "terminate", s["udid"].s, p["bundle_id"].s], timeout: 60)
+        } else if s["own"].truthy, alive(project) {
+            let p = pid(project), end = now() + quitGrace
+            NSRunningApplication(processIdentifier: p)?.terminate()
+            while kill(p, 0) == 0, now() < end { usleep(100_000) }
+            if kill(p, 0) == 0 { return .stillRunning(p) }
+        }
+        try? FileManager.default.removeItem(atPath: sessionPath(project))
+        if project == "game-producer" { qaSession = nil }
+        return s.obj.isEmpty ? .nothing : .quit
+    }
+
+    // ------------------------------------------------------------------ look
+    static func attr(_ e: AXUIElement, _ name: String) -> AnyObject? {
+        var v: AnyObject?
+        return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil
+    }
+    static func str(_ e: AXUIElement, _ name: String) -> String {
+        guard let v = attr(e, name) else { return "" }
+        if let s = v as? String { return s }
+        if let n = v as? NSNumber { return n.stringValue }
+        return ""
+    }
+    static func frame(_ e: AXUIElement) -> CGRect {
+        var p = CGPoint.zero, sz = CGSize.zero
+        if let v = attr(e, kAXPositionAttribute) { AXValueGetValue(v as! AXValue, .cgPoint, &p) }
+        if let v = attr(e, kAXSizeAttribute) { AXValueGetValue(v as! AXValue, .cgSize, &sz) }
+        return CGRect(origin: p, size: sz)
+    }
+    static let actionable: Set<String> = ["AXButton", "AXTextField", "AXTextArea", "AXSecureTextField", "AXCheckBox", "AXRadioButton",
+        "AXSlider", "AXPopUpButton", "AXMenuButton", "AXLink", "AXTabGroup", "AXCell", "AXSwitch", "AXIncrementor", "AXComboBox", "AXSearchField",
+        "AXMenuItem", "AXDisclosureTriangle", "AXSegmentedControl"]
+    static let simChrome: Set<String> = ["Home", "Lock", "Rotate Left", "Rotate Right", "Volume Up", "Volume Down", "Save Screen", "Action"]
+
+    /// Visible elements worth reporting (actionable, or carrying text), in reading order. Capped for token cost.
+    static func elements(_ project: String, cap: Int = 200) -> [El] {
+        let p = pid(project)
+        guard p > 0 else { return [] }
+        let app = AXUIElementCreateApplication(p)
+        AXUIElementSetMessagingTimeout(app, 3)
+        var out: [El] = [], seen = 0
+        func walk(_ e: AXUIElement, _ depth: Int) {
+            guard depth < 40, out.count < cap, seen < 5000 else { return }
+            seen += 1
+            let role = str(e, kAXRoleAttribute)
+            let label = firstNonEmpty(str(e, kAXTitleAttribute), str(e, kAXDescriptionAttribute), str(e, "AXLabel"), str(e, kAXHelpAttribute))
+            let value = str(e, kAXValueAttribute), f = frame(e)
+            if f.width > 0, f.height > 0, !["AXApplication", "AXWindow", "AXMenuBar", "AXMenuBarItem"].contains(role),
+               actionable.contains(role) || !label.isEmpty || (!value.isEmpty && role == "AXStaticText"),
+               !(session(project)["platform"].s == "ios-sim" && simChrome.contains(label)) {
+                out.append(El(ax: e, role: role, label: label, value: value, frame: f))
+            }
+            if role == "AXMenuBar" { return }
+            for c in (attr(e, kAXChildrenAttribute) as? [AXUIElement]) ?? [] { walk(c, depth + 1) }
+        }
+        walk(app, 0)
+        return out
+    }
+
+    static func line(_ i: Int, _ e: El) -> String {
+        let f = e.frame
+        var s = "\(i) \(e.role.replacingOccurrences(of: "AX", with: ""))"
+        if !e.label.isEmpty { s += " \"\(e.label.cut(60))\"" }
+        if !e.value.isEmpty, e.value != e.label { s += " = \"\(e.value.cut(60))\"" }
+        return s + " @\(Int(f.midX)),\(Int(f.midY))"
+    }
+
+    /// Screenshot of the app (simulator screen, or the app's front window). Returns the PNG path or an error.
+    public static func screenshot(_ project: String, _ workId: Int?) -> (String, String) {
+        let s = session(project), path = Files.join(Config.artifacts(project, workId), "ui-\(fmtTime(now(), "HHmmss"))-\(Int.random(in: 100...999)).png")
+        if s["platform"].s == "ios-sim" {
+            let r = Apple.sh(["xcrun", "simctl", "io", s["udid"].s, "screenshot", "--type=png", path], timeout: 60)
+            return r.0 == 0 ? (path, "") : ("", r.1.trimmed.tail(200))
+        }
+        let wins = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
+        guard let w = wins.first(where: { ($0[kCGWindowOwnerPID as String] as? Int) == Int(pid(project)) && ($0[kCGWindowLayer as String] as? Int) == 0 }),
+              let wid = w[kCGWindowNumber as String] as? Int else { return ("", "no visible window") }
+        let r = Apple.sh(["screencapture", "-x", "-o", "-l\(wid)", path], timeout: 30)
+        if r.0 != 0 || !Files.exists(path) {
+            return ("", "screenshot failed; the owner may need to allow Screen Recording for Game Studio in System Settings > Privacy & Security")
+        }
+        _ = Apple.sh(["sips", "-Z", "1200", path], timeout: 30)          // bound image tokens
+        return (path, "")
+    }
+
+    /// Text view of the screen: numbered elements with their centre in screen points. query filters by label/value/role.
+    public static func view(_ project: String, query: String = "", max: Int = 60) -> (Bool, String) {
+        guard alive(project) else { return (false, "no app running; call ui_launch first") }
+        guard trusted() else { return (false, needAX) }
+        let q = query.lowercased()
+        let els = elements(project).enumerated().filter { q.isEmpty || "\($0.element.role) \($0.element.label) \($0.element.value)".lowercased().contains(q) }
+        let lines = els.prefix(max).map { line($0.offset, $0.element) }
+        return (true, (lines.isEmpty ? ["(no matching elements)"] : lines).joined(separator: "\n") + (els.count > max ? "\n... \(els.count - max) more (use query)" : ""))
+    }
+
+    // ------------------------------------------------------------------ act
+    static func target(_ project: String, _ id: Int?, _ label: String) throws -> El {
+        let els = elements(project)
+        if let i = id { guard i >= 0, i < els.count else { throw StudioError.value("no element \(i); call ui_view again") }; return els[i] }
+        let l = label.lowercased()
+        guard let e = els.first(where: { $0.label.lowercased() == l }) ?? els.first(where: { $0.label.lowercased().contains(l) || $0.value.lowercased().contains(l) })
+        else { throw StudioError.value("no element labelled '\(label)'") }
+        return e
+    }
+
+    static func activate(_ project: String) {
+        NSRunningApplication(processIdentifier: pid(project))?.activate()
+        Thread.sleep(forTimeInterval: 0.2)
+    }
+
+    static func click(_ pt: CGPoint) {
+        let src = CGEventSource(stateID: .hidSystemState)
+        for t in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+            CGEvent(mouseEventSource: src, mouseType: t, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+            usleep(40_000)
+        }
+    }
+
+    static func ready(_ project: String) throws {
+        guard alive(project) else { throw StudioError.value("no app running; call ui_launch first") }
+        guard trusted() else { throw StudioError.value(needAX) }
+        try Privacy.use("app", project)                              // shows the "screen in use" frame; refuses after the owner's Stop
+    }
+
+    /// Tap an element (by id from ui_view, or label), or a screen point. Prefers the accessibility press action.
+    public static func tap(_ project: String, id: Int?, label: String, x: Int?, y: Int?) throws -> String {
+        try ready(project)
+        activate(project)
+        if id == nil, label.isEmpty, let x, let y { click(CGPoint(x: x, y: y)); settle(); return "clicked at \(x),\(y)" }
+        let e = try target(project, id, label)
+        let acts = (attr(e.ax, "AXActionNames") as? [String]) ?? {
+            var a: CFArray?; AXUIElementCopyActionNames(e.ax, &a); return (a as? [String]) ?? []
+        }()
+        if acts.contains(kAXPressAction), AXUIElementPerformAction(e.ax, kAXPressAction as CFString) == .success {
+            settle(); return "pressed \(e.role) \"\(e.label)\""
+        }
+        click(CGPoint(x: e.frame.midX, y: e.frame.midY))
+        settle()
+        return "clicked \(e.role) \"\(e.label)\" at \(Int(e.frame.midX)),\(Int(e.frame.midY))"
+    }
+
+    static let keys: [String: CGKeyCode] = ["return": 36, "enter": 36, "tab": 48, "space": 49, "delete": 51, "backspace": 51, "escape": 53,
+                                            "left": 123, "right": 124, "down": 125, "up": 126, "home": 115, "end": 119, "pageup": 116, "pagedown": 121]
+
+    static func post(_ code: CGKeyCode, text: String? = nil, flags: CGEventFlags = []) {
+        let src = CGEventSource(stateID: .hidSystemState)
+        for down in [true, false] {
+            guard let ev = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down) else { continue }
+            ev.flags = flags
+            if let t = text { let u = Array(t.utf16); ev.keyboardSetUnicodeString(stringLength: u.count, unicodeString: u) }
+            ev.post(tap: .cghidEventTap)
+            usleep(15_000)
+        }
+    }
+
+    /// Type text, optionally into an element first (sets its value directly when it allows that, else focuses and types).
+    public static func type(_ project: String, _ text: String, id: Int?, label: String) throws -> String {
+        try checkTyped(text)
+        try ready(project)
+        activate(project)
+        if id != nil || !label.isEmpty {
+            let e = try target(project, id, label)
+            var settable: DarwinBoolean = false
+            if session(project)["platform"].s == "macos", AXUIElementIsAttributeSettable(e.ax, kAXValueAttribute as CFString, &settable) == .success,
+               settable.boolValue, AXUIElementSetAttributeValue(e.ax, kAXValueAttribute as CFString, text as CFString) == .success {
+                settle(); return "set \(e.role) \"\(e.label)\" to \"\(text.cut(60))\""
+            }
+            click(CGPoint(x: e.frame.midX, y: e.frame.midY))
+            usleep(300_000)
+        }
+        for ch in text { post(0, text: String(ch)) }
+        settle()
+        return "typed \(text.count) characters"
+    }
+
+    /// Press a named key (return, tab, escape, delete, arrows…), optionally with cmd/shift/option/ctrl, e.g. "cmd+s".
+    public static func key(_ project: String, _ combo: String) throws -> String {
+        try ready(project)
+        activate(project)
+        var flags: CGEventFlags = [], name = ""
+        for part in combo.lowercased().split(separator: "+").map(String.init) {
+            switch part {
+            case "cmd", "command": flags.insert(.maskCommand)
+            case "shift": flags.insert(.maskShift)
+            case "opt", "option", "alt": flags.insert(.maskAlternate)
+            case "ctrl", "control": flags.insert(.maskControl)
+            default: name = part
+            }
+        }
+        if let k = keys[name] { post(k, flags: flags) }
+        else if name.count == 1 { post(letterCode[name] ?? 0, text: flags.isEmpty ? name : nil, flags: flags) }
+        else { throw StudioError.value("unknown key '\(name)'") }
+        settle()
+        return "pressed \(combo)"
+    }
+    static let letterCode: [String: CGKeyCode] = {
+        let ks = "asdfhgzxcv.bqweryt123465=97-80]ou[ip.lj'k;\\,/nm."
+        var m: [String: CGKeyCode] = [:]
+        for (i, c) in ks.enumerated() where m[String(c)] == nil && c != "." { m[String(c)] = CGKeyCode(i) }
+        return m
+    }()
+
+    /// Scroll over an element (or the app's centre): dy > 0 scrolls content up (reveals what is below).
+    public static func scroll(_ project: String, dy: Int, id: Int?, label: String) throws -> String {
+        try ready(project)
+        activate(project)
+        let els = elements(project, cap: 50)
+        let pt: CGPoint
+        if id != nil || !label.isEmpty { let e = try target(project, id, label); pt = CGPoint(x: e.frame.midX, y: e.frame.midY) }
+        else if let e = els.first { pt = CGPoint(x: e.frame.midX, y: e.frame.midY) } else { throw StudioError.value("nothing on screen") }
+        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+        let steps = scrollSteps(dy)
+        for _ in 0..<steps.count {
+            CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: steps.wheel, wheel2: 0, wheel3: 0)?
+                .post(tap: .cghidEventTap)
+            usleep(20_000)
+        }
+        settle()
+        return scrolled(dy)
+    }
+
+    /// The reply of both scroll tools: the distance the wheel events actually covered (dy > 0 reveals content below), not dy.
+    static func scrolled(_ dy: Int) -> String {
+        let s = scrollSteps(dy), distance = s.count * (s.wheel < 0 ? 40 : -40)
+        return "scrolled \(distance)" + (dy > 10_000 || dy < -10_000 ? " (at most 10000 points per call)" : "")
+    }
+
+    /// 40-point wheel events for a scroll of `dy` points, capped at ±10 000 points (250 events, ~5 s): a huge or Int.min
+    /// dy must neither trap in abs() nor keep posting real scroll events long after the run ends.
+    static func scrollSteps(_ dy: Int) -> (count: Int, wheel: Int32) {
+        let d = min(max(dy, -10_000), 10_000)
+        return (max(1, abs(d) / 40), d > 0 ? -40 : 40)
+    }
+
+    /// Typing posts two key events and waits 30 ms per character: text over 1 000 characters (~30 s) is refused before any key
+    /// is sent, so a huge text cannot keep typing into the app or the owner's desktop long after the run ends.
+    static let maxTyped = 1_000
+    static func checkTyped(_ text: String) throws {
+        if text.count > maxTyped { throw StudioError.value("text is \(text.count) characters; type at most \(maxTyped) characters at a time") }
+    }
+
+    static func settle() { Thread.sleep(forTimeInterval: 0.6) }
+}

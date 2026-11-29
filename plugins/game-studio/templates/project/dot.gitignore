@@ -1,0 +1,11 @@
+.godot/
+build/
+*.tmp
+.DS_Store
+.game/.toolkit
+.game/.lock
+.env
+*.p8
+*.p12
+*.mobileprovision
+steam_appid.txt

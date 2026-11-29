@@ -1,0 +1,66 @@
+# Studio decision loop
+
+Source of truth: `Workflow.nodes` in `studio/app/Sources/StudioCore/Workflow.swift`. Each step returns the next step's name, or nil to stop. Update this file whenever a transition or limit changes.
+
+```mermaid
+flowchart TD
+  start((work item)) -->|product| research
+  start -->|feature + plan| plan
+  start -->|feature / fix| build
+  start -->|small fix| quick_fix
+  start -->|qa| qa
+  start -->|release| package
+  research --> decide{decide: second opinion}
+  decide -->|go| plan
+  decide -->|no-go| stopped([stopped, decision recorded])
+  plan --> build
+  quick_fix -->|checks pass| done([done])
+  quick_fix -->|checks pass with explicit acceptance criteria| qa
+  quick_fix -->|failed, retries left| quick_fix
+  quick_fix -->|blocked or failed N times| build
+  build --> verify{verify: build + tests}
+  verify -->|pass| qa
+  verify -->|fail, check rounds left| debug
+  verify -->|fail, rounds used up| give_up([give_up, blocked])
+  debug -->|fix, pass or fail| verify
+  debug -->|no fix summary or no diff| unresolved
+  debug -->|no fix, from checks| give_up
+  qa{independent QA} -->|pass / only proof gaps / cached verdict / round cap + proof complete| gate_acc
+  qa -->|P0/P1, fix rounds left| debug
+  qa -->|same findings, rounds used up, or last fix changed nothing| unresolved
+  qa -.->|out-of-scope findings| followups[[suggest_work follow-ups]]
+  gate_acc{acceptance_gate: proof ledger} -->|check or observed behavior fails| debug
+  gate_acc -->|real device needed, once per commit| device
+  gate_acc -->|agent-made proof, once per commit| audit
+  gate_acc -->|proven: product / release| package
+  gate_acc -->|proven: feature / fix| done
+  gate_acc -->|only a person can prove the rest| owner([blocked: owner verification])
+  device -->|pass or blocked| gate_acc
+  device -->|fail| debug
+  audit --> gate_acc
+  unresolved[qa_unresolved: failure records + notify] -->|product / release| package
+  unresolved -->|other kinds| owner
+  package --> gate{owner gate}
+  gate -->|approved| release([release, upload])
+  gate -->|denied or prepare-only| stopped
+  owner -.->|studio resume| verify
+  owner -.->|blocked on QA findings| qa
+  owner -.->|blocked on verification| gate_acc
+```
+
+The first-version suggestion is a feature: it starts at build and QA checks the owner's brief. The separate product suggestion adds market research, a second opinion, a plan and packaging. The owner sees every outstanding quick check at once, so one answer can settle the whole list for the candidate commit.
+
+## What stops each loop
+
+Every cycle has its own limit, so a stuck item ends with the owner instead of burning tokens.
+
+| Loop | Limit | Exit when reached |
+|---|---|---|
+| verify → debug → verify | `debug_rounds` | Check rounds (`debug_round − qa_fix_round`) used up → give_up, failure recorded. |
+| qa → debug → verify → qa | `debug_rounds` (`qa_fix_round`) | Separate budget for QA findings and proof failures; also ends early on repeated blocking findings or a no-op fix → qa_unresolved. |
+| debug, no change | 1 round | No fix summary or no diff: not counted, never re-runs verify/QA on the same commit (work 22 looped QA 17x). |
+| qa re-runs | `qa.max_rounds = 2` | With automated proof complete, skip QA and go to acceptance_gate (work 23 ran QA 6x on opus). |
+| qa cost | `qa.recheck_tier` | Re-QA reviews only the diff since the last report, at standard tier, no full suite. |
+| acceptance_gate → device / audit | once per commit | Results stored with the candidate SHA; never repeated for that commit. |
+| quick_fix retry | `small_fix.fails_to_escalate` | Revert, then the full pipeline takes over at build. |
+| owner reopen | resets counters | `studio resume` clears `qa_runs` and `qa_fix_round`, giving full budgets. |

@@ -1,0 +1,417 @@
+// Usage monitoring per quota pool, reading labels, and the scheduling policy built on them.
+//
+// Pools and what shares them:
+// - claude_sub: all Claude surfaces (claude.ai, Claude Code, Claude Desktop) share one limit. Windows: five_hour, seven_day.
+// - codex_sub: ChatGPT Work and Codex share usage; local messages and cloud tasks share the allowance.
+// - chatgpt_chat: ChatGPT chat model caps. No supported automated read path.
+// - *_api: pay-as-you-go API. Separately billed, off until authorized.
+@_spi(Internal) import SwilChainCore
+import Foundation
+
+public enum Quota {
+    private static let lock = NSLock()
+    private static var table: [(String, JSON)] = [
+        ("claude_sub", ["provider": "claude", "billing": "subscription", "auto": true,
+                        "members": "Claude desktop, web and mobile chat; Claude Code (CLI, VS Code, headless); Cowork",
+                        "check": "claude.ai > Settings > Usage, or /usage in Claude Code"]),
+        ("codex_sub", ["provider": "codex", "billing": "subscription", "auto": true,
+                       "members": "Codex CLI, IDE extension, cloud tasks, code review; ChatGPT Work",
+                       "check": "chatgpt.com/codex/settings/usage, or /status in Codex"]),
+        ("chatgpt_chat", ["provider": nil, "billing": "subscription", "auto": false,
+                          "members": "ChatGPT desktop, web and mobile chat (per-model message caps)",
+                          "check": "ChatGPT app: the model picker shows the cap and reset time once a cap is hit; there is no usage page"]),
+        ("claude_api", ["provider": nil, "billing": "api", "auto": false, "members": "Anthropic API keys (not used)",
+                        "check": "platform.claude.com > Usage"]),
+        ("openai_api", ["provider": nil, "billing": "api", "auto": false, "members": "OpenAI API keys (not used)",
+                        "check": "platform.openai.com > Usage"]),
+    ]
+    static let windows = [300: "five_hour", 10080: "seven_day"]
+
+    public static var pools: [(String, JSON)] {
+        lock.lock()
+        defer { lock.unlock() }
+        return table
+    }
+
+    public static func pool(_ name: String) -> JSON? { pools.first { $0.0 == name }?.1 }
+
+    static func addPool(_ name: String, _ meta: JSON) {
+        lock.lock()
+        defer { lock.unlock() }
+        if !table.contains(where: { $0.0 == name }) { table.append((name, meta)) }
+    }
+
+    public static func record(_ pool: String, _ win: String, _ usedPct: Double, _ resetsAt: Double?, _ label: String, _ source: String,
+                              plan: String = "", detail: JSON = [:]) throws {
+        let prev = try latest(pool)[win]
+        try DB.x("INSERT INTO quota(ts,pool,win,used_pct,resets_at,label,source,plan,detail) VALUES(?,?,?,?,?,?,?,?,?)",
+                 now(), pool, win, usedPct, resetsAt, label, source, plan, detail.dump())
+        if label == "provider-reported", let prev = prev, prev["label"].s == "provider-reported", prev["resets_at"].dbl != 0,
+           let ra = resetsAt, ra != 0, abs(prev["resets_at"].dbl - ra) < 120, usedPct > prev["used_pct"].dbl {
+            let tokens = try localTokens(self.pool(pool)?["provider"].str, since: prev["ts"].dbl)
+            if tokens > 0 {                                  // learn % per 1k tokens to estimate between readings
+                var f = try DB.kvGet("quota_factor")
+                let new = (usedPct - prev["used_pct"].dbl) / (Double(tokens) / 1000), key = "\(pool):\(win)"
+                let v = f[key].optDbl.map { 0.5 * $0 + 0.5 * new } ?? new
+                f[key] = .double((v * 1e6).rounded() / 1e6)
+                try DB.kvSet("quota_factor", f)
+            }
+        }
+    }
+
+    public static func latest(_ pool: String) throws -> [String: JSON] {
+        var out: [String: JSON] = [:]
+        for r in try DB.q("SELECT * FROM quota WHERE id IN (SELECT MAX(id) FROM quota WHERE pool=? GROUP BY win)", pool) { out[r["win"].s] = r }
+        return out
+    }
+
+    static func localTokens(_ provider: String?, since: Double) throws -> Int {
+        guard let provider = provider else { return 0 }
+        return try DB.q("SELECT tokens FROM steps WHERE provider=? AND ended>?", provider, since).reduce(0) {
+            let t = JSON.parse($1["tokens"].str) ?? [:]
+            return $0 + t["input"].int + t["output"].int
+        }
+    }
+
+    /// What a stored reading means now: effective used %, display label and a note.
+    public static func effective(_ row: JSON) throws -> JSON {
+        let t = now(), staleS = Config.get("quota_stale_s").dbl
+        var used = row["used_pct"].dbl, label = row["label"].s, note = ""
+        let factor = try DB.kvGet("quota_factor")["\(row["pool"].s):\(row["win"].s)"].optDbl
+        let provider = pool(row["pool"].s)?["provider"].str
+        let usable = factor != nil && factor != 0 && provider != nil
+        if row["resets_at"].dbl != 0, row["resets_at"].dbl <= t {
+            used = usable ? min(100.0, Double(try localTokens(provider, since: row["resets_at"].dbl)) / 1000 * factor!) : 0.0
+            label = "estimated"
+            note = "window reset since the last reading"
+        } else if t - row["ts"].dbl > staleS {
+            if usable {
+                used = min(100.0, used + Double(try localTokens(provider, since: row["ts"].dbl)) / 1000 * factor!)
+                label = "estimated"
+                note = "last \(row["label"].s) reading plus local activity"
+            } else {
+                note = "last \(row["label"].s) reading"
+                label = "stale"
+            }
+        }
+        return ["used_pct": .double(round1(used)), "label": J(label), "note": J(note), "resets_at": row["resets_at"], "age_s": J(t - row["ts"].dbl)]
+    }
+
+    // ---------------------------------------------------------------- readers
+
+    /// Test hook: replaces `codexRpc`.
+    static var rpc: ([(String, JSON?)], Double) -> [JSON?] = { codexRpc($0, timeout: $1) }
+
+    /// Run JSON-RPC calls against `codex app-server` (stdio JSONL). Returns results in order, nil for failures.
+    static func codexRpc(_ calls: [(String, JSON?)], timeout: Double = 25) -> [JSON?] {
+        let bin = Config.findBin("codex")
+        guard !bin.isEmpty, let p = LineProc([bin, "app-server"]) else { return calls.map { _ in nil } }
+        defer {
+            p.terminate()
+            _ = p.wait(timeout: 5)
+        }
+        func recv(_ want: Int) -> JSON? {
+            let end = now() + timeout
+            while now() < end {
+                switch p.next(timeout: 1) {
+                case .eof: return nil
+                case .timeout: continue
+                case .line(let l):
+                    if let m = JSON.parse(l), m["id"].optInt == want, case .int = m["id"] { return m["result"] }
+                }
+            }
+            return nil
+        }
+        let hello: JSON = ["id": 0, "method": "initialize", "params": ["clientInfo": ["name": "studio", "title": "studio", "version": "0.2"]]]
+        p.write(hello.dump() + "\n")
+        guard recv(0) != nil else { return calls.map { _ in nil } }
+        p.write("{\"method\":\"initialized\"}\n")
+        var out: [JSON?] = []
+        for (i, c) in calls.enumerated() {
+            var m: JSON = ["id": .int(i + 1), "method": .string(c.0)]
+            if let params = c.1 { m["params"] = params }
+            p.write(m.dump() + "\n")
+            out.append(recv(i + 1))
+        }
+        return out
+    }
+
+    /// Provider-reported Codex limits through the app-server `account/rateLimits/read` method.
+    @discardableResult
+    public static func readCodex() throws -> JSON? {
+        let res = rpc([("account/read", [:]), ("account/rateLimits/read", nil)], 25)
+        let acct = res[0] ?? .null, rl = res[1] ?? .null
+        var snap = rl["rateLimits"]
+        guard snap.truthy else { return nil }
+        let plan = firstNonEmpty(snap["planType"].s, acct["account"]["planType"].s)
+        for key in ["primary", "secondary"] {
+            let w = snap[key]
+            guard w.truthy else { continue }
+            let mins = w["windowDurationMins"].int
+            try record("codex_sub", windows[mins] ?? "\(mins)m", w["usedPercent"].dbl, w["resetsAt"].optDbl, "provider-reported",
+                       "codex app-server account/rateLimits/read", plan: plan,
+                       detail: ["reached": snap["rateLimitReachedType"], "credits": snap["credits"]["hasCredits"],
+                                "reset_credits": rl["rateLimitResetCredits"]["availableCount"]])
+        }
+        if snap["rateLimitReachedType"].truthy || rl["ordinaryUsageAllowed"] == .bool(false) {
+            let wins = [snap["primary"], snap["secondary"]].filter { $0.truthy }
+            let full = wins.filter { $0["usedPercent"].dbl >= 100 }
+            let until = (full.isEmpty ? wins : full).map { $0["resetsAt"].dbl }.max() ?? 0     // the window that is actually exhausted
+            try markThrottled("codex", until == 0 ? nil : until, "account/rateLimits/read: \(firstNonEmpty(snap["rateLimitReachedType"].s, "usage not allowed"))")
+            snap["throttled_until"] = .double(until == 0 ? now() + 900 : until)
+        }
+        return snap
+    }
+
+    /// Store the `rate_limit_event` a headless Claude Code run emits. Returns true when the run was throttled.
+    public static func ingestClaude(_ info: JSON?, plan: String = "pro") throws -> Bool {
+        guard let info = info, info.truthy else { return false }
+        var wins = info["unifiedWindows"].obj
+        if wins.isEmpty, let t = info["rateLimitType"].str, !t.isEmpty, !info["utilization"].isNull {
+            wins = [t: ["utilization": info["utilization"], "resetsAt": info["resetsAt"], "status": info["status"]]]
+        }
+        for (win, w) in wins {
+            try record("claude_sub", win, round1(w["utilization"].dbl * 100), w["resetsAt"].optDbl, "provider-reported",
+                       "claude -p stream-json rate_limit_event", plan: plan,
+                       detail: ["status": w["status"], "overage": info["overageStatus"], "using_overage": info["isUsingOverage"]])
+        }
+        if info["isUsingOverage"].truthy {                  // separately billed usage credits: stop and tell the owner
+            try markThrottled("claude", info["overageResetsAt"].optDbl ?? now() + 3600, "usage credits in use (separately billed)")
+            try DB.audit("quota.billing_alert", ["provider": "claude", "detail": "isUsingOverage reported"])
+            return true
+        }
+        if info["status"].s == "rejected" {
+            try markThrottled("claude", info["resetsAt"].optDbl, "rate_limit_event rejected")
+            return true
+        }
+        return false
+    }
+
+    /// Refresh provider-reported readings. First the free direct read (`DirectUsage`: Keychain login > usage endpoint);
+    /// when it fails, the owner's `usage_fallback.<provider>`: always | never | ask (the app pops up the question).
+    /// Per provider the result is keychain | fallback | asked | off | failed | skipped.
+    @discardableResult
+    public static func refresh(force: Bool = false) throws -> JSON {
+        var out: JSON = [:]
+        for p in ["claude", "codex"] {
+            let r = DirectUsage.read(p, auto: !force)
+            if r.why == nil {
+                try clearAsk(p)
+                out[p] = "keychain"
+            } else {
+                out[p] = J(try fallback(p, r.why!, force: force))
+            }
+        }
+        return out
+    }
+
+    /// Reading after a Codex run: direct first; the app-server only when the owner chose to always fall back.
+    static func codexAfterRun() throws -> JSON? {
+        let r = DirectUsage.read("codex", auto: true)
+        if r.why == nil { return r.snap }
+        return try fallback("codex", r.why!, force: false) == "fallback" ? try readCodex() : nil
+    }
+
+    public static let fallbackModes = ["ask", "always", "never"]
+    public static func fallbackMode(_ p: String) -> String {
+        let m = Config.get("usage_fallback.\(p)").s
+        return fallbackModes.contains(m) ? m : "ask"
+    }
+    static func fallbackName(_ p: String) -> String {
+        p == "claude" ? "a tiny Claude run (~1.5k tokens)" : "the local Codex app-server (no tokens)"
+    }
+
+    static func fallback(_ p: String, _ why: String, force: Bool) throws -> String {
+        switch fallbackMode(p) {
+        case "never": return "off"
+        case "always": return try runFallback(p, force: force)
+        default:
+            var a = try DB.kvGet("usage_ask")
+            let snoozed = try DB.kvGet("usage_ask_snooze")[p].dbl > now()
+            if force || !snoozed {
+                a[p] = ["why": J(why), "ts": .double(now()), "fallback": J(fallbackName(p))]
+                try DB.kvSet("usage_ask", a)
+            }
+            return "asked"
+        }
+    }
+
+    /// Claude's fallback is a paid probe, so unforced calls stay gated by staleness and `claude_probe_min_s`.
+    static func runFallback(_ p: String, force: Bool) throws -> String {
+        if p == "codex" { return try readCodex() != nil ? "fallback" : "failed" }
+        let age = try latest("claude_sub").values.map { now() - $0["ts"].dbl }.min() ?? 1e12
+        let lastProbe = try DB.kvGet("claude_probe_ts").dbl
+        guard force || (age > Config.get("quota_stale_s").dbl && now() - lastProbe > Config.get("claude_probe_min_s").dbl) else { return "skipped" }
+        try DB.kvSet("claude_probe_ts", .double(now()))
+        return try Providers.claudeProbe() ? "fallback" : "failed"
+    }
+
+    static func clearAsk(_ p: String) throws {
+        var a = try DB.kvGet("usage_ask").obj
+        guard a.removeValue(forKey: p) != nil else { return }
+        try DB.kvSet("usage_ask", .object(a))
+    }
+
+    /// Pending fallback questions for the app popup: provider -> why, ts, fallback.
+    public static func pendingAsks() -> JSON { (try? DB.kvGet("usage_ask")) ?? [:] }
+
+    /// The owner's answer to the popup (or a setting change). choice: once | always | never | ask | later.
+    @discardableResult
+    public static func answerFallback(_ p: String, _ choice: String) throws -> JSON {
+        guard ["claude", "codex"].contains(p), ["once", "always", "never", "ask", "later"].contains(choice) else {
+            throw StudioError.value("provider must be claude or codex; choice once|always|never|ask|later")
+        }
+        try clearAsk(p)
+        try DB.audit("quota.fallback", actor: "owner", ["provider": J(p), "choice": J(choice)])
+        if ["always", "never", "ask"].contains(choice) { Config.set("usage_fallback.\(p)", J(choice)) }
+        if choice == "later" {
+            var s = try DB.kvGet("usage_ask_snooze")
+            s[p] = .double(now() + Config.get("usage_ask_snooze_s").dbl)
+            try DB.kvSet("usage_ask_snooze", s)
+        }
+        guard ["once", "always"].contains(choice) else {
+            return ["ok": true, "message": J("\(p == "claude" ? "Claude" : "Codex") fallback: \(choice == "later" ? "asked again later" : choice)")]
+        }
+        let r = try runFallback(p, force: true)
+        _ = try releaseWaits()
+        return ["ok": .bool(r == "fallback"), "message": J("\(p == "claude" ? "Claude" : "Codex") usage via \(fallbackName(p)): \(r == "fallback" ? "ok" : "unavailable")")]
+    }
+
+    private static let autoLock = NSLock()
+    private static var autoBusy = false
+
+    /// Non-blocking periodic refresh for the app poll and scheduler ticks, at most every `usage_refresh_s`;
+    /// a paid Claude fallback stays gated by `claude_probe_min_s`. Overlapping calls are dropped.
+    public static func autoRefresh() {
+        autoLock.lock()
+        let last = (try? DB.kvGet("usage_refresh_ts").dbl) ?? 0
+        let paused = (try? DB.kvGet("paused_all").truthy) ?? false   // master pause: no background token spend either
+        guard !paused, !autoBusy, now() - last >= Config.get("usage_refresh_s").dbl else { autoLock.unlock(); return }
+        autoBusy = true
+        autoLock.unlock()
+        let t = Thread {
+            defer { autoLock.lock(); autoBusy = false; autoLock.unlock() }
+            try? DB.kvSet("usage_refresh_ts", .double(now()))
+            _ = try? refresh()
+            _ = try? releaseIfFree()
+        }
+        t.name = "studio-usage-refresh"
+        t.start()
+    }
+
+    public static func setManual(_ pool: String, _ win: String, _ usedPct: Double, resetsAt: Double? = nil) throws {
+        guard self.pool(pool) != nil else {
+            throw StudioError.value("unknown pool \(pool); known: \(pools.map { $0.0 }.joined(separator: ", "))")
+        }
+        // inf (`quota-set … inf`, or 1e999 over the owner tools) would be stored and trap every later status read in Int(…)
+        guard usedPct.isFinite, resetsAt?.isFinite ?? true else { throw StudioError.value("used_pct and resets_at must be finite numbers") }
+        try record(pool, win, usedPct, resetsAt, "manual", "entered by owner")
+        try DB.audit("quota.manual", actor: "owner", ["pool": J(pool), "win": J(win), "used_pct": J(usedPct), "resets_at": J(resetsAt)])
+    }
+
+    public static func markThrottled(_ provider: String, _ resetsAt: Double?, _ source: String) throws {
+        let t = now(), reported = resetsAt ?? 0
+        let known = reported > t
+        let until = known ? reported : t + 900                  // missing or expired reset: bounded 15 minute backoff
+        var th = try DB.kvGet("throttle")
+        th[provider] = ["until": .double(until), "source": J(source), "ts": .double(t), "known_reset": .bool(known)]
+        try DB.kvSet("throttle", th)
+        try DB.audit("quota.throttled", ["provider": J(provider), "until": .double(until), "source": J(source)])
+    }
+
+    public static func throttledUntil(_ provider: String) throws -> Double { try DB.kvGet("throttle")[provider]["until"].dbl }
+
+    /// Can the scheduler start a run on this provider now? Returns eligible, reason, until, headroom, label.
+    public static func providerState(_ provider: String) throws -> JSON {
+        let cfg = Config.get("providers.\(provider)")
+        if cfg["billing"].s == "api", !Config.get("paid_api.authorized").truthy {
+            return ["eligible": false, "reason": "paid API use is not authorized", "until": nil, "headroom": 0, "label": "n/a"]
+        }
+        let until = try throttledUntil(provider)
+        if until > now() { return ["eligible": false, "reason": "throttled", "until": .double(until), "headroom": 0, "label": "provider-reported"] }
+        let rows = try latest(cfg["pool"].s), reserve = Config.get("reserve")
+        var head = 100.0, labels = Set<String>()
+        for (win, r) in rows.sorted(by: { $0.key < $1.key }) {
+            let e = try effective(r)
+            labels.insert(e["label"].s)
+            let res = reserve[win].dbl, h = 100 - e["used_pct"].dbl - res
+            if h <= 0 {
+                return ["eligible": false, "reason": "\(win) window is inside the \(reserve[win].isNull ? "0" : reserve[win].description)% reserve (\(e["used_pct"])% used, \(e["label"]))",
+                        "until": e["resets_at"], "headroom": 0, "label": e["label"]]
+            }
+            head = min(head, h)
+        }
+        if rows.isEmpty || labels.isSubset(of: ["stale"]) {
+            let recent = try DB.one("SELECT COUNT(*) n FROM steps WHERE provider=? AND started>?", provider, now() - 3600)!["n"].int
+            let cap = Config.get("unknown_quota_runs_per_hour").int, lab = rows.isEmpty ? "unavailable" : "stale"
+            if recent >= cap {
+                return ["eligible": false, "reason": J("quota reading \(lab): capped at \(cap) runs per hour"), "until": .double(now() + 900),
+                        "headroom": 0, "label": J(lab)]
+            }
+            return ["eligible": true, "reason": "no fresh reading: bounded mode", "until": nil, "headroom": 10.0, "label": J(lab)]
+        }
+        return ["eligible": true, "reason": "ok", "until": nil, "headroom": .double(round1(head)), "label": J(labels.sorted().joined(separator: "/"))]
+    }
+
+    /// Usage split by account: Claude (Anthropic) and ChatGPT (OpenAI: Codex, chat, API), each with whether new work can start.
+    public static let groups: [(String, String, [String])] = [("Claude", "claude", ["claude_sub", "claude_api"]),
+                                                              ("ChatGPT", "codex", ["codex_sub", "chatgpt_chat", "openai_api"])]
+
+    public static func grouped(_ row: (JSON) -> JSON) throws -> [JSON] {
+        let rows = try report()
+        return try groups.map { (name, provider, pools) in
+            let st = try providerState(provider)
+            return ["name": J(name), "provider": J(provider), "can_start": st["eligible"], "reason": st["reason"], "headroom": st["headroom"],
+                    "keychain": DirectUsage.status()[provider], "fallback": J(fallbackMode(provider)),
+                    "rows": .array(rows.filter { pools.contains($0["pool"].s) }.map(row))]
+        }
+    }
+
+    /// For a waiting_quota work row: "until Sun 19:00 (or sooner if usage frees up): <why>"; "" for other states.
+    public static func waitText(_ w: JSON) -> String {
+        guard w["state"].s == "waiting_quota" else { return "" }
+        let nb = w["not_before"].dbl
+        let when = nb > now() ? "until \(fmtTime(nb, "EEE HH:mm"))" : "re-checking now"
+        return "\(when): \(firstNonEmpty(w["blocker"].s, "no provider has quota").cut(240))"
+    }
+
+    /// Clear quota waits so the scheduler re-checks every waiting item now. Returns how many were released.
+    @discardableResult
+    public static func releaseWaits(_ why: String = "owner change") throws -> Int {
+        let n = try DB.one("SELECT COUNT(*) n FROM work WHERE state='waiting_quota' AND not_before>?", now())!["n"].int
+        try DB.x("UPDATE work SET not_before=0 WHERE state='waiting_quota'")
+        if n > 0 { try DB.audit("quota.released", ["n": .int(n), "why": J(why)]) }
+        return n
+    }
+
+    /// After a usage refresh: when a provider has room again, lift the waits early ("or sooner if usage frees up").
+    @discardableResult
+    static func releaseIfFree() throws -> Int {
+        let free = try ["claude", "codex"].filter { try providerState($0)["eligible"].truthy }
+        return free.isEmpty ? 0 : try releaseWaits("usage freed up: " + free.joined(separator: ", "))
+    }
+
+    /// Rows for `studio usage`: one per pool window, labelled by how the number was obtained.
+    public static func report() throws -> [JSON] {
+        var rows: [JSON] = []
+        for (pool, meta) in pools {
+            let cur = try latest(pool)
+            let thr = meta["provider"].str != nil ? try throttledUntil(meta["provider"].s) : 0
+            if cur.isEmpty {
+                rows.append(["pool": J(pool), "win": "-", "plan": "", "used_pct": nil, "remaining_pct": nil, "resets_at": nil,
+                             "throttle": thr > now() ? "throttled" : "-", "label": "unavailable", "source": J("check: " + meta["check"].s),
+                             "age_s": nil, "members": meta["members"], "billing": meta["billing"]])
+                continue
+            }
+            for (win, r) in cur.sorted(by: { $0.key < $1.key }) {
+                let e = try effective(r)
+                rows.append(["pool": J(pool), "win": J(win), "plan": r["plan"], "used_pct": e["used_pct"],
+                             "remaining_pct": .double(round1(100 - e["used_pct"].dbl)), "resets_at": e["resets_at"],
+                             "throttle": thr > now() ? "throttled" : "ok", "label": e["label"],
+                             "source": J(r["source"].s + (e["note"].s.isEmpty ? "" : " (\(e["note"].s))")), "age_s": e["age_s"],
+                             "members": meta["members"], "billing": meta["billing"]])
+            }
+        }
+        return rows
+    }
+}

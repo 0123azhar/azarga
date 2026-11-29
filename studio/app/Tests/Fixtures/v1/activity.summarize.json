@@ -1,0 +1,138 @@
+[
+  [
+    "system",
+    null
+  ],
+  [
+    "assistant",
+    "💭 Look at the launch path first\n💬 Reading the app delegate\n🔧 file_read App/a.swift"
+  ],
+  [
+    "user",
+    null
+  ],
+  [
+    "assistant",
+    "🔧 term_run swift test"
+  ],
+  [
+    "user",
+    null
+  ],
+  [
+    "rate_limit_event",
+    null
+  ],
+  [
+    "result",
+    "✅ finished"
+  ],
+  [
+    "system",
+    null
+  ],
+  [
+    "result",
+    "❌ Claude AI usage limit reached"
+  ],
+  [
+    "thread.started",
+    null
+  ],
+  [
+    "turn.started",
+    null
+  ],
+  [
+    "item.completed",
+    "💭 Plan the change"
+  ],
+  [
+    "item.started",
+    "🔧 $ ls -la"
+  ],
+  [
+    "item.completed",
+    null
+  ],
+  [
+    "item.started",
+    "🔧 file_read App/a.swift"
+  ],
+  [
+    "item.completed",
+    null
+  ],
+  [
+    "item.started",
+    "🔧 github.search_code AppDelegate"
+  ],
+  [
+    "item.completed",
+    null
+  ],
+  [
+    "item.started",
+    "🔎 swift testing async"
+  ],
+  [
+    "item.completed",
+    null
+  ],
+  [
+    "item.completed",
+    "✏️ App/a.swift"
+  ],
+  [
+    "item.completed",
+    "💬 {\"summary\": \"fixed the crash\"}"
+  ],
+  [
+    "turn.completed",
+    null
+  ],
+  [
+    "thread.started",
+    null
+  ],
+  [
+    "error",
+    "❌ stream disconnected before completion"
+  ],
+  [
+    "turn.failed",
+    "❌ You've hit your usage limit."
+  ],
+  [
+    "init",
+    null
+  ],
+  [
+    "message",
+    null
+  ],
+  [
+    "message",
+    null
+  ],
+  [
+    "tool_use",
+    null
+  ],
+  [
+    "tool_result",
+    null
+  ],
+  [
+    "message",
+    null
+  ],
+  [
+    "result",
+    "✅ finished"
+  ],
+  [
+    "error",
+    "❌ Please sign in with Google to continue"
+  ]
+]

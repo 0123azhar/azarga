@@ -1,0 +1,113 @@
+// Simulator readiness and booting stay hermetic through Simulator.runner.
+@_spi(Internal) import SwilChainCore
+import XCTest
+@testable import StudioCore
+
+final class SimulatorTests: Base {
+    var savedRunner: Simulator.Runner!
+    var calls: [[String]] = []
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        savedRunner = Simulator.runner
+    }
+
+    override func tearDownWithError() throws {
+        Simulator.runner = savedRunner
+        try super.tearDownWithError()
+    }
+
+    func testReadinessParsesOnlyAvailableIOSDevices() {
+        let payload: JSON = ["devices": [
+            "com.apple.CoreSimulator.SimRuntime.iOS-27-2": [["name": "iPhone 16", "udid": "A0B1C2D3-E4F5-6789-ABCD-0123456789AB", "state": "Shutdown", "isAvailable": true],
+                                                               ["name": "Unavailable", "udid": "B0B1C2D3-E4F5-6789-ABCD-0123456789AB", "state": "Unavailable", "isAvailable": false]],
+            "com.apple.CoreSimulator.SimRuntime.tvOS-27-2": [["name": "Apple TV", "udid": "C0B1C2D3-E4F5-6789-ABCD-0123456789AB", "state": "Shutdown", "isAvailable": true]]
+        ]]
+        Simulator.runner = { [unowned self] args, _ in
+            calls.append(args)
+            return ShResult(code: 0, out: payload.dump(), err: "")
+        }
+
+        let result = Simulator.readiness()
+        XCTAssertEqual(result["state"].s, "ready")
+        XCTAssertEqual(result["devices"].arr.map { $0["name"].s }, ["iPhone 16"])
+        XCTAssertEqual(result["devices"][0]["runtime"].s, "iOS-27-2")
+        XCTAssertEqual(calls, [["xcrun", "simctl", "list", "devices", "available", "-j"]])
+    }
+
+    func testNoRuntimeIsUnavailableNotServiceBlocked() {
+        Simulator.runner = { [unowned self] args, _ in
+            calls.append(args)
+            return ShResult(code: 0, out: #"{"devices":{}}"#, err: "")
+        }
+
+        let result = Simulator.readiness()
+        XCTAssertEqual(result["state"].s, "unavailable")
+        XCTAssertEqual(result["reason"].s, "no-ios-runtime")
+        XCTAssertTrue(result["detail"].s.contains("Xcode > Settings > Components"))
+    }
+
+    func testCoreSimulatorServiceFailureIsBlocked() {
+        Simulator.runner = { _, _ in
+            ShResult(code: 1, out: "", err: "CoreSimulatorService connection became invalid; simdiskimaged is unavailable")
+        }
+
+        let result = Simulator.readiness()
+        XCTAssertEqual(result["state"].s, "blocked")
+        XCTAssertEqual(result["reason"].s, "core-simulator-unavailable")
+        XCTAssertTrue(result["detail"].s.contains("CoreSimulator service"))
+    }
+
+    func testBootWaitsForBootstatusAndHandlesAlreadyBooted() {
+        let udid = "A0B1C2D3-E4F5-6789-ABCD-0123456789AB"
+        Simulator.runner = { [unowned self] args, _ in
+            calls.append(args)
+            if args[2] == "boot" { return ShResult(code: 149, out: "Unable to boot device in current state: Booted", err: "") }
+            return ShResult(code: 0, out: "Booted", err: "")
+        }
+
+        let result = Simulator.boot(udid)
+        XCTAssertEqual(result["state"].s, "ready")
+        XCTAssertEqual(calls, [["xcrun", "simctl", "boot", udid], ["xcrun", "simctl", "bootstatus", udid, "-b"]])
+    }
+
+    func testReadySimulatorHonorsConfiguredDeviceAndMarksItBooted() {
+        let payload = #"{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-2":[{"name":"iPad Air","udid":"D0B1C2D3-E4F5-6789-ABCD-0123456789AB","isAvailable":true},{"name":"iPhone 16","udid":"A0B1C2D3-E4F5-6789-ABCD-0123456789AB","isAvailable":true}]}}"#
+        Simulator.runner = { [unowned self] args, _ in
+            calls.append(args)
+            return ShResult(code: 0, out: args[2] == "list" ? payload : "", err: "")
+        }
+        XCTAssertEqual(Apple.readySimulator().device?["name"].s, "iPhone 16")          // auto prefers an iPhone
+        Config.set("apple.simulator", "ipad air")
+        let (d, st) = Apple.readySimulator()
+        XCTAssertEqual(d?["name"].s, "iPad Air")
+        XCTAssertTrue(d?["booted"].truthy ?? false)
+        XCTAssertEqual(st["state"].s, "ready")
+        XCTAssertEqual(Apple.readySimulator("Pixel").status["reason"].s, "no-device")
+    }
+
+    func testIOSChecksUseTheSimulatorUnlessTurnedOff() {
+        let p: JSON = ["platforms": ["ios"]]
+        XCTAssertEqual(Workflow.checkTargets(p).map { "\($0.0):\($0.1)" }, ["macos:test", "ios-sim:test"])
+        Config.set("apple.simulator", "off")
+        XCTAssertEqual(Workflow.checkTargets(p).map { "\($0.0):\($0.1)" }, ["macos:test", "ios-build:build"])
+    }
+
+    func testAllowlistAndInvalidDevicePreventRawCommands() {
+        let udid = "A0B1C2D3-E4F5-6789-ABCD-0123456789AB"
+        XCTAssertTrue(Simulator.isAllowed(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+        XCTAssertTrue(Simulator.isAllowed(["xcrun", "simctl", "boot", udid]))
+        XCTAssertTrue(Simulator.isAllowed(["xcrun", "simctl", "bootstatus", udid, "-b"]))
+        XCTAssertFalse(Simulator.isAllowed(["xcrun", "simctl", "shutdown", "all"]))
+        XCTAssertFalse(Simulator.isAllowed(["xcrun", "simctl", "boot", "bad;command"]))
+
+        Simulator.runner = { [unowned self] args, _ in
+            calls.append(args)
+            return ShResult(code: 0, out: "", err: "")
+        }
+        let result = Simulator.boot("bad;command")
+        XCTAssertEqual(result["state"].s, "blocked")
+        XCTAssertEqual(result["reason"].s, "invalid-device")
+        XCTAssertTrue(calls.isEmpty)
+    }
+}

@@ -1,0 +1,100 @@
+// Small git helpers and owner-defined command checks. Only the orchestrator commits; agents never do.
+@_spi(Internal) import SwilChainTools
+import Foundation
+
+public enum Git {
+    @discardableResult
+    public static func run(_ cwd: String, _ args: String...) -> String {
+        Sh.run(["git", "-C", cwd] + args).out.trimmed
+    }
+
+    public static func check(_ cwd: String, _ args: String...) throws {
+        let r = Sh.run(["git", "-C", cwd] + args)
+        if !r.ok { throw StudioError.runtime("git \(args.joined(separator: " ")): \(r.err.trimmed.cut(300))") }
+    }
+
+    public static func head(_ cwd: String) -> String {
+        let h = run(cwd, "rev-parse", "--short", "HEAD")
+        return h.isEmpty ? "none" : h
+    }
+
+    /// The code as it stands: HEAD, plus a digest of uncommitted changes when there are any (tracked diff; untracked names,
+    /// sizes and times), so two runs on the same code compare equal and any edit makes them differ.
+    public static func state(_ cwd: String) -> String {
+        let h = head(cwd), diff = Sh.run(["git", "-C", cwd, "diff", "HEAD", "--no-ext-diff"]).out
+        let untracked = Sh.run(["git", "-C", cwd, "ls-files", "--others", "--exclude-standard", "-z"]).out.components(separatedBy: "\0")
+            .filter { !$0.isEmpty }.map { "\($0):\(Files.size(Files.join(cwd, $0))):\(Files.mtime(Files.join(cwd, $0)))" }
+        return diff.isEmpty && untracked.isEmpty ? h : h + "+" + sha256Hex(diff + untracked.joined(separator: "\n")).prefix(10)
+    }
+
+    public static func branches(_ cwd: String, prefix: String) -> [String] {
+        run(cwd, "for-each-ref", "--format=%(refname:short)", "refs/heads/")
+            .lines.map { $0.trimmed }.filter { $0.hasPrefix(prefix) }
+    }
+
+    /// Paths that differ from HEAD, including untracked files.
+    public static func changed(_ cwd: String) -> [String] {
+        // -z: names come unquoted; a rename/copy lists its source as the next entry (both count as changed)
+        var paths: [String] = [], it = Sh.run(["git", "-C", cwd, "status", "--porcelain", "-z", "-uall"]).out.components(separatedBy: "\0").makeIterator()
+        while let e = it.next() {
+            guard e.count > 3 else { continue }
+            paths.append(String(e.dropFirst(3)))
+            if "RC".contains(e.first!), let src = it.next(), !src.isEmpty { paths.append(src) }
+        }
+        return paths
+    }
+
+    public static func globRx(_ pattern: String) -> Rx { Glob.rx(pattern) }
+
+    public static func outOfScope(_ paths: [String], _ globs: [String]) -> [String] {
+        let rxs = globs.map(globRx)
+        return paths.filter { p in !rxs.contains { $0.test(p) } }
+    }
+
+    /// Undo changes to the given paths: restore tracked files, delete untracked ones.
+    public static func revert(_ cwd: String, _ paths: [String]) {
+        for p in paths {
+            // --literal-pathspecs: a name like "A*.md" matches only itself; unstage first so a staged new file counts as untracked
+            let g = ["git", "-C", cwd, "--literal-pathspecs"]
+            Sh.run(g + ["reset", "-q", "--", p])
+            if Sh.run(g + ["ls-files", "--error-unmatch", "--", p]).ok { Sh.run(g + ["checkout", "HEAD", "--", p]) }
+            else { Sh.run(g + ["clean", "-fq", "--", p]) }
+        }
+    }
+
+    /// Commit everything in the work tree. Returns the new short sha, or nil when there was nothing to commit.
+    public static func commit(_ cwd: String, _ message: String, trailers: [(String, String)] = []) throws -> String? {
+        if changed(cwd).isEmpty { return nil }
+        try check(cwd, "add", "-A")
+        let msg = message + (trailers.isEmpty ? "" : "\n\n" + trailers.map { "\($0.0): \($0.1)" }.joined(separator: "\n"))
+        try check(cwd, "commit", "-q", "-m", msg)
+        return head(cwd)
+    }
+}
+
+/// Project policy `checks` is a list of {"name", "cmd": [argv], "cwd": repo-relative dir, "timeout": seconds}. Only the owner
+/// sets it (`studio policy`); agents can run a check by name but never choose the command.
+public enum Checks {
+    public static func commands(_ p: JSON) -> [JSON] { p["policy"]["checks"].arr }
+
+    /// Run the project's checks (or the one called `name`) in its workdir. Records evidence; returns workflow-style results.
+    public static func run(_ p: JSON, _ workId: Int?, name: String? = nil) throws -> [JSON] {
+        var results: [JSON] = []
+        for c in commands(p) {
+            if let n = name, c["name"].s != n { continue }
+            let cmd = c["cmd"].strings
+            let r = Sh.run(cmd, cwd: Files.join(p["workdir"].s, c["cwd"].s), timeout: c["timeout"].optDbl ?? 900)
+            // a timeout keeps the output: its last lines show where the run hung
+            let ok = r.ok, hung = r.code == 124, text = DB.redact(r.text)
+            let lines = text.lines.filter { !$0.trimmed.isEmpty }
+            let log = Files.join(Config.artifacts(p["slug"].s, workId), "check-\(c["name"].s)-\(Int(now())).log")
+            try Files.write(log, text)
+            let res = ok ? "pass" : "fail", last = (lines.last ?? "no output").cut(200)
+            let summary = hung ? "hung: no exit after \(Int(c["timeout"].optDbl ?? 900)) s, killed; last output: \(last)".cut(260) : last
+            try DB.x("INSERT INTO evidence(ts,project,work_id,kind,check_name,target,result,summary,log_path,commit_sha) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                     now(), p["slug"], workId, "command", c["name"], cmd.joined(separator: " ").cut(200), res, summary, log, Git.head(p["workdir"].s))
+            results.append(["target": c["name"], "result": J(res), "summary": J(summary), "errors": J(ok ? [] : Array(lines.suffix(40)))])
+        }
+        return results
+    }
+}
