@@ -685,7 +685,7 @@ public enum Diag {
                 let state = r["ended"].isNull ? "open" : !r["ok"].truthy ? "failed" : err.hasPrefix("waiting:") ? "waiting" : "ok"
                 out.append(["id": r["id"], "depth": J(depth), "kind": r["kind"], "name": J(flat(scrub(r["name"].s), 200)), "provider": r["provider"],
                             "model": r["model"], "start": J(r["started"].dbl - t0), "dur": J((r["ended"].optDbl ?? t) - r["started"].dbl), "state": J(state),
-                            "error": J(flat(scrub(err), 600)), "tokens": J(r["input"].int + r["cached"].int + r["output"].int), "cost": r["cost_usd"]])
+                            "error": J(flat(scrub(err), 600)), "tokens": J(r["input"].int + r["cached"].int + r["output"].int), "cost": r["cost_usd"], "ref": r["ref"]])
                 walk(r["id"].int, depth + 1)
             }
         }

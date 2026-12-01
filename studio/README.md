@@ -66,7 +66,9 @@ The window uses Apple's own three-pane layout, like VS Code's partitions: a side
 
 The **Guide** screen lists every capability with the screen that holds it and its commands and owner tools; the Studio agent and remote clients read the same text through the `studio_guide` owner tool. The catalogue in `Guide.swift` only groups names: usage and descriptions come from the live command and owner-tool registries, and `GuideTests` fails when a command or owner tool is not in the catalogue. The guide and these manuals are indexed in their own `studio` search scope (never mixed into an app's search). `Guide.sync` compares a fingerprint of the generated text plus the embedding model with the indexed one and re-indexes on any difference; it runs when the app starts, before every guide lookup and on `studio rag`, so the index never lags the installed version.
 
-The **Diagnostics** screen (stethoscope; its badge counts the triage's problems, refreshed every 5 minutes) is the studio looking at itself, redacted like a debug bundle: **Triage** (what looks wrong, worst first; *Run query* opens the named SQL, *Work #N* opens the item), **Work item** (why it is or is not running, a span waterfall coloured ok/failed/running/waiting, evidence with logs, *Open in Perfetto* writes the item's Chrome trace and OTLP/JSON to `diagnostics/traces/`, *Debug export* for that item), **Database** (the guarded read-only SQL console, tables and example queries), **Logs** (any studio, activity or evidence log, with a regex filter), **Disk** (what fills the disk; *Tidy test results now* and *Clear build caches* free the studio's share, Xcode's own folders are only shown), **Bundles** (debug bundles: export, copy the prompt, open README/traces, replay a work item on the Sim provider, delete) and **Environment** (what `env.json` records).
+The **Diagnostics** screen (stethoscope; its badge counts the triage's problems, refreshed every 5 minutes) is the studio looking at itself, redacted like a debug bundle: **Triage** (what looks wrong, worst first; *Run query* opens the named SQL, *Work #N* opens the item), **Work item** (why it is or is not running, a span waterfall coloured ok/failed/running/waiting, evidence with logs, *Open in Perfetto* writes the item's Chrome trace and OTLP/JSON to `diagnostics/traces/`, *Debug export* for that item, and **Run capture**: see below), **Database** (the guarded read-only SQL console, tables and example queries), **Logs** (any studio, activity or evidence log, with a regex filter), **Disk** (what fills the disk; *Tidy test results now* and *Clear build caches* free the studio's share, Xcode's own folders are only shown), **Bundles** (debug bundles: export, copy the prompt, open README/traces, replay a work item on the Sim provider, delete) and **Environment** (what `env.json` records).
+
+**Run capture** (Diagnostics > Work item) explains one agent run event by event with SwilChain's capture. Switch on *Capture this item's next agent runs*; each later run of that item through the usual specialist dispatch (`Experts.dispatch` → `Providers.get(…).run(spec)` → `RetryingBackend` → the provider adapter) records its whole-run attempts, the decision to repeat a run after a transient failure (`backend.retry`, distinct from a tool's own retry) and the provider's tool calls, and files the artifact under the item and step (`captures/work-N/step-S.json`, newest 20 per item; `capture.max_events`, `capture.keep_per_work`). Captured agent spans in the waterfall get a ⋯ button. In the inspector select an event and press **Why did this run?**: immediate causes, the chain back to the start of the run, what it led to, its time, tokens and cost, and findings. A link the provider never gave (Codex, Gemini and the Sim provider name no response for a tool call; only its end is paired by the provider's tool id) shows as **unknown**, never a guess. Names are aliases except the run's provider and model and the built-in tool names in `capture.safe_names`; no prompt, argument, path or output is kept. **Run build-log fixture** runs SwilChain's offline build-log fixture (MockLLM, synthetic logs, no provider or credentials; available from the first launch) in the same inspector: A's second `read_build_log` attempt leads through its retry decision and failed first attempt to request A and the first model response, B shows one attempt. **Export…** saves the versioned SwilChain JSON; **Open capture file…** reopens any export; **Copy test command** gives the regression test for it. Existing waterfalls, bundles and replays are unchanged; items without capture record nothing.
 
 ### Components screen: where everything comes from
 
@@ -144,6 +146,7 @@ Output is one OK/FAIL line plus at most 20 lines.
 | `XcodeMCP` | Xcode's own MCP tools (`xcrun mcpbridge`, Xcode 26.3+) as `xcode_*` in the role and owner servers: docs for research/planning; build, tests, diagnostics, previews, console for engineer/QA; crash and field-performance reports for QA/release/owner. No file edits, entitlements, build-setting changes, device control or debugger. The studio opens the app's .xcodeproj and injects the workspace; paths must stay in the app folder; crash tools pinned to the app's bundle id. Approve `studio` once in Xcode's MCP menu-bar icon (`xcrun mcp-server status`); `build_app.sh` signs with your Apple Development identity so the approval survives rebuilds |
 | `VSCodeMCP` | VS Code's language features as `vscode_*` in the role and owner servers. VS Code has no MCP server, so the studio ships one: the extension in `studio/vscode-mcp` (`studio vscode-ext [--remove]` builds `studio-mcp-<version>.vsix` with `build_vsix.py` and installs it with `code --install-extension`; reload VS Code). Each window serves diagnostics, document/workspace symbols, definition, references, hover and open editors on a private Unix socket (`$GAME_STUDIO_HOME/vscode/<pid>.sock`, dir 700), read through `nc -U`; the owner may also `open_file`. The studio picks the window holding the app's folder and pins paths inside it. VS Code's own chat (Copilot agent mode) gets the same tools from the extension. Shown as "VS Code tools" on Home |
 | `GitHubMCP` | GitHub's official MCP server (`brew install github-mcp-server`; token from `gh auth token` or `GITHUB_PERSONAL_ACCESS_TOKEN`, never stored) as `github_*` in the role and owner servers: code, commits, issues, PRs and CI runs for every role; open PRs for engineers; file issues for QA/owner. No push, merge or admin tools. Calls are pinned to the app's `origin` GitHub repo. Shown as the fifth node of the Home Connections hub. `StdioMCP` is the shared stdio client for both bridges |
+| `Captures`, `CaptureFixture`, `CaptureLive` | Opt-in SwilChain run capture per work item (filed per step, inspected as JSON for the app), the build-log fixture (`CaptureLab`) and the opt-in loopback route for live inspection |
 | `Diag`, `RunDump`, `Replay` | Live read-only diagnostics (triage, guarded SQL, logs, span waterfall and trace export, disk report and test-result retention), the debug bundle, and replays of a bundle's work item on the Sim provider |
 | `Decide` (+ `AppState`), `CLI`, `Soak` | Decisions and the data the app shows; the command line; Sim-only soak with fault injection and invariant checks |
 
@@ -171,6 +174,39 @@ The installed-model reference test is opt-in. Set `STUDIO_TEST_EMBED_MODEL` to a
 - **Offline:** builds use the SwiftPM cache (`~/Library/Caches/org.swift.swiftpm`). Run one online build or `swift package resolve` in `studio/app` after each pin change; after that, fresh worktrees and the studio's own builds work offline. Without the cache the build stops with "cannot get the pinned SwilChain".
 - **Credentials:** SwilChain is a public repository, so SwiftPM fetches it with git and needs no GitHub account or credential helper. Never put a token in the URL, `Package.swift` or `Package.resolved`.
 - An app built with `SWILCHAIN_PATH` shows `+ local SwilChain` after its commit; `Contents/Resources/swilchain` names the SwilChain it contains.
+
+### Run capture against an unreleased SwilChain
+
+The pinned SwilChain release does not have run capture yet, so this needs a local checkout through `SWILCHAIN_PATH`. Layout (any parent folder; the SwilChain folder name is its package name, `swilchain-public` or `swilchain`):
+
+```
+<parent>/azarga/                 # this repository: studio/app is the Swift package
+<parent>/swilchain-public/       # github.com/0123azhar/swilchain-public at the branch with run capture
+```
+
+From the repository root, with an absolute path:
+
+```
+studio/app/check.sh local "$PWD/../swilchain-public"     # SwilChain's tests, then Studio's against that checkout; Package.resolved unchanged
+cd studio/app && SWILCHAIN_PATH="$PWD/../../../swilchain-public" GAME_STUDIO_HOME=$(mktemp -d) swift test --filter CaptureDiagnosticsTests
+```
+
+`CaptureDiagnosticsTests` dispatches an opted-in work item on the Sim provider with one transient failure and explains `RetryingBackend`'s second attempt from the reopened artifact (the Sim tool's issuing response shows as unknown), runs the build-log fixture, exports and reopens it and applies SwilChain's `CaptureExpectations` (two requests, three executions, one retry on A, none on B, the exact cause and outcome), and drives the live route while the fixture is held. The regression test for a file exported from the window (Diagnostics shows this command with the paths filled in under **Copy test command**):
+
+```
+cd studio/app && SWILCHAIN_PATH=<absolute swilchain checkout> SWILCHAIN_CAPTURE=<exported .json> swift test --filter CaptureDiagnosticsTests/testExportedBuildLogCapture
+```
+
+**Xcode.** Xcode reads `SWILCHAIN_PATH` only from its own environment, so start it from Terminal (opening it from the Dock or Finder builds the pinned release, which lacks run capture and fails to compile):
+
+```
+cd studio/app
+env SWILCHAIN_PATH="$PWD/../../../swilchain-public" /Applications/Xcode.app/Contents/MacOS/Xcode Package.swift &
+```
+
+In the Project navigator, *Package Dependencies* shows the local `swilchain-public` folder (not a version). Choose the **StudioApp** scheme and *My Mac*; *Product > Scheme > Edit Scheme… > Run > Arguments* add the environment variables `GAME_STUDIO_HOME` = a new empty folder (an isolated studio, never `~/.game-studio`) and, for live inspection, `STUDIO_CAPTURE_LIVE` = `0`. Run (⌘R), open **Diagnostics > Work item**, press **Run build-log fixture**, select A's second `read_build_log` attempt (`tool.started … #2`), press **Why did this run?**, **Export…** it, **Open capture file…** on the export and **Copy test command**. `xcodebuild -scheme StudioApp -destination 'platform=macOS' build` with `SWILCHAIN_PATH` set builds the same way and leaves `Package.resolved` unchanged.
+
+**Live inspection.** With `STUDIO_CAPTURE_LIVE=0` (any free port; or a fixed port, or the `capture.live_port` setting) the app serves an opt-in route on 127.0.0.1 and writes its port and a random token to `captures/live.json` (mode 0600; every request needs `Authorization: Bearer <token>`): `POST /capture/fixture/begin?hold=1`, `GET /capture/state`, `GET /capture/why?event=N`, `GET /capture/cost?event=N` (`&key=work-N/step-S` for a work item's run in flight), `POST /capture/release`, `POST /capture/finish`. `studio/app/capture_live.sh <GAME_STUDIO_HOME>` runs the whole exchange against the running app: it holds the fixture inside A's second attempt, asks why and what it cost so far, releases it, finalizes and checks that the selected event id is the same in the saved artifact.
 
 Tests use a temporary `GAME_STUDIO_HOME` and the `Sim` provider. They make no provider calls and spend no quota.
 

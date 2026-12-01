@@ -425,9 +425,14 @@ public enum Experts {
             try DB.audit("agent.start", project: project, work: workId, ref: "step:\(stepId)",
                          ["node": J(node), "specialist": J(s.name), "provider": J(prov), "model": r["model"], "effort": r["effort"], "resumed": .bool(resume != nil), "continued": .bool(carry != nil)])
             let span = Spans.open("agent", "\(node):\(s.name)", work: workId, project: project, provider: prov, model: r["model"].str, ref: "step:\(stepId)")
+            // opted-in items: SwilChain records this run (attempts, retry decisions, provider tool calls) across the synchronous
+            // backend boundary; the artifact is filed under this item and step
+            let capture = Captures.begin(work: workId, step: stepId, node: node, specialist: s.name, provider: prov, model: r["model"].str)
+            spec.capture = capture?.scope
             var res: RunResult
             do { res = try Providers.get(prov).run(spec) { sid in _ = try? DB.x("UPDATE steps SET session_id=? WHERE id=?", sid, stepId) } }
-            catch { Spans.close(span, ok: false, error: "\(error)"); throw error }
+            catch { Captures.finish(capture, work: workId, step: stepId, ok: false); Spans.close(span, ok: false, error: "\(error)"); throw error }
+            Captures.finish(capture, work: workId, step: stepId, ok: res.ok)
             Spans.tools(res.tools, parent: span, work: workId, project: project, provider: prov)
             Spans.retries(res.retries, parent: span, work: workId, project: project, provider: prov)
             Spans.close(span, ok: res.ok, error: res.error, usage: res.usage, cost: res.costUsd, model: res.model)

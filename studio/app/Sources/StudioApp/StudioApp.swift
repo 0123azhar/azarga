@@ -4193,9 +4193,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    /// The opt-in live capture route (STUDIO_CAPTURE_LIVE or capture.live_port), kept open while the app runs.
+    static var captureLive: HTTPListener?
+
     func applicationDidFinishLaunching(_ n: Notification) {
         NSApp.setActivationPolicy(.regular)                  // also when run as a bare binary, outside the .app bundle
         NSApp.activate(ignoringOtherApps: true)
+        if let port = CaptureLive.requestedPort() {
+            do { AppDelegate.captureLive = try CaptureLive.start(port: port).listener }
+            catch { NSLog("live capture route not started: \(error)") }
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }   // stays in the menu bar
