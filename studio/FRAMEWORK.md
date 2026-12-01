@@ -541,6 +541,8 @@ update the next-step pointer at the top and commit on its branch. Preserve the g
     `0.2.0` (2026-11-24): the first public release, a fresh source snapshot of `0.1.1` (no API change) in
     `0123azhar/swilchain-public`, so the package identity is `swilchain-public`. Studio pins `exact: "0.2.0"` and takes the
     products from the `SWILCHAIN_PATH` folder name, so `../swilchain` and `../swilchain-public` both work for `check.sh local`.
+    `0.4.0` (2026-12-01): run capture and diagnostics, which Studio's opt-in captures and Diagnostics capture panel use.
+    Studio pins `exact: "0.4.0"`; `check.sh pinned` 455 tests, 2 skipped.
 
 ### Historical implementation notes
 

@@ -50,7 +50,7 @@ case "$MODE" in
     python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null || fail "toolkit: needs Python 3.11 or later; python3 is $(python3 --version 2>&1)"
     step() { "$@" >> "$LOG" 2>&1 || fail "toolkit step: $*"; }
     while IFS= read -r -d '' script; do step bash -n "$script"; done < <(find plugins/game-studio -type f -name '*.sh' -print0)
-    step bash -n studio/app/build_app.sh studio/app/check.sh studio/app/restore_app.sh studio/app/embed_model.sh
+    step bash -n studio/app/build_app.sh studio/app/check.sh studio/app/restore_app.sh studio/app/embed_model.sh studio/app/capture_live.sh
     step python3 -m unittest discover -s plugins/game-studio/tests
     step python3 plugins/game-studio/scripts/new_project.py "$HOME_DIR/demo" --name Demo
     (cd "$HOME_DIR/demo" && step .game/gs brief && step .game/gs tools) || exit 1
