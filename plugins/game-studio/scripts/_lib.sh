@@ -1,7 +1,8 @@
 # shared helpers for game-studio shell scripts (sourced, not run)
 set -u
 TK="${GS_TOOLKIT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
-GS="python3 $TK/scripts/gstate.py"
+gstate() { python3 "$TK/scripts/gstate.py" "$@"; }
+GS=gstate   # `$GS get phase` calls the function: as text, a toolkit path with spaces would fall apart
 GODOT_BIN="${GODOT:-$(command -v godot 2>/dev/null || true)}"
 if [ -z "$GODOT_BIN" ] && [ -x /Applications/Godot.app/Contents/MacOS/Godot ]; then
   GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot

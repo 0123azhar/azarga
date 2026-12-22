@@ -7,7 +7,7 @@ SCRIPTS = pathlib.Path(__file__).resolve().parents[1] / "scripts"
 
 
 def run(script, *args, cwd=None, env=None):
-    return subprocess.run([sys.executable, str(SCRIPTS / script), *args], capture_output=True, text=True,
+    return subprocess.run([sys.executable, str(SCRIPTS / script), *args], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                           cwd=cwd, env=env)
 
 

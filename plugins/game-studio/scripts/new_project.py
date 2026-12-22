@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Scaffold a new game repo, or --adopt an existing one: new_project.py DIR --name "Name" [--platforms a,b] [--bundle id] [--engine godot|swift] [--adopt --phase P --version X]"""
+"""Scaffold a new game repo, or --adopt an existing one: new_project.py DIR --name "Name" [--slug s] [--platforms a,b] [--bundle id] [--engine godot|swift] [--adopt --phase P --version X]"""
 import os
 import pathlib
 import re
@@ -100,7 +100,7 @@ def main(argv):
     a = list(argv)
     adopting = gstate.flag(a, "--adopt")
     phase = gstate.opt(a, "--phase", "concept")
-    version = gstate.opt(a, "--version", "0.1.0")
+    version = gstate.version_of(gstate.opt(a, "--version", "0.1.0"))
     if phase not in gstate.PHASES:
         gstate.die(f"--phase must be one of {','.join(gstate.PHASES)}")
     name = gstate.opt(a, "--name") or gstate.die("--name required")
@@ -109,7 +109,7 @@ def main(argv):
     bad = [p for p in plats.split(",") if p and p not in gstate.PLATFORMS]
     if bad:  # validate before scaffolding: cmd_init would reject them only after templates were written
         gstate.die(f"unknown platforms {bad}; valid: {','.join(gstate.PLATFORMS)}")
-    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    slug = gstate.opt(a, "--slug") or gstate.slug_of(name)
     prefix = gstate.jload(gstate.HOME / "config.json", {}).get("bundle_prefix", "com.example")
     bundle = gstate.opt(a, "--bundle") or f"{prefix}.{slug.replace('-', '')}"
     if not a:

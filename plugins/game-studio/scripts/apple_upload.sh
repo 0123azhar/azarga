@@ -18,7 +18,7 @@ ios|ipados)
   echo "UPLOAD OK ios $(cd "$R" && $GS version) -> App Store Connect (processing 10-30 min, then TestFlight)";;
 macos)
   PKG="${2:?pkg path}"; KD="$HOME/.appstoreconnect/private_keys"
-  [ -f "$KD/AuthKey_$ASC_KEY_ID.p8" ] || { mkdir -p "$KD" && cp "$ASC_KEY_PATH" "$KD/AuthKey_$ASC_KEY_ID.p8"; } || fail "copy key to $KD"
+  [ -f "$KD/AuthKey_$ASC_KEY_ID.p8" ] || ( umask 077; mkdir -p "$KD" && cp "$ASC_KEY_PATH" "$KD/AuthKey_$ASC_KEY_ID.p8" ) || fail "copy key to $KD"
   xcrun altool --validate-app -f "$PKG" -t macos --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" >"$LOG" 2>&1 || fail validate
   xcrun altool --upload-app -f "$PKG" -t macos --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" >>"$LOG" 2>&1 || fail upload
   echo "UPLOAD OK macos $(cd "$R" && $GS version) -> App Store Connect";;
