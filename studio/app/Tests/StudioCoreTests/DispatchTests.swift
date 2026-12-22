@@ -37,6 +37,27 @@ final class DispatchTests: Base {
         XCTAssertTrue(ev["data"].s.contains("\"from\":\"claude\""), ev["data"].s)
     }
 
+    func testPaidInvalidAnswerExhaustsBudgetBeforeTierRetry() throws {
+        Config.set("work_token_budget", 150)
+        let invalid: JSON = ["data": ["plan": ["summary": []]]]
+        try DB.kvSet("sim", ["claude": invalid, "codex": invalid])
+
+        func dispatch() throws -> JSON {
+            try Experts.dispatch(w, "plan", "plan", "Plan", "do it", Base.R).1
+        }
+        XCTAssertThrowsError(try dispatch()) { error in
+            guard case StudioError.blocked(let reason) = error else { return XCTFail("\(error)") }
+            XCTAssertTrue(reason.contains("Spent 150 of 150"), reason)
+        }
+        XCTAssertEqual(try DB.q("SELECT state FROM steps WHERE work_id=? ORDER BY id", w).map { $0["state"].s }, ["failed"])
+
+        try DB.kvSet("sim", [:])
+        Config.set("work_token_budget", 300)
+        _ = try dispatch()
+        XCTAssertTrue(try dispatch()["reused"].truthy)
+        XCTAssertEqual(try DB.q("SELECT state FROM steps WHERE work_id=? ORDER BY id", w).map { $0["state"].s }, ["failed", "done"])
+    }
+
     func testWaitForQuotaWhenAllThrottled() throws {
         let until = now() + 600
         try DB.kvSet("sim", ["claude": ["throttle_until": .double(until)], "codex": ["throttle_until": .double(until)]])

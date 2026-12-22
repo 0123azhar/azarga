@@ -331,16 +331,18 @@ public enum Experts {
                                 secondOf: Int? = nil, tier: String? = nil, attempt: Int = 0, write: [String]? = nil, specialist: String? = nil,
                                 timeoutS: Double = 1800, continueSession: JSON? = nil) throws -> (JSON, JSON) {
         try control(workId)
-        guard let w = try DB.work(workId), let p = try DB.project(w["project"].str) else { throw StudioError.value("unknown work \(workId)") }
-        let cwd = p["workdir"].s, key = "\(node):\(attempt)", project = w["project"].s
+        let key = "\(node):\(attempt)"
         if let done = try DB.one("SELECT * FROM steps WHERE work_id=? AND key=? AND state='done' ORDER BY id DESC", workId, key),
            let prior = JSON.parse(done["result"].str) {                   // finished before a restart: reuse, spend nothing
             return (try model.validate(prior), ["id": nil, "provider": done["provider"], "specialist": done["role"], "reused": true])
         }
-        try checkBudget(w, workId, node, attempt, continuing: continueSession != nil)
         var orphan = try DB.one("SELECT * FROM steps WHERE work_id=? AND key=? AND state IN ('running','paused') ORDER BY id DESC", workId, key)
         var tried: [String] = [], failures = 0, tier = tier, switchWhy = "", lastFailure: String? = nil
         while true {
+            guard let w = try DB.work(workId), let p = try DB.project(w["project"].str) else { throw StudioError.value("unknown work \(workId)") }
+            let cwd = p["workdir"].s, project = w["project"].s
+            // A failed provider call can spend tokens before Studio switches provider or raises the tier.
+            try checkBudget(w, workId, node, attempt, continuing: continueSession != nil)
             var r: JSON
             if let o = orphan, o["session_id"].truthy, Providers.names().contains(o["provider"].s) {
                 r = ["id": nil, "specialist": o["role"], "provider": o["provider"], "tier": "standard", "model": o["model"],
