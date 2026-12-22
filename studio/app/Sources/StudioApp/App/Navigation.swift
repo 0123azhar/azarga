@@ -93,8 +93,8 @@ struct Rail: View {
                 RailRow(title: "Guide", icon: "questionmark.circle", page: "guide").tag(Page.guide)
             }
             Section("Built from") {
-                Label("Components", systemImage: "square.stack.3d.up").tag(Page.components)
-                    .badge(Components.all.filter { $0.toggle != nil && !Components.isOn($0.id) }.count)
+                Label("Components", systemImage: "square.stack.3d.up")     // tag last: inside a badge the list does not find it, and the row cannot be selected
+                    .badge(Components.all.filter { $0.toggle != nil && !Components.isOn($0.id) }.count).tag(Page.components)
                 OriginLegend()
             }
         }

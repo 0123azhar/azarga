@@ -126,9 +126,8 @@ struct ContentView: View {
 struct DeviceLight: View {
     let signal: JSON
     let recheck: () -> Void
-    @State private var pulse = false
     private func dot(_ c: Color, glow: Bool) -> some View {
-        Circle().fill(c).frame(width: 9, height: 9).shadow(color: glow ? c.opacity(pulse ? 0.95 : 0.4) : .clear, radius: pulse ? 7 : 3)
+        Circle().fill(c).frame(width: 9, height: 9).shadow(color: glow ? c.opacity(0.8) : .clear, radius: 5)
     }
     var body: some View {
         let st = signal["state"].s
@@ -155,7 +154,6 @@ struct DeviceLight: View {
         }
         .buttonStyle(.plain)
         .help(signal["detail"].s.isEmpty ? "Checking the connected device…" : signal["detail"].s + " Click to re-check.")
-        .onAppear { withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) { pulse = true } }
     }
 }
 
