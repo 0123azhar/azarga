@@ -210,7 +210,7 @@ final class WorkflowTests: WorkflowBase {
         XCTAssertThrowsError(try Workflow.run(w))
         Workflow.nodes["build"] = orig
         XCTAssertEqual(try count("SELECT COUNT(*) n FROM spans WHERE work_id=? AND kind='work' AND ended IS NULL", w), 1)   // kept for resume
-        try? Workflow.run(w)
+        _ = try? Workflow.run(w)
         let build = try Spans.stats(days: 1)["steps"].arr.first { $0["step"].s == "build" }
         XCTAssertEqual(build?["failures"].int, 0)
         XCTAssertEqual(build?["retries"].int, 0)
@@ -227,7 +227,7 @@ final class WorkflowTests: WorkflowBase {
         XCTAssertEqual(n, 3)
         let st = try XCTUnwrap(JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", w)!["state"].str))
         XCTAssertEqual(st["research"].arr.map { $0["topic"].s }, ["a", "b", "c"])     // kept in topic order
-        try? Workflow.run(w)
+        _ = try? Workflow.run(w)
         XCTAssertEqual(try count("SELECT COUNT(*) n FROM steps WHERE work_id=? AND node LIKE 'research:%'", w), 3)
     }
 

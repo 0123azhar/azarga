@@ -93,7 +93,7 @@ public enum Models {
         guard let want = c.effort else { return (def, false) }
         let ok = efforts(provider)
         if ok.isEmpty || ok.contains(want) { return (want, true) }
-        guard let i = order.firstIndex(of: want) else { return (def, false) }
+        guard order.contains(want) else { return (def, false) }
         let lower = loweredEffort(want, for: provider)
         return (lower, true)
     }

@@ -13,7 +13,7 @@ final class DBSchemaContractTests: ContractBase {
             XCTAssertTrue(connection.exec(schema), connection.errorMessage)
         }
         withExtendedLifetime(legacy) {}
-        let migrated = SQLiteDatabase(path: { path }, prepare: DB.prepare)
+        let migrated = SQLiteDatabase(path: { path }, prepare: { try DB.prepare($0) })
         XCTAssertEqual(try migrated.one("SELECT summary, effort FROM steps WHERE id=42"), ["summary": "legacy step", "effort": ""])
         try migrated.x("UPDATE steps SET effort='high' WHERE id=42")
         XCTAssertEqual(try migrated.one("SELECT effort FROM steps WHERE id=42")?["effort"].s, "high")

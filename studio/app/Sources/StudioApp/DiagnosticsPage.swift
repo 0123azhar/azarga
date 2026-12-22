@@ -4,6 +4,7 @@
 // Data comes from StudioCore.Diag, RunDump and Replay; everything shown is redacted like the bundle.
 @_spi(Internal) import SwilChainCore
 import AppKit
+import Combine
 import StudioCore
 import SwiftUI
 
