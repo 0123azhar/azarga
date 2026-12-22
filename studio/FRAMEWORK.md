@@ -127,7 +127,7 @@ Globals named below: `DB` (SQLite through `Config.dbPath()`), `Cfg` (`Config.get
 - **Apple, release and devices:** Apple, Simulator, DeviceRun, InfoPlistAudit, AppStoreConnect, Release, Restore, Sync, Git, SelfUpdateBatch
 - **UI drive and privacy:** UIDrive, DesktopDrive, Privacy, ScreenIndicator, WorkTerminal
 - **Surfaces:** CLI, OwnerMCP catalogue, MCPServer roles and catalogue, Remote OAuth and routes, ChatBot, StudioAgent, Guide, Connections,
-  AIMem, the GitHub, Xcode and VS Code bridges
+  the GitHub, Xcode and VS Code bridges
 
 The executables `studio` and `StudioApp` do not change.
 
@@ -507,7 +507,7 @@ update the next-step pointer at the top and commit on its branch. Preserve the g
   documentation. All twelve DocC archives build. The framework guide, usage section and 0.1.0 changelog are in the checkout.
   Verified 502 tests (2 existing skips, 0 failures) and the release build. Studio command, wire and schema goldens are unchanged.
 - [ ] **14. Separate repo** (optional, later). Present a plan for preserving history and consuming the framework over SwiftPM,
-  first via a path and then a tagged URL. Cover build_app.sh, CI and aimem/install_codex references. Show the owner the plan
+  first via a path and then a tagged URL. Cover build_app.sh, CI and install_codex references. Show the owner the plan
   before creating a repository.
   - [x] **14a. Package split** (`fw/14a-package-split`). The 12 targets, `Examples`, the framework tests and `CHANGELOG.md` moved to
     `studio/swilchain` (package `SwilChain`, identity `swilchain`); `studio/app/Package.swift` takes the 12 products by path. All 165
@@ -594,7 +594,7 @@ Step numbers in the following baseline notes refer to the original branch names.
   request: `NoopTracer` is added to Core, and `Spans` is now a `Tracer` struct over `SQLiteDatabase` (`Wiring.tracer`) with its static API
   kept as the facade (step 03 moves it); the studio schema stays whole in `DB.schema`, so `SQLiteCheckpointer` and the `wf` DDL move to
   step 04, their first user. `SQLiteConnection.init(path:prepare:)` runs `prepare` itself, as `Conn.init` did; StudioCore keeps
-  `typealias Conn` and `init(path:)` so AdaptiveTests stays unchanged. Diag and AIMem still `import SQLite3` for their own connections
+  `typealias Conn` and `init(path:)` so AdaptiveTests stays unchanged. Diag still imports `SQLite3` for its own connections
   (that autolinks sqlite3).*
   - Add `SQLiteDatabase`, `SQLiteConnection` and `SQLiteCheckpointer` (+ the `wf` DDL).
   - Create `Wiring.swift`. `DB` becomes a facade: `prepare` holds hardenHome, the schema, the ALTERs and the migration, and the schema,

@@ -107,8 +107,6 @@ public enum Components {
               "Health checks, failure diagnosis and the debug export.", uses: ["tracer", "store", "toolkit"], pages: ["diagnostics"]),
         .init("security", "Privacy and security", .studio, "Security.swift, Privacy.swift, DesktopDrive.swift", impl: "Security, Privacy",
               "Keychain, protected apps, screenshot retention and desktop control.", uses: ["sandbox", "core"], pages: ["security"]),
-        .init("aimem", "Claude Code and Codex sync", .studio, "AIMem.swift", impl: "AIMem",
-              "Keeps instructions, memories and skills the same in both tools.", uses: ["skills"], pages: ["guide"]),
         .init("guide", "Guide", .studio, "Guide.swift", impl: "Guide", "The built-in manual and its search.", uses: ["rag"], pages: ["guide"]),
 
         // SwilChain

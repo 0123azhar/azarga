@@ -414,12 +414,8 @@ public enum CLI {
                         + "\(Seatbelt.available ? "on" : "OFF"), network \(Config.get("terminal.network").truthy ? "allowed" : "blocked")")
             rows.append("home: \(Config.home())")
             rows += Setup.missingLines()
-            if Files.exists(AIMem.plist) { rows.append("aimem: \(AIMem.serviceState().text)") }
             o.set(ok, "doctor (no provider calls)", rows)
         },
-        Command(name: "aimem", usage: "[sync|check|status|context|install|uninstall|key [PATH]]",
-                help: "keep Claude Code and Codex instructions, memories and personal skills in sync (zero tokens; launchd service + Codex hook)",
-                pos: 0...2) { a, o in try AIMem.cli(a.pos, &o) },
         Command(name: "apple", usage: "connect --issuer ID [--key AuthKey_X.p8] [--key-id ID] [--team TEAMID] | status | disconnect",
                 help: "sign in to App Store Connect with an API key (verified with Apple, then used for uploads)", pos: 1...1) { a, o in
             switch a.pos[0] {

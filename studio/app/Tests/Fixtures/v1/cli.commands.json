@@ -261,15 +261,6 @@
     "usage": ""
   },
   {
-    "help": "keep Claude Code and Codex instructions, memories and personal skills in sync (zero tokens; launchd service + Codex hook)",
-    "name": "aimem",
-    "pos": [
-      0,
-      2
-    ],
-    "usage": "[sync|check|status|context|install|uninstall|key [PATH]]"
-  },
-  {
     "help": "sign in to App Store Connect with an API key (verified with Apple, then used for uploads)",
     "name": "apple",
     "pos": [

@@ -53,7 +53,7 @@ This is a source preview, so there is no automatic updater. Two update paths are
 
 A Claude Code plugin marketplace with one plugin, **game-studio**. It takes a game from idea to release (Steam, macOS, iOS, iPadOS) using specialist agents. It keeps each project's progress separately, and it is built to use few tokens.
 
-The game code lives in its own repository. This repo holds the agents, skills, scripts and templates, plus the **Studio** Mac app and CLI that builds apps and games autonomously and keeps Claude Code and Codex in sync (see [studio/README.md](studio/README.md)).
+The game code lives in its own repository. This repo holds the agents, skills, scripts and templates, plus the **Studio** Mac app and CLI that builds apps and games autonomously (see [studio/README.md](studio/README.md)).
 
 It works in both **Claude Code** and **OpenAI Codex**. All progress is stored in files, so when one tool runs out of quota you can open the same game folder in the other tool and carry on.
 
