@@ -19,4 +19,27 @@ final class GitRevertTests: Base {
         Git.revert(repo, ["A*.md", "new.txt", "old.txt", "staged.txt"])
         XCTAssertEqual(Git.changed(repo), ["Ab.md"])                                  // the glob-like name touched only itself
     }
+
+    func testASnapshotHoldsWhatGitWouldCommitAndTouchesNothing() throws {
+        let repo = try gitRepo(), index = Files.join(repo, ".git/index"), before = Date(timeIntervalSinceNow: -100)
+        func put(_ name: String, _ text: String, at date: Date? = nil) throws {
+            let f = Files.join(repo, name)
+            try text.write(toFile: f, atomically: false, encoding: .utf8)
+            if let date { try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: f) }
+        }
+        try put("a.txt", "1", at: before); try put("local.cfg", "example")
+        checkedGit(repo, "add", "-A"); checkedGit(repo, "commit", "-qm", "files")
+        checkedGit(repo, "update-index", "--assume-unchanged", "local.cfg")
+        try put("local.cfg", "secret")                                                 // the owner told git to leave this one alone
+        try put("staged.txt", "s"); checkedGit(repo, "add", "staged.txt")
+        try put("new.txt", "n")
+        // An edit within the second in which git wrote its index, with the same size: only the time of the index gives it away.
+        try FileManager.default.setAttributes([.modificationDate: before], ofItemAtPath: index)
+        try put("a.txt", "2", at: before)
+        let head = Git.head(repo), saved = try Git.snapshot(repo, "saved")
+        XCTAssertEqual(["a.txt", "local.cfg", "staged.txt", "new.txt"].map { Git.run(repo, "show", "\(saved):\($0)") }, ["2", "example", "s", "n"])
+        XCTAssertEqual(Git.head(repo), head)
+        XCTAssertEqual(Set(Git.changed(repo)), ["a.txt", "staged.txt", "new.txt"])
+        XCTAssertEqual(Git.run(repo, "diff", "--cached", "--name-only"), "staged.txt")     // the owner's index is as it was
+    }
 }

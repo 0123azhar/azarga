@@ -1,4 +1,5 @@
 // Small git helpers and owner-defined command checks. Only the orchestrator commits; agents never do.
+@_spi(Internal) import SwilChainCore
 @_spi(Internal) import SwilChainTools
 import Foundation
 
@@ -22,9 +23,13 @@ public enum Git {
     /// sizes and times), so two runs on the same code compare equal and any edit makes them differ.
     public static func state(_ cwd: String) -> String {
         let h = head(cwd), diff = Sh.run(["git", "-C", cwd, "diff", "HEAD", "--no-ext-diff"]).out
-        let untracked = Sh.run(["git", "-C", cwd, "ls-files", "--others", "--exclude-standard", "-z"]).out.components(separatedBy: "\0")
-            .filter { !$0.isEmpty }.map { "\($0):\(Files.size(Files.join(cwd, $0))):\(Files.mtime(Files.join(cwd, $0)))" }
+        let untracked = names(cwd, "ls-files", "--others", "--exclude-standard").map { "\($0):\(Files.size(Files.join(cwd, $0))):\(Files.mtime(Files.join(cwd, $0)))" }
         return diff.isEmpty && untracked.isEmpty ? h : h + "+" + sha256Hex(diff + untracked.joined(separator: "\n")).prefix(10)
+    }
+
+    /// The paths that a git command lists, as they are: without -z git quotes a name like "Übersicht.md".
+    static func names(_ cwd: String, _ command: String, _ args: String...) -> [String] {
+        Sh.run(["git", "-C", cwd, command, "-z"] + args).out.components(separatedBy: "\0").filter { !$0.isEmpty }
     }
 
     public static func branches(_ cwd: String, prefix: String) -> [String] {
@@ -51,15 +56,41 @@ public enum Git {
         return paths.filter { p in !rxs.contains { $0.test(p) } }
     }
 
-    /// Undo changes to the given paths: restore tracked files, delete untracked ones.
-    public static func revert(_ cwd: String, _ paths: [String]) {
+    /// Put the given paths back to how `commit` has them. A path it does not have is deleted.
+    public static func revert(_ cwd: String, _ paths: [String], to commit: String = "HEAD") {
         for p in paths {
             // --literal-pathspecs: a name like "A*.md" matches only itself; unstage first so a staged new file counts as untracked
             let g = ["git", "-C", cwd, "--literal-pathspecs"]
             Sh.run(g + ["reset", "-q", "--", p])
-            if Sh.run(g + ["ls-files", "--error-unmatch", "--", p]).ok { Sh.run(g + ["checkout", "HEAD", "--", p]) }
+            if Sh.run(g + ["cat-file", "-e", "\(commit):\(p)"]).ok { Sh.run(g + ["restore", "--source=\(commit)", "--worktree", "--", p]) }
+            else if Sh.run(g + ["ls-files", "--error-unmatch", "--", p]).ok { unlink(Files.join(cwd, p)) }      // tracked, but already deleted in `commit`
             else { Sh.run(g + ["clean", "-fq", "--", p]) }
         }
+    }
+
+    /// The files as they are now, uncommitted and untracked ones included, as a git tree. The checkout and the owner's index stay
+    /// untouched: this works in a copy of the index, which also knows the files that the owner told git to leave alone.
+    static func tree(_ cwd: String) throws -> String {
+        let index = Files.join(NSTemporaryDirectory(), "gs-index-\(randomHex(8))"), own = run(cwd, "rev-parse", "--path-format=absolute", "--git-path", "index")
+        defer { for f in [index, index + ".lock"] { unlink(f) } }
+        // The copy keeps the time of the original: git compares it with a file's to tell whether the file may have changed since.
+        if Files.exists(own) { try FileManager.default.copyItem(atPath: own, toPath: index) }
+        let env = ProcessInfo.processInfo.environment.merging(["GIT_INDEX_FILE": index]) { $1 }
+        var tree = ""
+        for args in [["add", "-A"], ["write-tree"]] {
+            let r = Sh.run(["git", "-C", cwd] + args, env: env)
+            guard r.ok else { throw StudioError.runtime("git \(args[0]): \(r.err.trimmed.cut(200))") }
+            tree = r.out.trimmed
+        }
+        return tree
+    }
+
+    /// `tree` as a commit on top of HEAD that no branch has yet.
+    static func snapshot(_ cwd: String, _ message: String) throws -> String {
+        let head = run(cwd, "rev-parse", "-q", "--verify", "HEAD")
+        let r = Sh.run(["git", "-C", cwd, "commit-tree", try tree(cwd)] + (head.isEmpty ? [] : ["-p", head]) + ["-m", message])
+        guard r.ok else { throw StudioError.runtime("git commit-tree: \(r.err.trimmed.cut(200))") }
+        return r.out.trimmed
     }
 
     /// Commit everything in the work tree. Returns the new short sha, or nil when there was nothing to commit.

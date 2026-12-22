@@ -42,9 +42,10 @@ public enum Workflow {
     }
 
     @discardableResult
-    static func commit(_ p: JSON, _ s: JSON, _ node: String, _ route: JSON, _ message: String) throws -> String? {
+    static func commit(_ p: JSON, _ s: inout JSON, _ node: String, _ route: JSON, _ message: String) throws -> String? {
         let wd = p["workdir"].s
-        guard !wd.isEmpty, Files.exists(Files.join(wd, ".git")) else { return nil }
+        guard !wd.isEmpty, Files.exists(Files.join(wd, ".git")), try OwnerEdits.changed(p, by: route) else { return nil }
+        if let found = try OwnerEdits.commit(p, work: s["work_id"].int), s["base"].s == found.head { s["base"] = J(found.commit) }     // QA reviews what follows
         let sha = try Git.commit(wd, message, trailers: [("Studio-Work", "\(s["work_id"].int)"), ("Studio-Node", node),
                                                          ("Studio-Route", route["id"].optInt.map(String.init) ?? "reused"),
                                                          ("Studio-Provider", route["provider"].s)])
@@ -198,7 +199,7 @@ public enum Workflow {
             + "Second opinion (\(r["provider"].s)): \(op["recommendation"].s); agrees: \(op["agrees"].truthy)\n\nReasons:\n"
             + op["reasons"].strings.map { "- \($0)\n" }.joined() + "\nRisks:\n" + op["risks"].strings.map { "- \($0)\n" }.joined()
             + "\nEvidence: " + res.map { $0["topic"].s }.joined(separator: ", ") + "\n")
-        let sha = try commit(p, s, "decide", r, "docs: market research and decision for \(p["name"].s) (\(status))")
+        let sha = try commit(p, &s, "decide", r, "docs: market research and decision for \(p["name"].s) (\(status))")
         let did = try DB.x("INSERT INTO decisions(ts,project,work_id,kind,title,status,path,commit_sha,data) VALUES(?,?,?,?,?,?,?,?,?)",
                            now(), p["slug"], wid, "product", "Build \(p["name"].s)?", status, rel, sha ?? "",
                            (["research": J(recs), "opinion": op, "second_provider": r["provider"]] as JSON).dump()).lastRowId
@@ -215,7 +216,7 @@ public enum Workflow {
                                              "Write the smallest shippable plan for: \(Verification.brief(w)). Research scope: \(scope)",
                                              Schemas.productPlan, acceptance: requestedCriteria(w))
         try write(p, "docs/plan/work-\(wid).json", data.dump(indent: 1))
-        try commit(p, s, "plan", r, "docs: plan for work \(wid)")
+        try commit(p, &s, "plan", r, "docs: plan for work \(wid)")
         try Experts.outcome(r["id"].optInt, !data["acceptance"].arr.isEmpty || data["mvp_features"].arr.isEmpty ? "verified" : "rejected")
         s["plan"] = ["acceptance": data["acceptance"], "route": r["id"]]
         return "build"
@@ -249,18 +250,16 @@ public enum Workflow {
         if data["status"].s == "blocked" {
             try Experts.outcome(r["id"].optInt, "failed", data["blocked_reason"].s)
             try DB.x("UPDATE steps SET state='blocked' WHERE work_id=? AND key='build:0' AND state='done'", wid)     // a retry re-runs it
-            let provisional = Git.changed(p["workdir"].s)
-            if !provisional.isEmpty { Git.revert(p["workdir"].s, provisional) }     // the scheduler must not save a partial fix on resume
+            OwnerEdits.undo(p, try OwnerEdits.changed(p), work: wid)                 // the scheduler must not save a partial fix on resume
             throw StudioError.blocked(firstNonEmpty(data["blocked_reason"].s, "builder reported blocked"))
         }
         if fixing, data["diagnosis"].s == "not-established" || data["root_cause"].s.trimmed.isEmpty {
             try Experts.outcome(r["id"].optInt, "rejected", "fix changed code without an established root cause")
             try DB.x("UPDATE steps SET state='blocked' WHERE work_id=? AND key='build:0' AND state='done'", wid)
-            let provisional = Git.changed(p["workdir"].s)
-            if !provisional.isEmpty { Git.revert(p["workdir"].s, provisional) }
+            OwnerEdits.undo(p, try OwnerEdits.changed(p), work: wid)
             throw StudioError.blocked("root cause was not established; provisional code changes were discarded and the fix was not committed")
         }
-        let sha = try commit(p, s, "build", r, "\(fixing ? "fix" : "feat"): \(w["title"].s)") ?? Git.head(p["workdir"].s)
+        let sha = try commit(p, &s, "build", r, "\(fixing ? "fix" : "feat"): \(w["title"].s)") ?? Git.head(p["workdir"].s)
         s["candidate_sha"] = J(sha)
         s["build"] = ["route": r["id"], "provider": r["provider"], "summary": J(data["summary"].s.cut(1500)), "files": data["files_changed"],
                       "root_cause": data["root_cause"], "behavior_evidence": data["behavior_evidence"]]
@@ -324,8 +323,8 @@ public enum Workflow {
         try stage(s, "quick_fix", n == 0 ? "small fix" : "small fix, retry \(n)")
         let (w, p) = try ctx(s), cwd = p["workdir"].s
         if s["base"].s.isEmpty { s["base"] = .string(Git.run(cwd, "rev-parse", "HEAD")) }
-        func escalate(_ why: String) -> String {
-            let left = Git.changed(cwd); if !left.isEmpty { Git.revert(cwd, left) }
+        func escalate(_ why: String) throws -> String {
+            OwnerEdits.undo(p, try OwnerEdits.changed(p), work: wid)
             s["pipeline"] = "full"; s["quick_escalated"] = .string(why)
             Activity.append(wid, "↑ small fix escalated to the full pipeline: \(why)")
             return "build"
@@ -348,11 +347,11 @@ public enum Workflow {
         if r["session"].truthy { s["session"] = r["session"] }
         if data["status"].s == "blocked" || data["diagnosis"].s == "not-established" || data["root_cause"].s.trimmed.isEmpty {
             try Experts.outcome(r["id"].optInt, "rejected", "small fix: blocked or no root cause")
-            return escalate("agent was blocked or found no root cause")
+            return try escalate("agent was blocked or found no root cause")
         }
-        guard !Git.changed(cwd).isEmpty else {
+        guard try OwnerEdits.changed(p, by: r) else {
             try Experts.outcome(r["id"].optInt, "rejected", "small fix produced no change")
-            return escalate("no change to verify")
+            return try escalate("no change to verify")
         }
         let before = try DB.one("SELECT MAX(id) m FROM evidence WHERE work_id=?", wid)?["m"].int ?? 0
         let checks = try runChecks(wid, p)
@@ -362,9 +361,9 @@ public enum Workflow {
         if !checks["ok"].truthy {
             try Experts.outcome(r["id"].optInt, "rejected", "small fix failed checks")
             s["quick_round"] = .int(n + 1)
-            return n + 1 >= max(1, cfg["fails_to_escalate"].int) ? escalate("build or tests failed \(n + 1) times") : "quick_fix"
+            return n + 1 >= max(1, cfg["fails_to_escalate"].int) ? try escalate("build or tests failed \(n + 1) times") : "quick_fix"
         }
-        let sha = try commit(p, s, "quick_fix", r, "fix: \(w["title"].s)") ?? Git.head(cwd)
+        let sha = try commit(p, &s, "quick_fix", r, "fix: \(w["title"].s)") ?? Git.head(cwd)
         s["candidate_sha"] = J(sha)
         s["verified_sha"] = J(sha)
         try DB.x("UPDATE evidence SET commit_sha=? WHERE work_id=? AND id>? AND kind IN ('simulated','simulator','mac','build-only','command')", sha, wid, before)
@@ -420,7 +419,7 @@ public enum Workflow {
             Activity.append(wid, "debug round \(rnd) reported no fix: counted as failed")
             return fromQA || s["proof_failure"].truthy ? "qa_unresolved" : "give_up"
         }
-        let touched = !Git.changed(p["workdir"].s).isEmpty    // what the round really changed, not what it reported
+        let touched = try OwnerEdits.changed(p, by: r)        // what the round really changed, not what it reported
         if !touched {
             // No diff fixed nothing: it is not a round, and rerunning verify/QA/debug on the same commit can only repeat itself
             // (work 22 looped QA 17x, debug 10x). Findings go to the owner; failing checks give up.
@@ -446,7 +445,7 @@ public enum Workflow {
             Lessons.pending(&s, checks["results"], data, changed: touched)
             return "verify"
         }
-        s["candidate_sha"] = J(try commit(p, s, "debug", r, "fix: debug round \(rnd) for work \(wid)") ?? Git.head(p["workdir"].s))
+        s["candidate_sha"] = J(try commit(p, &s, "debug", r, "fix: debug round \(rnd) for work \(wid)") ?? Git.head(p["workdir"].s))
         if !data["root_cause"].s.trimmed.isEmpty { s["latest_cause"] = data["root_cause"] }
         try candidateOutcome(&s, "verified", "repair candidate passed checks")
         var repair = s["repair"]; repair["outcome"] = "verified"; s["repair"] = repair
@@ -527,7 +526,7 @@ public enum Workflow {
                                              + "Files changed: \(s["build"]["files"].strings.joined(separator: ", "))", Schemas.qaReport,
                                              risk: Verification.risk(wid, kind: w["kind"].s), acceptance: acc, avoidProvider: s["build"]["provider"].str,
                                              tier: pick.tier, attempt: s["debug_round"].int)
-        try commit(p, s, "qa", r, "test: QA for work \(wid)")
+        try commit(p, &s, "qa", r, "test: QA for work \(wid)")
         let qaHead = Git.head(p["workdir"].s)                    // QA's own test commit: the next re-check diffs from here
         // Proof gaps are not code defects: the proof gate collects device runs and owner checks for them, so a debug round
         // could only change nothing (work 22 spent its rounds that way). A defect that could cause the reported problem blocks a
@@ -794,7 +793,7 @@ public enum Workflow {
                                              "Prepare the App Store listing, privacy answers, review notes and screenshot plan.", Schemas.releasePackage)
         let listing = data.dump(indent: 1)
         try write(p, "store/listing.json", listing)
-        try commit(p, s, "package", r, "store: listing for \(p["name"].s)")
+        try commit(p, &s, "package", r, "store: listing for \(p["name"].s)")
         let pay = w["payload"]
         let m = try Release.manifest(p["slug"].s, wid, pay["version"].isNull ? "1.0" : pay["version"].description,
                                      pay["build"].isNull ? "1" : pay["build"].description, .string(sha256Hex(listing).cut(12)))

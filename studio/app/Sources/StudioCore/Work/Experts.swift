@@ -482,9 +482,9 @@ public enum Experts {
                 continue
             }
             var bad: [String] = []
-            if !cwd.isEmpty, Files.exists(Files.join(cwd, ".git")) { bad = Git.outOfScope(Git.changed(cwd), globs) }
+            if !cwd.isEmpty, Files.exists(Files.join(cwd, ".git")) { bad = Git.outOfScope(try OwnerEdits.changed(p), globs) }
             if !bad.isEmpty {                                     // scoped tools, enforced after the fact for every provider
-                Git.revert(cwd, bad)
+                OwnerEdits.undo(p, bad, work: workId)
                 try DB.audit("agent.scope_violation", project: project, work: workId, ref: "step:\(stepId)", ["reverted": J(Array(bad.prefix(20)))])
             }
             try step(stepId, base.merging(["state": "done", "summary": firstNonEmpty(data["summary"].s, data["fix_summary"].s).cut(200), "result": data.dump()]) { $1 })

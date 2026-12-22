@@ -32,20 +32,7 @@ public enum Restore {
     public static func save(repo: String, note: String = "", auto: Bool = false, push: Bool = false, withApp: Bool = true) throws -> JSON {
         let root = try gitRoot(repo)
         let name = fmtTime(now(), "yyyyMMdd-HHmmss") + "-" + randomHex(2)
-        // snapshot into a private index so the owner's index and files stay as they are
-        let idx = Files.join(NSTemporaryDirectory(), "gs-restore-\(name).idx")
-        defer { try? FileManager.default.removeItem(atPath: idx) }
-        let env = ProcessInfo.processInfo.environment.merging(["GIT_INDEX_FILE": idx]) { $1 }
-        let hasHead = Sh.run(["git", "-C", root, "rev-parse", "--verify", "-q", "HEAD"]).ok
-        for args in [hasHead ? ["read-tree", "HEAD"] : ["read-tree", "--empty"], ["add", "-A"]] {
-            let r = Sh.run(["git", "-C", root] + args, env: env)
-            if !r.ok { throw StudioError.runtime("git \(args[0]): \(r.err.trimmed.cut(200))") }
-        }
-        let tree = Sh.run(["git", "-C", root, "write-tree"], env: env).out.trimmed
-        let msg = "restore point \(name)" + (note.isEmpty ? "" : ": \(note)")
-        let ct = Sh.run(["git", "-C", root, "commit-tree", tree] + (hasHead ? ["-p", "HEAD"] : []) + ["-m", msg])
-        guard ct.ok else { throw StudioError.runtime("git commit-tree: \(ct.err.trimmed.cut(200))") }
-        let commit = ct.out.trimmed, tag = "restore/\(name)"
+        let commit = try Git.snapshot(root, "restore point \(name)" + (note.isEmpty ? "" : ": \(note)")), tag = "restore/\(name)"
         try Git.check(root, "tag", tag, commit)
 
         let d = Files.join(dir(), name), appCopy = Files.join(d, "Game Studio.app"), dataCopy = Files.join(d, "studio.db")
@@ -61,7 +48,7 @@ public enum Restore {
         var pushed = false
         if push { pushed = Sh.run(["git", "-C", root, "push", "-q", "origin", "refs/tags/\(tag)"]).ok }
         let meta: JSON = ["name": J(name), "note": J(note), "repo": J(root), "tag": J(tag), "commit": J(commit),
-                          "branch": J(Git.run(root, "branch", "--show-current")), "head": J(hasHead ? Git.head(root) : ""),
+                          "branch": J(Git.run(root, "branch", "--show-current")), "head": J(Git.run(root, "rev-parse", "-q", "--verify", "--short", "HEAD")),
                           "dirty": .bool(!Git.changed(root).isEmpty), "auto": .bool(auto), "saved": J(saved), "pushed": .bool(pushed), "at": .double(now())]
         try Files.write(Files.join(d, "meta.json"), meta.dump(indent: 1))
         _ = try? DB.audit("restore.saved", project: nil, ["name": J(name), "repo": J(root), "auto": .bool(auto)])
