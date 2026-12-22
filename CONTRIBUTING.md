@@ -48,7 +48,7 @@ The first and last also fail on a compiler warning in Studio's own code. Each ch
 
 ## Sending a pull request
 
-Fork the repository, push a branch and open a pull request against `main`. Include the output lines of the checks you ran. CI runs only when started by hand, so a maintainer will run the checks before merging. The maintainer develops in a private upstream and may land your change through it. Your authorship is kept, either as the commit author or as a `Co-authored-by` line.
+Fork the repository, push a branch and open a pull request against `main`. Include the output lines of the checks you ran. There is no hosted CI: a maintainer runs the same checks on a Mac before merging. The maintainer develops in a private upstream and may land your change through it. Your authorship is kept, either as the commit author or as a `Co-authored-by` line.
 
 By contributing, you agree that your contribution is licensed under the MIT License that covers this repository.
 

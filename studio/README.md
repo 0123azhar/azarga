@@ -6,7 +6,7 @@ Architecture: [docs/adr/0001-studio-architecture.md](../docs/adr/0001-studio-arc
 
 ## Setup
 
-The engine is Swift (SwiftPM package in `app/`). Its only dependency is the SwilChain framework (twelve libraries), a first-party package in the public repository github.com/0123azhar/swilchain-public. `app/Package.resolved` pins its release, so the first build needs network access to GitHub (no account or credentials), or a SwiftPM cache from an earlier build (see [Developing the studio](#developing-the-studio)).
+The engine is Swift (SwiftPM package in `app/`). Its only dependency is the SwilChain framework (it uses twelve of the thirteen libraries), a first-party package in the public repository github.com/0123azhar/swilchain-public. `app/Package.resolved` pins its release, so the first build needs network access to GitHub (no account or credentials), or a SwiftPM cache from an earlier build (see [Developing the studio](#developing-the-studio)).
 
 ```
 cd studio/app
