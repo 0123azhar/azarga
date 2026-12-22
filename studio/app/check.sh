@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 REPO="$(cd ../.. && pwd)"
 MODE="${1:-}"
-LOG="${TMPDIR:-/tmp}/gs-check-$MODE.log"          # one log per mode, overwritten each run
+LOG="${TMPDIR:-/tmp}/gs-check-$MODE.log"; : > "$LOG"   # one log per mode, overwritten each run
 HOME_DIR="$(mktemp -d)"; trap 'rm -rf "$HOME_DIR"' EXIT
 fail() { [ -s "$LOG" ] && { grep -E "error:|failed|Fatal|FAIL" "$LOG" | tail -15 || true; }; echo "FAIL: $1 (log: $LOG)"; exit 1; }
 tests() { grep -E "Executed [0-9]+ tests" "$LOG" | tail -1 | sed 's/^[[:space:]]*//'; }
@@ -13,11 +13,18 @@ resolved_unchanged() {
   # Package.resolved is tracked: no run may rewrite it. A changed copy is put back and the run fails.
   if ! cmp -s Package.resolved "$HOME_DIR/Package.resolved"; then cp "$HOME_DIR/Package.resolved" Package.resolved; fail "$1 changed Package.resolved (restored)"; fi
 }
+resolved_current() {
+  # Package.resolved records the SHA-256 of Package.swift. After an edit of the manifest a run with SWILCHAIN_PATH deletes the file, and
+  # neither `swift package resolve` nor `update` renews the hash while the pin still fits.
+  [ "$(shasum -a 256 Package.swift | cut -d' ' -f1)" = "$(python3 -c 'import json; print(json.load(open("Package.resolved")).get("originHash"))')" ] \
+    || fail "Package.resolved was not renewed after an edit of Package.swift; run (cd studio/app && rm Package.resolved && swift package resolve) and commit both"
+}
 cp Package.resolved "$HOME_DIR/Package.resolved"
 export STUDIO_STRICT=1                           # a warning in Studio's own code fails the check (Package.swift)
 
 case "$MODE" in
   local)
+    resolved_current
     SW="${2:-${SWILCHAIN_PATH:-}}"
     if [ -z "$SW" ]; then   # the sibling checkout, ../swilchain or ../swilchain-public (Package.swift takes the package name from the folder)
       for d in "$REPO/../swilchain" "$REPO/../swilchain-public"; do
@@ -35,6 +42,7 @@ case "$MODE" in
     echo "studio against local swilchain: $(tests)"
     echo "OK: both packages pass with SWILCHAIN_PATH=$SW; Package.resolved unchanged (still pins $(pin))" ;;
   pinned)
+    resolved_current
     unset SWILCHAIN_PATH
     swift package resolve --disable-automatic-resolution > "$LOG" 2>&1 || fail "cannot get the pinned SwilChain (needs GitHub access, or the SwiftPM cache from an earlier online build)"
     GAME_STUDIO_HOME="$HOME_DIR/gshome" swift test --disable-automatic-resolution > "$LOG" 2>&1 || { resolved_unchanged "pinned test"; fail "Studio tests against the pinned SwilChain"; }
@@ -47,7 +55,7 @@ case "$MODE" in
     # scaffold, installer and test runs in a disposable home, never the operator's ~/.game-studio or ~/.codex.
     export PYENV_ROOT="${PYENV_ROOT:-$HOME/.pyenv}"   # keep pyenv shims working after HOME moves
     export HOME="$HOME_DIR/home" GAME_STUDIO_HOME="$HOME_DIR/gshome" CODEX_HOME="$HOME_DIR/codex"
-    mkdir -p "$HOME"; : > "$LOG"
+    mkdir -p "$HOME"
     python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null || fail "toolkit: needs Python 3.11 or later; python3 is $(python3 --version 2>&1)"
     step() { "$@" >> "$LOG" 2>&1 || fail "toolkit step: $*"; }
     while IFS= read -r -d '' script; do step bash -n "$script"; done < <(find plugins/game-studio -type f -name '*.sh' -print0)
