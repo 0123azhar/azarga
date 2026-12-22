@@ -50,11 +50,11 @@ public enum Quota {
            let ra = resetsAt, ra != 0, abs(prev["resets_at"].dbl - ra) < 120, usedPct > prev["used_pct"].dbl {
             let tokens = try localTokens(self.pool(pool)?["provider"].str, since: prev["ts"].dbl)
             if tokens > 0 {                                  // learn % per 1k tokens to estimate between readings
-                var f = try DB.kvGet("quota_factor")
                 let new = (usedPct - prev["used_pct"].dbl) / (Double(tokens) / 1000), key = "\(pool):\(win)"
-                let v = f[key].optDbl.map { 0.5 * $0 + 0.5 * new } ?? new
-                f[key] = .double((v * 1e6).rounded() / 1e6)
-                try DB.kvSet("quota_factor", f)
+                try DB.kvChange("quota_factor") { f in
+                    let v = f[key].optDbl.map { 0.5 * $0 + 0.5 * new } ?? new
+                    f[key] = .double((v * 1e6).rounded() / 1e6)
+                }
             }
         }
     }
@@ -226,11 +226,9 @@ public enum Quota {
         case "never": return "off"
         case "always": return try runFallback(p, force: force)
         default:
-            var a = try DB.kvGet("usage_ask")
             let snoozed = try DB.kvGet("usage_ask_snooze")[p].dbl > now()
             if force || !snoozed {
-                a[p] = ["why": J(why), "ts": .double(now()), "fallback": J(fallbackName(p))]
-                try DB.kvSet("usage_ask", a)
+                try DB.kvChange("usage_ask") { $0[p] = ["why": J(why), "ts": .double(now()), "fallback": J(fallbackName(p))] }
             }
             return "asked"
         }
@@ -247,9 +245,8 @@ public enum Quota {
     }
 
     static func clearAsk(_ p: String) throws {
-        var a = try DB.kvGet("usage_ask").obj
-        guard a.removeValue(forKey: p) != nil else { return }
-        try DB.kvSet("usage_ask", .object(a))
+        guard try !DB.kvGet("usage_ask")[p].isNull else { return }        // read on every refresh; nothing to clear takes no write lock
+        try DB.kvChange("usage_ask") { $0 = .object($0.obj.filter { $0.key != p }) }
     }
 
     /// Pending fallback questions for the app popup: provider -> why, ts, fallback.
@@ -265,9 +262,7 @@ public enum Quota {
         try DB.audit("quota.fallback", actor: "owner", ["provider": J(p), "choice": J(choice)])
         if ["always", "never", "ask"].contains(choice) { Config.set("usage_fallback.\(p)", J(choice)) }
         if choice == "later" {
-            var s = try DB.kvGet("usage_ask_snooze")
-            s[p] = .double(now() + Config.get("usage_ask_snooze_s").dbl)
-            try DB.kvSet("usage_ask_snooze", s)
+            try DB.kvChange("usage_ask_snooze") { $0[p] = .double(now() + Config.get("usage_ask_snooze_s").dbl) }
         }
         guard ["once", "always"].contains(choice) else {
             return ["ok": true, "message": J("\(p == "claude" ? "Claude" : "Codex") fallback: \(choice == "later" ? "asked again later" : choice)")]
@@ -313,9 +308,7 @@ public enum Quota {
         let t = now(), reported = resetsAt ?? 0
         let known = reported > t
         let until = known ? reported : t + 900                  // missing or expired reset: bounded 15 minute backoff
-        var th = try DB.kvGet("throttle")
-        th[provider] = ["until": .double(until), "source": J(source), "ts": .double(t), "known_reset": .bool(known)]
-        try DB.kvSet("throttle", th)
+        try DB.kvChange("throttle") { $0[provider] = ["until": .double(until), "source": J(source), "ts": .double(t), "known_reset": .bool(known)] }
         try DB.audit("quota.throttled", ["provider": J(provider), "until": .double(until), "source": J(source)])
     }
 

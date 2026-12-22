@@ -38,6 +38,44 @@ final class QuotaTests: Base {
     }
 }
 
+/// Work items on different providers run at once, and the app and the scheduler are separate processes: each writer changes its own
+/// entry of a stored value and must keep the entries the others store meanwhile.
+final class SharedQuotaStateTests: Base {
+    private let names = (0..<12).map { "p\($0)" }
+
+    private func atOnce(_ body: @escaping (Int) throws -> Void) {
+        DispatchQueue.concurrentPerform(iterations: names.count) { i in
+            do { try body(i) } catch { XCTFail("\(self.names[i]): \(error)") }
+        }
+    }
+
+    func testProvidersThrottledAtOnceAreAllRemembered() throws {
+        let names = names, until = now() + 600
+        atOnce { try Quota.markThrottled(names[$0], until, "test") }
+        XCTAssertEqual(try DB.kvGet("throttle").obj.keys.sorted(), names.sorted())      // a lost one would be started again at once
+    }
+
+    func testUsageQuestionsAskedAndAnsweredAtOnce() throws {
+        let names = names
+        atOnce { _ = try Quota.fallback(names[$0], "no login", force: true) }
+        XCTAssertEqual(Quota.pendingAsks().obj.keys.sorted(), names.sorted())
+        atOnce { try Quota.clearAsk(names[$0]) }
+        XCTAssertEqual(Quota.pendingAsks().obj.keys.sorted(), [])                       // an answered question does not come back
+    }
+
+    func testKeychainReadsNotedAtOnceAreAllKept() {
+        let names = names
+        atOnce { DirectUsage.note(names[$0], keychain: "allowed", read: "ok") }
+        XCTAssertEqual(DirectUsage.status().obj.keys.sorted(), names.sorted())
+    }
+
+    func testFollowUpsFromReviewsThatEndAtOnceAreAllOffered() throws {
+        let names = names
+        atOnce { try AppState.addFollowUps("demo", $0, [["title": J(names[$0]), "detail": "outside the change"]]) }
+        XCTAssertEqual(try DB.kvGet(AppState.followUpKey("demo")).arr.map { $0["title"].s }.sorted(), names.map { "Follow-up: \($0)" }.sorted())
+    }
+}
+
 final class BugHuntQuotaTests: Base {
     // `studio quota-set claude_sub five_hour inf` was stored; every later AppState.state() then trapped in Int(inf).
     func testManualReadingMustBeFinite() throws {

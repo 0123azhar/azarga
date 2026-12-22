@@ -38,12 +38,13 @@ public enum DirectUsage {
     public static func status() -> JSON { (try? DB.kvGet("keychain")) ?? [:] }
 
     static func note(_ provider: String, keychain kc: String, detail: String = "", source: String = "", read: String) {
-        var k = status()
-        let prev = k[provider]["keychain"].s
-        k[provider] = ["keychain": J(kc), "item": J(items[provider] ?? ""), "detail": J(detail), "source": J(source), "read": J(read),
-                       "ts": .double(now()), "since": prev == kc ? k[provider]["since"] : .double(now())]
-        try? DB.kvSet("keychain", k)
-        if prev != kc { _ = try? DB.audit("keychain.status", ["provider": J(provider), "status": J(kc), "was": J(prev)]) }
+        let stored: String? = try? DB.kvChange("keychain") { k in
+            let prev = k[provider]["keychain"].s
+            k[provider] = ["keychain": J(kc), "item": J(items[provider] ?? ""), "detail": J(detail), "source": J(source), "read": J(read),
+                           "ts": .double(now()), "since": prev == kc ? k[provider]["since"] : .double(now())]
+            return prev
+        }
+        if let prev = stored, prev != kc { _ = try? DB.audit("keychain.status", ["provider": J(provider), "status": J(kc), "was": J(prev)]) }
     }
 
     /// Ask the Keychain unless an automatic read would only re-raise a prompt the owner refused or ignored.

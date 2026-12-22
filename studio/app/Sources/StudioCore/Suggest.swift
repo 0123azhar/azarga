@@ -166,13 +166,15 @@ extension AppState {
     /// Save QA findings that were outside their change as follow-up suggestions for the app: newest 20 kept; one is no longer
     /// offered once any work item has its title.
     static func addFollowUps(_ slug: String, _ work: Int, _ findings: [JSON]) throws {
-        var list = try DB.kvGet(followUpKey(slug)).arr
-        for f in findings {
-            let title = ("Follow-up: " + f["title"].s).cut(90)
-            list.removeAll { $0["title"].s.lowercased() == title.lowercased() }
-            list.insert(["title": J(title), "severity": f["severity"], "detail": J(f["detail"].s.cut(500)), "file": f["file"], "work": .int(work)], at: 0)
+        try DB.kvChange(followUpKey(slug)) { stored in
+            var list = stored.arr
+            for f in findings {
+                let title = ("Follow-up: " + f["title"].s).cut(90)
+                list.removeAll { $0["title"].s.lowercased() == title.lowercased() }
+                list.insert(["title": J(title), "severity": f["severity"], "detail": J(f["detail"].s.cut(500)), "file": f["file"], "work": .int(work)], at: 0)
+            }
+            stored = .array(Array(list.prefix(20)))
         }
-        try DB.kvSet(followUpKey(slug), .array(Array(list.prefix(20))))
     }
 
     /// Features the newest product plan (docs/plan/work-N.json in the app's folder) left out of the first version.
