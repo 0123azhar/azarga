@@ -84,6 +84,13 @@ final class SourceRulesTests: XCTestCase {
         }
     }
 
+    /// An endless animation also repeats every layout change that happens to be in the same update. The device light in the toolbar slid
+    /// back and forth like that and kept half a processor core busy for as long as the window was open.
+    func testNoViewAnimatesForever() throws {
+        let found = try sources().filter { $0.text.contains("repeatForever") }.map(\.path)
+        XCTAssertEqual(found, [], "use symbolEffect, which touches only its symbol")
+    }
+
     // The checker itself, on code with known answers.
     func testCheckerFindsStaleWrites() {
         let source = """

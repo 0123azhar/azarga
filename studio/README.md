@@ -170,7 +170,7 @@ Every file starts with a comment that says what it does. The main ones:
 | `Diagnostics` | `Diag`, `RunDump`, `Replay` | Live read-only diagnostics (triage, guarded SQL, logs, span waterfall and trace export, disk report and test-result retention), the debug bundle, and replays of a bundle's work item on the Sim provider |
 | `Diagnostics` | `Soak` | Sim-only soak with fault injection and invariant checks |
 
-`app/Sources/StudioApp` is the SwiftUI app: `App` (window, navigation and the data store), `Design` (theme and shared views), and a folder for each area (`Home`, `Apps`, `Connections`, `RunSettings`, `Specialists`, `Diagnostics`, `Pages`). `app/Sources/studio` is the command-line entry point. `SourceRulesTests` fails when a source file passes 1,000 lines or is outside a folder.
+`app/Sources/StudioApp` is the SwiftUI app: `App` (window, navigation and the data store), `Design` (theme and shared views), and a folder for each area (`Home`, `Apps`, `Connections`, `RunSettings`, `Specialists`, `Diagnostics`, `Pages`). `app/Sources/studio` is the command-line entry point. `SourceRulesTests` fails when a source file passes 1,000 lines or is outside a folder, and when a view animates forever.
 
 ## Developing the studio
 
