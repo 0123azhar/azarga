@@ -106,7 +106,14 @@ final class RemoteTests: Base {
         XCTAssertEqual(call("POST", "/mcp", json: list, headers: auth).status, 200)
         XCTAssertEqual(call("GET", "/api/v1/actions", headers: auth).status, 200)
         XCTAssertEqual(call("GET", "/api/v1/actions", headers: ["authorization": "Bearer unknown"]).status, 401)
+        let discovery = Remote.Request(method: "GET", path: "/.well-known/oauth-authorization-server", query: [:], headers: ["host": "demo.trycloudflare.com"], body: Data())
+        try allowWrites()
+        try Remote.change { $0["base"] = J(base) }
+        XCTAssertEqual(j(Remote.serve(discovery, mcp: mcp))["token_endpoint"].s, base + "/token")
         try DB.x("ALTER TABLE kv RENAME TO away")                                 // nobody can tell whose token this is
+        let unknown = Remote.serve(discovery, mcp: mcp)                           // or where to sign in: never at 127.0.0.1
+        XCTAssertEqual(unknown.status, 503)
+        XCTAssertEqual(unknown.headers["X-Frame-Options"], "DENY")
         for r in [call("POST", "/mcp", json: list, headers: auth), call("GET", "/api/v1/actions", headers: auth), call("POST", "/a2a", json: list, headers: auth)] {
             XCTAssertEqual(r.status, 503)
             XCTAssertNil(r.headers["WWW-Authenticate"])

@@ -98,8 +98,13 @@ public enum Remote {
         return [URLComponents(string: base)?.host?.lowercased() ?? "", "127.0.0.1", "localhost"].contains(name)
     }
 
-    public static func handle(_ r: Request, base: String, mcp: OwnerMCP) -> Response {
-        var res = hostAllowed(r, base: base) ? route(r, base: base, mcp: mcp) : .json(["error": "unknown host"], 421)
+    /// Answer a request as the running server does. The published address decides which Host is allowed and where an app signs in, so
+    /// nothing is served while the database cannot say what it is.
+    static func serve(_ r: Request, mcp: OwnerMCP) -> Response { handle(r, base: (try? DB.kvGet(key))?["base"].s, mcp: mcp) }
+
+    /// `base`: the published address, "" before the tunnel has one, nil when it cannot be read.
+    public static func handle(_ r: Request, base: String?, mcp: OwnerMCP) -> Response {
+        var res = base.map { hostAllowed(r, base: $0) ? route(r, base: $0, mcp: mcp) : .json(["error": "unknown host"], 421) } ?? noDatabase()
         res.headers.merge(secureHeaders) { own, _ in own }
         if let later = res.later {
             res.later = { done in later { var x = $0; x.headers.merge(secureHeaders) { own, _ in own }; done(x) } }
@@ -341,7 +346,7 @@ public enum Remote {
         let mcp = OwnerMCP(actor: "remote")
         let listener: HTTPListener
         do {
-            listener = try HTTPServer.listen(port: port, queue: q) { req in handle(req, base: load()["base"].s, mcp: mcp) }
+            listener = try HTTPServer.listen(port: port, queue: q) { req in serve(req, mcp: mcp) }
         } catch {
             _ = try? change { s in s["pid"] = 0; s["base"] = "" }
             throw StudioError.value("cannot listen on 127.0.0.1:\(port): \(error); try --port N")
