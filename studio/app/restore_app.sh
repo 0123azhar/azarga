@@ -4,27 +4,35 @@
 set -euo pipefail
 GS_HOME="${GAME_STUDIO_HOME:-$HOME/.game-studio}"; B="$GS_HOME/backups"; DEST="$HOME/Applications/Game Studio.app"
 meta() { plutil -extract "$2" raw -o - "$B/$1/meta.json" 2>/dev/null || true; }
+# The point has a complete copy of this part (app or data).
+holds() { case "$(plutil -extract saved json -o - "$B/$1/meta.json" 2>/dev/null)" in *"\"$2\""*) return 0;; esac; return 1; }
 points() { for d in "$B"/*/; do n="$(basename "$d")"; if [ -f "$B/$n/meta.json" ]; then echo "$n"; fi; done 2>/dev/null | sort -r; }
 if [ "${1:-list}" = "list" ]; then
   [ -d "$B/previous-app/Game Studio.app" ] && echo "previous   the app replaced by the last install"
-  for n in $(points); do echo "$n   $(meta "$n" note)$([ -d "$B/$n/Game Studio.app" ] || printf ' (no app copy)')"; done
+  for n in $(points); do echo "$n   $(meta "$n" note)$(holds "$n" app || printf ' (no app copy)')"; done
   echo "OK: restore with: $0 NAME|latest|previous [--code] [--data]"; exit 0
 fi
 NAME="$1"; shift; CODE=0; DATA=0
 for a in "$@"; do case "$a" in --code) CODE=1;; --data) DATA=1;; *) echo "FAIL: unknown option $a"; exit 1;; esac; done
-[ "$NAME" = "latest" ] && NAME="$(for n in $(points); do [ -d "$B/$n/Game Studio.app" ] && { echo "$n"; break; }; done)"
+[ "$NAME" = "latest" ] && NAME="$(for n in $(points); do holds "$n" app && { echo "$n"; break; }; done; true)"
 [ "$NAME" = "previous" ] && NAME="previous-app"
 SRC="$B/$NAME"
 [ -n "$NAME" ] && [ -d "$SRC" ] || { echo "FAIL: no restore point '$NAME' in $B ($0 list)"; exit 1; }
 if [ "$DATA" = 1 ]; then
-  [ -f "$SRC/studio.db" ] || { echo "FAIL: '$NAME' has no studio data; nothing was restored"; exit 1; }
+  holds "$NAME" data && [ -f "$SRC/studio.db" ] || { echo "FAIL: '$NAME' has no studio data; nothing was restored"; exit 1; }
   if pgrep -x StudioApp >/dev/null; then echo "FAIL: quit Game Studio before restoring data"; exit 1; fi
   # The phone service and a running drain outlive the app, and copying over a database they have open corrupts it.
   OPEN="$(/usr/sbin/lsof -t -- "$GS_HOME/studio/studio.db" 2>/dev/null | tr '\n' ' ' || true)"
   if [ -n "$OPEN" ]; then echo "FAIL: studio.db is open in process ${OPEN% }; run studio phone stop, or let the current run end, first"; exit 1; fi
+  # Access does not come back with the data: a remote app signed out since the point was saved, or a phone unpaired since, stays out.
+  # The current database may be the broken part, so nobody's access is copied from it. Leases go too, because no work is running.
+  NEW="$GS_HOME/studio/studio.db.restoring"; trap 'rm -f "$NEW"' EXIT; mkdir -p "$GS_HOME/studio"
+  { cp "$SRC/studio.db" "$NEW" && /usr/bin/sqlite3 "$NEW" "BEGIN; DELETE FROM leases; DELETE FROM kv WHERE key='remote';
+    UPDATE kv SET value=json_remove(value,'\$.user_id','\$.chat_id','\$.username','\$.session','\$.pair') WHERE key='chat.telegram'; COMMIT"; } \
+    || { echo "FAIL: could not prepare the saved studio.db (is the disk full?); nothing was restored"; exit 1; }
 fi
 STAMP="$(date +%Y%m%d-%H%M%S)"
-if [ -d "$SRC/Game Studio.app" ]; then
+if [ -d "$SRC/Game Studio.app" ] && { [ "$NAME" = previous-app ] || holds "$NAME" app; }; then
   mkdir -p "$HOME/Applications"
   # The app being replaced is kept, so this can be undone by hand.
   if [ -d "$DEST" ]; then rm -rf "$B/replaced-app"; mkdir -p "$B/replaced-app"; mv "$DEST" "$B/replaced-app/"; fi
@@ -53,9 +61,9 @@ if [ "$DATA" = 1 ]; then
       # After a crash the newest rows are only in the WAL. Beside the kept copy, under its name, SQLite still reads them.
       if [ -f "$GS_HOME/studio/studio.db-wal" ]; then mv "$GS_HOME/studio/studio.db-wal" "$GS_HOME/studio/studio.db.before-restore-$STAMP-wal"; fi
       rm -f "$GS_HOME/studio/studio.db-shm"
-    fi
-    cp "$SRC/$f" "$GS_HOME/studio/$f"
+      mv "$NEW" "$GS_HOME/studio/studio.db"
+    else cp "$SRC/$f" "$GS_HOME/studio/$f"; fi
   done
-  echo "data: studio.db and config.json restored (old ones kept as *.before-restore-$STAMP)"
+  echo "data: studio.db and config.json restored (old ones kept as *.before-restore-$STAMP); sign in remote apps and pair the phone again"
 fi
 echo "OK: restored $NAME"

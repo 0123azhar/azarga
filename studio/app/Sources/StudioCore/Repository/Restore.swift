@@ -5,7 +5,8 @@
 // (3) a consistent copy of studio.db (VACUUM INTO) and config.json. Kept in $GAME_STUDIO_HOME/backups/<name>/.
 // Restoring first saves the current state as a new point, so every restore can itself be undone; if that save misses something
 // the restore would replace, nothing is restored. The database goes back through SQLite's backup API, never as a file copy: this
-// process, the app and running agents hold it open, and their write-ahead log would undo or corrupt a copied file.
+// process, the app and the phone service hold it open, and their write-ahead log would undo or corrupt a copied file. It does not go
+// back while an agent works, and remote sign-ins and the phone pairing stay as they are now.
 // For the studio's own repo (one holding studio/app/Package.swift) the scheduler saves an automatic point before
 // each work item; the newest `keepAuto` automatic points are kept.
 @_spi(Internal) import SwilChainCore
@@ -47,11 +48,15 @@ public enum Restore {
         let commit = ct.out.trimmed, tag = "restore/\(name)"
         try Git.check(root, "tag", tag, commit)
 
-        let d = Files.join(dir(), name)
+        let d = Files.join(dir(), name), appCopy = Files.join(d, "Game Studio.app"), dataCopy = Files.join(d, "studio.db")
         try Files.mkdir(d)
         var saved: [String] = ["code"]
-        if withApp, Files.exists(installedApp()), Sh.run(["ditto", installedApp(), Files.join(d, "Game Studio.app")]).ok { saved.append("app") }
-        if (try? DB.x("VACUUM INTO ?", Files.join(d, "studio.db"))) != nil { saved.append("data") }
+        /// A copy that stopped half way (a full disk) is removed: `saved` lists only what can be restored.
+        func keep(_ part: String, _ copy: String, _ complete: Bool) {
+            if complete { saved.append(part) } else { try? FileManager.default.removeItem(atPath: copy) }
+        }
+        if withApp, Files.exists(installedApp()) { keep("app", appCopy, Sh.run(["ditto", installedApp(), appCopy]).ok) }
+        keep("data", dataCopy, (try? DB.x("VACUUM INTO ?", dataCopy)) != nil)
         if let c = Files.read(Files.join(Config.home(), "config.json")) { try Files.write(Files.join(d, "config.json"), c); saved.append("config") }
         var pushed = false
         if push { pushed = Sh.run(["git", "-C", root, "push", "-q", "origin", "refs/tags/\(tag)"]).ok }
@@ -77,27 +82,62 @@ public enum Restore {
     }
 
     /// Replace the contents of the live studio.db with the saved database at `src`, as one transaction: a connection that is open
-    /// reads the restored rows from its next statement on. Then add the tables and columns a point from an older version lacks.
+    /// reads the restored rows from its next statement on. Everything else happens to a copy first, so a failure leaves the database
+    /// as it was. The copy gets the tables and columns a point from an older version lacks, and loses its leases, because no work runs
+    /// now (`holdWork`). Who may control the studio stays as it is today: a remote app signed out since the point was saved, or a phone
+    /// unpaired since, does not get its access back.
     static func restoreDatabase(_ src: String) throws {
+        let live = Config.dbPath(), copy = live + ".restoring", access = "('\(Remote.key)','\(ChatBot.kvKey)')"
+        func clear() { for f in [copy, copy + "-wal", copy + "-shm"] { try? FileManager.default.removeItem(atPath: f) } }
+        clear()                                                             // left by a restore that was cut off
+        defer { clear() }
+        try FileManager.default.copyItem(atPath: src, toPath: copy)
+        let prepared = try Conn(path: copy)
+        guard prepared.exec("""
+            ATTACH '\(live.replacingOccurrences(of: "'", with: "''"))' AS live;
+            DELETE FROM main.leases;
+            DELETE FROM main.kv WHERE key IN \(access);
+            INSERT INTO main.kv SELECT key, value FROM live.kv WHERE key IN \(access);
+            DETACH live
+            """) else { throw StudioError.runtime("preparing the saved studio.db: \(prepared.errorMessage)") }
+
         var from: OpaquePointer?, to: OpaquePointer?
         defer { sqlite3_close(from); sqlite3_close(to) }
-        guard sqlite3_open_v2(src, &from, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { throw StudioError.runtime("cannot open the saved studio.db") }
-        guard sqlite3_open_v2(Config.dbPath(), &to, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil) == SQLITE_OK else { throw StudioError.runtime("cannot open studio.db") }
+        guard sqlite3_open_v2(copy, &from, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else { throw StudioError.runtime("cannot open the saved studio.db") }
+        guard sqlite3_open_v2(live, &to, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil) == SQLITE_OK else { throw StudioError.runtime("cannot open studio.db") }
         sqlite3_busy_timeout(to, 30000)
         guard let backup = sqlite3_backup_init(to, "main", from, "main") else { throw StudioError.runtime("restoring studio.db: \(String(cString: sqlite3_errmsg(to)))") }
         let step = sqlite3_backup_step(backup, -1)                          // every page at once; a failure leaves the database as it was
         sqlite3_backup_finish(backup)
         guard step == SQLITE_DONE else { throw StudioError.runtime("restoring studio.db: \(String(cString: sqlite3_errstr(step)))") }
-        _ = try Conn(path: Config.dbPath())
+    }
+
+    /// Take the repo lease of every app, as a sync does, so that no work runs or starts while `body` replaces the database: the agent
+    /// would finish into a database that may not know its work. The leases go when `body` returns or throws.
+    static func holdWork<T>(_ body: () throws -> T) throws -> T {
+        let holder = "restore:\(ProcessInfo.processInfo.processIdentifier)"
+        var held: [String] = []
+        defer { for lease in held { _ = try? DB.leaseRelease(lease, holder) } }
+        for p in try DB.q("SELECT slug FROM projects") {
+            let lease = "repo:\(p["slug"].s)"
+            guard try DB.leaseAcquire(lease, holder) else { throw StudioError.value("work is running on \(p["slug"].s); restore the data after it finishes (or pause it)") }
+            held.append(lease)
+        }
+        return try body()
     }
 
     /// Put a restore point back: code (checkout returns to that state; edits that were uncommitted come back uncommitted),
     /// the installed app, and with `data` the studio database and config (restart the app after). Saves the current state first.
+    /// With `data` it is refused while work runs, and nothing is restored.
     public static func restore(_ name: String, code: Bool = true, app: Bool = true, data: Bool = false) throws -> (JSON, [String]) {
         guard let m = list().first(where: { $0["name"].s == name || $0["tag"].s == name }) else { throw StudioError.value("no restore point \(name) (studio restore list)") }
-        let d = Files.join(dir(), m["name"].s), repo = m["repo"].s
-        let savedDB = Files.join(d, "studio.db"), app = app && Files.exists(Files.join(d, "Game Studio.app"))
-        if data, !Files.exists(savedDB) { throw StudioError.value("restore point \(m["name"].s) has no studio data; nothing was restored") }
+        return data ? try holdWork { try putBack(m, code: code, app: app, data: true) } : try putBack(m, code: code, app: app, data: false)
+    }
+
+    private static func putBack(_ m: JSON, code: Bool, app: Bool, data: Bool) throws -> (JSON, [String]) {
+        let d = Files.join(dir(), m["name"].s), repo = m["repo"].s, has = m["saved"].strings
+        let savedDB = Files.join(d, "studio.db"), app = app && has.contains("app") && Files.exists(Files.join(d, "Game Studio.app"))
+        if data, !has.contains("data") || !Files.exists(savedDB) { throw StudioError.value("restore point \(m["name"].s) has no studio data; nothing was restored") }
         let before = try save(repo: repo, note: "before restoring \(m["name"].s)", withApp: app)
         for part in (app && Files.exists(installedApp()) ? ["app"] : []) + (data ? ["data"] : []) where !before["saved"].strings.contains(part) {
             throw StudioError.runtime("the current \(part) could not be saved first (is the disk full?); nothing was restored")

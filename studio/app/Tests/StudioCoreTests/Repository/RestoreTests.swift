@@ -109,22 +109,117 @@ final class RestoreTests: Base {
         XCTAssertEqual(Restore.list().count, points)
     }
 
-    func testRecoveryScriptKeepsRowsACrashLeftInTheLog() throws {
-        let name = try changedSincePoint(), script = FrameworkBoundaryTests.root.appendingPathComponent("restore_app.sh").path
-        let crashed = Files.join(tmp, "crashed"), stub = Files.join(tmp, "bin")        // a second home, so this process's database stays apart
-        try Files.mkdir(Files.join(crashed, "studio")); try Files.mkdir(stub)
-        try FileManager.default.copyItem(atPath: Restore.dir(), toPath: Files.join(crashed, "backups"))
-        XCTAssertTrue(try DB.x("UPDATE kv SET value='\"in the log\"' WHERE key='marker'").changes == 1)
-        for f in ["studio.db", "studio.db-wal"] { try FileManager.default.copyItem(atPath: Files.join(Config.home(), f), toPath: Files.join(crashed, "studio", f)) }
+    /// A full disk leaves an empty or cut-off studio.db behind. Restoring it would empty the live database.
+    private func cutOffDataCopy(_ name: String) throws {
+        let dir = Files.join(Restore.dir(), name), meta = Files.join(dir, "meta.json")
+        var m = try XCTUnwrap(JSON.parse(Files.read(meta)))
+        m["saved"] = J(m["saved"].strings.filter { $0 != "data" })
+        try Files.write(meta, m.dump())
+        try Files.write(Files.join(dir, "studio.db"), "")
+    }
+
+    func testAnUnfinishedCopyIsNotRestored() throws {
+        let name = try changedSincePoint(), points = Restore.list().count
+        try cutOffDataCopy(name)
+        XCTAssertThrowsError(try Restore.restore(name, code: false, app: false, data: true)) { XCTAssertTrue("\($0)".contains("has no studio data"), "\($0)") }
+        XCTAssertEqual(try DB.kvGet("marker"), "changed")
+        XCTAssertEqual(Restore.list().count, points)
+    }
+
+    func testDataStaysWhileWorkRunsAndNoLeaseComesBack() throws {
+        let work = try project(), name = try changedSincePoint()
+        try project("other")
+        XCTAssertTrue(try DB.leaseAcquire("repo:demo", "work:\(work)"))
+        let points = Restore.list().count
+        XCTAssertThrowsError(try Restore.restore(name, code: false, app: false, data: true)) { XCTAssertTrue("\($0)".contains("work is running on demo"), "\($0)") }
+        XCTAssertEqual(try DB.kvGet("marker"), "changed")
+        XCTAssertEqual(Restore.list().count, points)
+        XCTAssertEqual(try DB.q("SELECT resource FROM leases").map { $0["resource"].s }, ["repo:demo"])     // the other app can work again
+
+        let during = try Restore.save(repo: Files.join(tmp, "repo"), withApp: false)["name"].s              // as before each work item
+        try DB.leaseRelease("repo:demo", "work:\(work)")
+        _ = try Restore.restore(name, code: false, app: false, data: true)
+        XCTAssertEqual(try DB.kvGet("marker"), "saved")
+        let undo = try XCTUnwrap(Restore.list().first { $0["note"].s.hasPrefix("before restoring") })["name"].s
+        for point in [undo, during] {                                               // both were saved while a lease was held
+            _ = try Restore.restore(point, code: false, app: false, data: true)
+            XCTAssertEqual(try DB.kvGet("marker"), "changed")
+            XCTAssertTrue(try DB.q("SELECT * FROM leases").isEmpty, point)
+        }
+    }
+
+    /// Give a remote app a sign-in and pair a phone, without the two flows (RemoteTests and ChatBotTests cover them).
+    private func grantAccess(_ app: String) throws {
+        try DB.kvSet(Remote.key, ["clients": .object([app: ["name": J(app), "created": .double(now())]]),
+                                  "tokens": .object([sha256Hex("token of \(app)"): ["client": J(app), "kind": "access", "exp": .double(now() + 3600)]])])
+        try DB.kvSet(ChatBot.kvKey, ["bot": "demo_studio_bot", "user_id": 42, "chat_id": 42, "username": "owner"])
+    }
+    private func signedIn(_ app: String) throws -> Bool {
+        try Remote.client(.init(method: "GET", path: "/", query: [:], headers: ["authorization": "Bearer token of \(app)"], body: Data())) != nil
+    }
+
+    func testDataDoesNotBringWithdrawnAccessBack() throws {
+        try grantAccess("lost laptop")
+        let name = try changedSincePoint()
+        try Remote.revoke(nil)
+        try ChatBot.unpair()
+        _ = try Restore.restore(name, code: false, app: false, data: true)
+        XCTAssertEqual(try DB.kvGet("marker"), "saved")
+        XCTAssertFalse(try signedIn("lost laptop"))
+        XCTAssertFalse(ChatBot.status()["paired"].truthy)
+
+        try grantAccess("new laptop")                                               // and today's access is not lost to an older point
+        _ = try Restore.restore(name, code: false, app: false, data: true)
+        XCTAssertTrue(try signedIn("new laptop"))
+        XCTAssertTrue(ChatBot.status()["paired"].truthy)
+    }
+
+    /// Run the recovery script for a second home, so this process's database stays apart: `studio` is its data folder.
+    private func recovery() throws -> (studio: String, run: (String...) -> ShResult) {
+        let script = FrameworkBoundaryTests.root.appendingPathComponent("restore_app.sh").path
+        let home = Files.join(tmp, "crashed"), stub = Files.join(tmp, "bin")
+        try Files.mkdir(Files.join(home, "studio")); try Files.mkdir(stub)
+        try FileManager.default.copyItem(atPath: Restore.dir(), toPath: Files.join(home, "backups"))
         try Files.write(Files.join(stub, "pgrep"), "#!/bin/sh\nexit 1\n")              // the developer's own Game Studio may be running
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: Files.join(stub, "pgrep"))
         var vars = environment()
-        vars.merge(["GAME_STUDIO_HOME": crashed, "HOME": Files.join(tmp, "home"), "PATH": stub + ":" + (vars["PATH"] ?? "/usr/bin:/bin")]) { $1 }
+        vars.merge(["GAME_STUDIO_HOME": home, "HOME": Files.join(tmp, "home"), "PATH": stub + ":" + (vars["PATH"] ?? "/usr/bin:/bin")]) { $1 }
+        return (Files.join(home, "studio"), { [vars] args in Sh.run(["bash", script] + args, env: vars) })
+    }
+
+    func testRecoveryScriptLeavesAccessOut() throws {
+        try project()
+        try grantAccess("lost laptop")
+        XCTAssertTrue(try DB.leaseAcquire("repo:demo", "work:1"))
+        let name = try changedSincePoint(), (studio, run) = try recovery()
+        let r = run(name, "--data")
+        XCTAssertTrue(r.ok, r.text)
+        setenv("GAME_STUDIO_HOME", (studio as NSString).deletingLastPathComponent, 1)    // read the result as the studio does; Base puts it back
+        XCTAssertEqual(try DB.kvGet("marker"), "saved")
+        XCTAssertFalse(try signedIn("lost laptop"))
+        XCTAssertFalse(ChatBot.status()["paired"].truthy)
+        XCTAssertEqual(ChatBot.load()["bot"].s, "demo_studio_bot")                       // a new pairing code is enough
+        XCTAssertTrue(try DB.q("SELECT * FROM leases").isEmpty)
+        XCTAssertEqual(Files.ls(studio).filter { $0.contains("restoring") }, [])
+    }
+
+    func testRecoveryScriptRefusesAnUnfinishedCopy() throws {
+        let name = try changedSincePoint()
+        try cutOffDataCopy(name)
+        let (studio, run) = try recovery(), r = run(name, "--data")
+        XCTAssertFalse(r.ok)
+        XCTAssertTrue(r.out.contains("has no studio data"), r.text)
+        XCTAssertEqual(Files.ls(studio), [])
+    }
+
+    func testRecoveryScriptKeepsRowsACrashLeftInTheLog() throws {
+        let name = try changedSincePoint(), (studio, run) = try recovery()
+        XCTAssertTrue(try DB.x("UPDATE kv SET value='\"in the log\"' WHERE key='marker'").changes == 1)
+        for f in ["studio.db", "studio.db-wal"] { try FileManager.default.copyItem(atPath: Files.join(Config.home(), f), toPath: Files.join(studio, f)) }
         func marker(_ path: String) throws -> String { try SQLiteDatabase(path: { path }, prepare: { _ in }).get("marker").s }
 
-        let studio = Files.join(crashed, "studio")
         try withExtendedLifetime(Conn(path: Files.join(studio, "studio.db"))) {        // the phone service still has it open
-            let refused = Sh.run(["bash", script, name, "--data"], env: vars)
+            let refused = run(name, "--data")
             XCTAssertFalse(refused.ok); XCTAssertTrue(refused.out.contains("studio.db is open in process"), refused.text)
         }
         // that connection closed cleanly, which empties the log; put the crashed state back
@@ -132,12 +227,11 @@ final class RestoreTests: Base {
             try? FileManager.default.removeItem(atPath: Files.join(studio, f))
             try FileManager.default.copyItem(atPath: Files.join(Config.home(), f), toPath: Files.join(studio, f))
         }
-        let r = Sh.run(["bash", script, name, "--data"], env: vars)
+        let r = run(name, "--data")
         XCTAssertTrue(r.ok, r.text)
         XCTAssertEqual(try marker(Files.join(studio, "studio.db")), "saved")
         let kept = try XCTUnwrap(Files.ls(studio).first { $0.hasPrefix("studio.db.before-restore-") && !$0.hasSuffix("-wal") })
         XCTAssertEqual(try marker(Files.join(studio, kept)), "in the log")
-        let none = Sh.run(["bash", script, "previous", "--data"], env: vars)
-        XCTAssertFalse(none.ok)
+        XCTAssertFalse(run("previous", "--data").ok)
     }
 }
