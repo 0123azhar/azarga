@@ -19,7 +19,15 @@ public enum Remote {
     // ---------------------------------------------------------------- stored state
 
     static func load() -> JSON { (try? DB.kvGet(key)).flatMap { $0.isNull ? nil : $0 } ?? [:] }
-    static func save(_ s: JSON) { try? DB.kvSet(key, s) }
+
+    /// Change the stored state. Requests never write back a copy they read before: that would undo a revocation made in the meantime.
+    @discardableResult
+    static func change<T>(_ edit: (inout JSON) throws -> T) throws -> T { try DB.kvChange(key, edit) }
+
+    /// `change` for a request. When the database does not answer nothing was changed, and the client is told so.
+    static func answer(_ edit: (inout JSON) -> Response) -> Response {
+        (try? change(edit)) ?? .oauthError("server_error", "the studio database did not answer; try again", 503)
+    }
 
     /// Drop expired sign-ins, codes and tokens.
     static func prune(_ s: inout JSON) {
@@ -49,13 +57,13 @@ public enum Remote {
                 "cloudflared": J(cloudflared() ?? "")]
     }
 
-    /// Revoke one client's tokens (and forget it), or every client.
-    public static func revoke(_ client: String?) {
-        var s = load()
-        let drop: (JSON) -> Bool = { client == nil || $0["client"].s == client }
-        for k in ["tokens", "codes", "pending"] { s[k] = .object(s[k].obj.filter { !drop($0.value) }) }
-        s["clients"] = .object(s["clients"].obj.filter { client != nil && $0.key != client })
-        save(s)
+    /// Revoke one client's tokens (and forget it), or every client. Throws when that could not be stored: access is then unchanged.
+    public static func revoke(_ client: String?) throws {
+        try change { s in
+            let drop: (JSON) -> Bool = { client == nil || $0["client"].s == client }
+            for k in ["tokens", "codes", "pending"] { s[k] = .object(s[k].obj.filter { !drop($0.value) }) }
+            s["clients"] = .object(s["clients"].obj.filter { client != nil && $0.key != client })
+        }
         _ = try? DB.audit("remote.revoke", ["client": J(client ?? "all")])
     }
 
@@ -144,32 +152,35 @@ public enum Remote {
             guard let c = URLComponents(string: u), let h = c.host else { return false }
             return c.scheme == "https" || (c.scheme == "http" && ["localhost", "127.0.0.1"].contains(h))
         }) else { return .oauthError("invalid_redirect_uri", "redirect_uris must be https") }
-        var s = load()
-        if s["clients"].obj.count >= 20 { return .oauthError("invalid_client_metadata", "too many registered clients; revoke some in the Studio app") }
         let id = "c_" + randomHex(12), name = (j["client_name"].str ?? "chat app").cut(60)
-        s["clients"][id] = ["name": J(name), "redirect_uris": J(uris), "created": .double(now())]
-        save(s)
-        _ = try? DB.audit("remote.register", ["client": J(id), "name": J(name)])
-        return .json(["client_id": J(id), "client_name": J(name), "redirect_uris": J(uris), "token_endpoint_auth_method": "none",
-                      "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"], "client_id_issued_at": .int(Int(now()))], 201)
+        return answer { s in
+            if s["clients"].obj.count >= 20 { return .oauthError("invalid_client_metadata", "too many registered clients; revoke some in the Studio app") }
+            s["clients"][id] = ["name": J(name), "redirect_uris": J(uris), "created": .double(now())]
+            _ = try? DB.audit("remote.register", ["client": J(id), "name": J(name)])
+            return .json(["client_id": J(id), "client_name": J(name), "redirect_uris": J(uris), "token_endpoint_auth_method": "none",
+                          "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"], "client_id_issued_at": .int(Int(now()))], 201)
+        }
     }
 
     static func authorizePage(_ q: [String: String]) -> Response {
-        var s = load()
-        prune(&s)
-        let cid = q["client_id"] ?? "", uri = q["redirect_uri"] ?? ""
-        guard let c = s["clients"].obj[cid] else { return .html(page("Sign-in failed", "<p>Unknown app. Remove the connector and add it again.</p>"), 400) }
-        guard c["redirect_uris"].strings.contains(uri) else { return .html(page("Sign-in failed", "<p>The return address is not registered for this app.</p>"), 400) }
-        guard q["response_type"] == "code", let ch = q["code_challenge"], !ch.isEmpty, (q["code_challenge_method"] ?? "S256") == "S256" else {
-            return .redirect(addParams(uri, [("error", "invalid_request"), ("error_description", "PKCE S256 required"), ("state", q["state"] ?? "")]))
+        var shown: (code: String, client: String)?
+        let page = answer { s in
+            prune(&s)
+            let cid = q["client_id"] ?? "", uri = q["redirect_uri"] ?? ""
+            guard let c = s["clients"].obj[cid] else { return .html(page("Sign-in failed", "<p>Unknown app. Remove the connector and add it again.</p>"), 400) }
+            guard c["redirect_uris"].strings.contains(uri) else { return .html(page("Sign-in failed", "<p>The return address is not registered for this app.</p>"), 400) }
+            guard q["response_type"] == "code", let ch = q["code_challenge"], !ch.isEmpty, (q["code_challenge_method"] ?? "S256") == "S256" else {
+                return .redirect(addParams(uri, [("error", "invalid_request"), ("error_description", "PKCE S256 required"), ("state", q["state"] ?? "")]))
+            }
+            if s["pending"].obj.count >= 10 { return .html(page("Too many sign-ins", "<p>Several sign-ins are already waiting. Try again in a few minutes.</p>"), 429) }
+            let login = "l_" + randomHex(16), code = pairCode()
+            s["pending"][login] = ["client": J(cid), "redirect_uri": J(uri), "challenge": J(ch), "state": J(q["state"] ?? ""), "pair": J(code),
+                                   "tries": 0, "exp": .double(now() + loginTTL)]
+            shown = (code, c["name"].s)
+            return .html(codeForm(login, c["name"].s, ""))
         }
-        if s["pending"].obj.count >= 10 { return .html(page("Too many sign-ins", "<p>Several sign-ins are already waiting. Try again in a few minutes.</p>"), 429) }
-        let login = "l_" + randomHex(16), code = pairCode()
-        s["pending"][login] = ["client": J(cid), "redirect_uri": J(uri), "challenge": J(ch), "state": J(q["state"] ?? ""), "pair": J(code),
-                               "tries": 0, "exp": .double(now() + loginTTL)]
-        save(s)
-        announce(code, c["name"].s)
-        return .html(codeForm(login, c["name"].s, ""))
+        if let shown, page.status == 200 { announce(shown.code, shown.client) }     // slow, so outside the transaction
+        return page
     }
 
     static func codeForm(_ login: String, _ client: String, _ err: String) -> String {
@@ -196,69 +207,66 @@ public enum Remote {
     }
 
     static func authorizeSubmit(_ f: [String: String]) -> Response {
-        var s = load()
-        prune(&s)
-        let login = f["login"] ?? ""
-        guard var p = s["pending"].obj[login] else { return .html(page("Sign-in expired", "<p>Start the connection again from ChatGPT.</p>"), 400) }
-        let uri = p["redirect_uri"].s, state = p["state"].s, client = s["clients"][p["client"].s]["name"].s
-        if f["decision"] == "deny" {
+        answer { s in
+            prune(&s)
+            let login = f["login"] ?? ""
+            guard var p = s["pending"].obj[login] else { return .html(page("Sign-in expired", "<p>Start the connection again from ChatGPT.</p>"), 400) }
+            let uri = p["redirect_uri"].s, state = p["state"].s, client = s["clients"][p["client"].s]["name"].s
+            if f["decision"] == "deny" {
+                s["pending"] = .object(s["pending"].obj.filter { $0.key != login })
+                return .redirect(addParams(uri, [("error", "access_denied"), ("state", state)]))
+            }
+            if s["fails"].arr.count >= 20 { return .html(page("Too many attempts", "<p>Sign-in is locked for an hour. Try again later.</p>"), 429) }
+            guard let code = f["code"], sameDigest(code, p["pair"].s) else {
+                p["tries"] = .int(p["tries"].int + 1)
+                s["fails"] = J(s["fails"].arr + [.double(now())])
+                if p["tries"].int >= 5 { s["pending"] = .object(s["pending"].obj.filter { $0.key != login }) } else { s["pending"][login] = p }
+                _ = try? DB.audit("remote.signin_failed", ["client": p["client"]])
+                return p["tries"].int >= 5 ? .html(page("Sign-in failed", "<p>Too many wrong codes. Start the connection again from ChatGPT.</p>"), 403)
+                    : .html(codeForm(login, client, "That code is not right. \(5 - p["tries"].int) tries left."), 403)
+            }
             s["pending"] = .object(s["pending"].obj.filter { $0.key != login })
-            save(s)
-            return .redirect(addParams(uri, [("error", "access_denied"), ("state", state)]))
+            let auth = randomHex(24)
+            s["codes"][sha256Hex(auth)] = ["client": p["client"], "redirect_uri": J(uri), "challenge": p["challenge"], "exp": .double(now() + 120)]
+            _ = try? DB.audit("remote.signin", ["client": p["client"]])
+            return .redirect(addParams(uri, [("code", auth), ("state", state)]))
         }
-        if s["fails"].arr.count >= 20 { return .html(page("Too many attempts", "<p>Sign-in is locked for an hour. Try again later.</p>"), 429) }
-        guard let code = f["code"], sameDigest(code, p["pair"].s) else {
-            p["tries"] = .int(p["tries"].int + 1)
-            s["fails"] = J(s["fails"].arr + [.double(now())])
-            if p["tries"].int >= 5 { s["pending"] = .object(s["pending"].obj.filter { $0.key != login }) } else { s["pending"][login] = p }
-            save(s)
-            _ = try? DB.audit("remote.signin_failed", ["client": p["client"]])
-            return p["tries"].int >= 5 ? .html(page("Sign-in failed", "<p>Too many wrong codes. Start the connection again from ChatGPT.</p>"), 403)
-                : .html(codeForm(login, client, "That code is not right. \(5 - p["tries"].int) tries left."), 403)
-        }
-        s["pending"] = .object(s["pending"].obj.filter { $0.key != login })
-        let auth = randomHex(24)
-        s["codes"][sha256Hex(auth)] = ["client": p["client"], "redirect_uri": J(uri), "challenge": p["challenge"], "exp": .double(now() + 120)]
-        save(s)
-        _ = try? DB.audit("remote.signin", ["client": p["client"]])
-        return .redirect(addParams(uri, [("code", auth), ("state", state)]))
     }
 
     static func token(_ f: [String: String]) -> Response {
-        var s = load()
-        prune(&s)
-        let cid = f["client_id"] ?? ""
-        var client = ""
-        switch f["grant_type"] ?? "" {
-        case "authorization_code":
-            let h = sha256Hex(f["code"] ?? "")
-            guard let c = s["codes"].obj[h] else { return .oauthError("invalid_grant", "unknown or expired code") }
-            s["codes"] = .object(s["codes"].obj.filter { $0.key != h })                     // single use
-            guard c["client"].s == cid, c["redirect_uri"].s == (f["redirect_uri"] ?? c["redirect_uri"].s) else {
-                save(s); return .oauthError("invalid_grant", "client or redirect_uri mismatch")
+        answer { s in
+            prune(&s)
+            let cid = f["client_id"] ?? ""
+            var client = ""
+            switch f["grant_type"] ?? "" {
+            case "authorization_code":
+                let h = sha256Hex(f["code"] ?? "")
+                guard let c = s["codes"].obj[h] else { return .oauthError("invalid_grant", "unknown or expired code") }
+                s["codes"] = .object(s["codes"].obj.filter { $0.key != h })                     // single use
+                guard c["client"].s == cid, c["redirect_uri"].s == (f["redirect_uri"] ?? c["redirect_uri"].s) else {
+                    return .oauthError("invalid_grant", "client or redirect_uri mismatch")
+                }
+                let verifier = f["code_verifier"] ?? ""
+                guard b64url(Data(SHA256.hash(data: Data(verifier.utf8)))) == c["challenge"].s else { return .oauthError("invalid_grant", "PKCE verification failed") }
+                client = cid
+            case "refresh_token":
+                let h = sha256Hex(f["refresh_token"] ?? "")
+                if let used = s["tokens"].obj[h], used["kind"].s == "used" {                      // a rotated token came back: assume theft, sign the app out
+                    s["tokens"] = .object(s["tokens"].obj.filter { $0.value["client"].s != used["client"].s })
+                    _ = try? DB.audit("remote.refresh_reuse", ["client": used["client"]])
+                    return .oauthError("invalid_grant", "refresh token was already used; sign in again")
+                }
+                guard let t = s["tokens"].obj[h], t["kind"].s == "refresh", cid.isEmpty || t["client"].s == cid else { return .oauthError("invalid_grant", "unknown or expired refresh token") }
+                s["tokens"][h]["kind"] = "used"                                                  // rotate; kept until expiry to detect reuse
+                client = t["client"].s
+            default: return .oauthError("unsupported_grant_type", "use authorization_code or refresh_token")
             }
-            let verifier = f["code_verifier"] ?? ""
-            guard b64url(Data(SHA256.hash(data: Data(verifier.utf8)))) == c["challenge"].s else { save(s); return .oauthError("invalid_grant", "PKCE verification failed") }
-            client = cid
-        case "refresh_token":
-            let h = sha256Hex(f["refresh_token"] ?? "")
-            if let used = s["tokens"].obj[h], used["kind"].s == "used" {                      // a rotated token came back: assume theft, sign the app out
-                s["tokens"] = .object(s["tokens"].obj.filter { $0.value["client"].s != used["client"].s })
-                save(s)
-                _ = try? DB.audit("remote.refresh_reuse", ["client": used["client"]])
-                return .oauthError("invalid_grant", "refresh token was already used; sign in again")
-            }
-            guard let t = s["tokens"].obj[h], t["kind"].s == "refresh", cid.isEmpty || t["client"].s == cid else { return .oauthError("invalid_grant", "unknown or expired refresh token") }
-            s["tokens"][h]["kind"] = "used"                                                  // rotate; kept until expiry to detect reuse
-            client = t["client"].s
-        default: return .oauthError("unsupported_grant_type", "use authorization_code or refresh_token")
+            guard s["clients"].obj[client] != nil else { return .oauthError("invalid_client", "client was revoked") }
+            let access = randomHex(32), refresh = randomHex(32)
+            s["tokens"][sha256Hex(access)] = ["client": J(client), "kind": "access", "exp": .double(now() + accessTTL)]
+            s["tokens"][sha256Hex(refresh)] = ["client": J(client), "kind": "refresh", "exp": .double(now() + refreshTTL)]
+            return .json(["access_token": J(access), "token_type": "Bearer", "expires_in": .int(Int(accessTTL)), "refresh_token": J(refresh), "scope": "studio"])
         }
-        guard s["clients"].obj[client] != nil else { save(s); return .oauthError("invalid_client", "client was revoked") }
-        let access = randomHex(32), refresh = randomHex(32)
-        s["tokens"][sha256Hex(access)] = ["client": J(client), "kind": "access", "exp": .double(now() + accessTTL)]
-        s["tokens"][sha256Hex(refresh)] = ["client": J(client), "kind": "refresh", "exp": .double(now() + refreshTTL)]
-        save(s)
-        return .json(["access_token": J(access), "token_type": "Bearer", "expires_in": .int(Int(accessTTL)), "refresh_token": J(refresh), "scope": "studio"])
     }
 
     static func mcpCall(_ r: Request, issuer: String, mcp: OwnerMCP) -> Response {
@@ -276,14 +284,17 @@ public enum Remote {
     static func client(_ r: Request) -> String? {
         let auth = r.headers["authorization"] ?? ""
         let tok = auth.lowercased().hasPrefix("bearer ") ? String(auth.dropFirst(7)).trimmed : ""
-        var s = load()
         let h = sha256Hex(tok)
-        guard !tok.isEmpty, let t = s["tokens"].obj[h], t["kind"].s == "access", t["exp"].dbl > now(), s["clients"].obj[t["client"].s] != nil else {
-            return nil
+        func holder(_ s: JSON) -> String? {
+            guard !tok.isEmpty, let t = s["tokens"].obj[h], t["kind"].s == "access", t["exp"].dbl > now(), s["clients"].obj[t["client"].s] != nil else { return nil }
+            return t["client"].s
         }
-        s["clients"][t["client"].s]["last_used"] = .double(now())
-        save(s)
-        return t["client"].s
+        guard holder(load()) != nil else { return nil }                      // a stranger never takes the write lock
+        return (try? change { s -> String? in
+            guard let c = holder(s) else { return nil }                      // revoked since the line above
+            s["clients"][c]["last_used"] = .double(now())
+            return c
+        }) ?? nil
     }
 
     /// OAuth-authenticated JSON API for the app's owner actions.
@@ -316,11 +327,11 @@ public enum Remote {
         if (tunnel == nil) != (hostname == nil) { throw StudioError.value("a named tunnel needs both --tunnel and --hostname") }
         let st = status()
         if st["running"].truthy { throw StudioError.value("remote access is already running (\(st["url"].s))") }
-        var s = load()
-        s["pid"] = .int(Int(getpid()))
-        s["base"] = J(hostname.map { "https://\($0)" } ?? "")
-        s["tunnel"] = J(tunnel ?? "quick")
-        save(s)
+        try change { s in
+            s["pid"] = .int(Int(getpid()))
+            s["base"] = J(hostname.map { "https://\($0)" } ?? "")
+            s["tunnel"] = J(tunnel ?? "quick")
+        }
 
         let q = DispatchQueue(label: "studio-remote")
         A2A.recover()
@@ -329,7 +340,7 @@ public enum Remote {
         do {
             listener = try HTTPServer.listen(port: port, queue: q) { req in handle(req, base: load()["base"].s, mcp: mcp) }
         } catch {
-            var s = load(); s["pid"] = 0; s["base"] = ""; save(s)
+            _ = try? change { s in s["pid"] = 0; s["base"] = "" }
             throw StudioError.value("cannot listen on 127.0.0.1:\(port): \(error); try --port N")
         }
 
@@ -347,8 +358,8 @@ public enum Remote {
             if hostname == nil, let r = text.range(of: #"https://[a-z0-9-]+\.trycloudflare\.com"#, options: .regularExpression) {
                 let url = String(text[r])
                 q.async {
-                    var s = load()
-                    if s["base"].s != url { s["base"] = J(url); save(s); log("OK: studio reachable at \(url)/mcp") }
+                    guard load()["base"].s != url, (try? change { s in s["base"] = J(url) }) != nil else { return }
+                    log("OK: studio reachable at \(url)/mcp")
                 }
             }
         }
@@ -359,8 +370,7 @@ public enum Remote {
         let stop: () -> Void = {
             proc.terminate()
             listener.cancel()
-            var s = load()
-            if s["pid"].int == Int(getpid()) { s["pid"] = 0; s["base"] = ""; save(s) }
+            _ = try? change { s in if s["pid"].int == Int(getpid()) { s["pid"] = 0; s["base"] = "" } }
             _ = try? DB.audit("remote.stop")
             exit(0)
         }

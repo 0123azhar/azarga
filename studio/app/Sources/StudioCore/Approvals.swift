@@ -14,12 +14,14 @@ public enum Approvals {
     public static func digest(_ scope: JSON) -> String { sha256Hex(scope.dump()) }
 
     static func key() throws -> Data {
-        var k = try DB.kvGet("approval_hmac_key").s
-        if k.isEmpty {
-            k = randomHex(32)
-            try DB.kvSet("approval_hmac_key", .string(k))
+        try DB.tx {                                              // first requests made at once must not each create a key
+            var k = try DB.kvGet("approval_hmac_key").s
+            if k.isEmpty {
+                k = randomHex(32)
+                try DB.kvSet("approval_hmac_key", .string(k))
+            }
+            return hexData(k)
         }
-        return hexData(k)
     }
 
     static func hash(_ code: String) throws -> String {
@@ -71,21 +73,32 @@ public enum Approvals {
         return (aid, code)
     }
 
+    /// Wrong codes of the last hour. Throws once there are too many.
+    private static func recentFails() throws -> [JSON] {
+        let fails = try DB.kvGet("approval_fails").arr.filter { $0.dbl > now() - 3600 }
+        if fails.count >= maxFailsPerHour { throw StudioError.approval("too many wrong codes in the last hour; try again later") }
+        return fails
+    }
+
     /// Owner's answer. Checks rate limit, identity for the channel, expiry and single use. Requeues the work item.
     @discardableResult
     public static func respond(_ code: String, _ decision: String, _ identity: String, channel: String = "local") throws -> JSON {
         guard ["approve", "deny"].contains(decision) else { throw StudioError.approval("decision must be approve or deny") }
-        let fails = try DB.kvGet("approval_fails").arr.filter { $0.dbl > now() - 3600 }
-        if fails.count >= maxFailsPerHour { throw StudioError.approval("too many wrong codes in the last hour; try again later") }
+        _ = try recentFails()
         guard let expected = ownerIdentity(channel), !expected.isEmpty, identity == expected else {
             try DB.audit("approval.identity_refused", actor: identity, ["channel": J(channel)])
             throw StudioError.approval("identity '\(identity)' is not the owner on channel '\(channel)'")
         }
         try expire()
         let h = try hash(code)
-        let row = try DB.q("SELECT * FROM approvals WHERE code_hash<>''").first { sameDigest($0["code_hash"].s, h) }
+        // Limit, lookup and count in one write transaction: guesses sent at once (app, CLI, remote server) must each be counted.
+        let row: JSON? = try DB.tx {
+            let fails = try recentFails()
+            let row = try DB.q("SELECT * FROM approvals WHERE code_hash<>''").first { sameDigest($0["code_hash"].s, h) }
+            if row?["state"].s != "pending" { try DB.kvSet("approval_fails", .array(fails + [.double(now())])) }
+            return row
+        }
         guard let r = row, r["state"].s == "pending" else {
-            try DB.kvSet("approval_fails", .array(fails + [.double(now())]))
             try DB.audit("approval.bad_code", actor: identity, ["channel": J(channel), "state": J(row?["state"].s ?? "unknown")])
             throw StudioError.approval(row == nil ? "unknown, used or expired code" : "approval is \(row!["state"].s)")
         }

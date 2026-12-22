@@ -3,11 +3,14 @@
 // A restore point = (1) the repo's working tree, uncommitted and untracked files included, saved as a commit under
 // tag `restore/<name>` without touching the checkout, index or branch; (2) a copy of the installed Game Studio.app;
 // (3) a consistent copy of studio.db (VACUUM INTO) and config.json. Kept in $GAME_STUDIO_HOME/backups/<name>/.
-// Restoring first saves the current state as a new point, so every restore can itself be undone.
+// Restoring first saves the current state as a new point, so every restore can itself be undone; if that save misses something
+// the restore would replace, nothing is restored. The database goes back through SQLite's backup API, never as a file copy: this
+// process, the app and running agents hold it open, and their write-ahead log would undo or corrupt a copied file.
 // For the studio's own repo (one holding studio/app/Package.swift) the scheduler saves an automatic point before
 // each work item; the newest `keepAuto` automatic points are kept.
 @_spi(Internal) import SwilChainCore
 import Foundation
+import SQLite3
 
 public enum Restore {
     static let keepAuto = 5
@@ -56,7 +59,7 @@ public enum Restore {
                           "branch": J(Git.run(root, "branch", "--show-current")), "head": J(hasHead ? Git.head(root) : ""),
                           "dirty": .bool(!Git.changed(root).isEmpty), "auto": .bool(auto), "saved": J(saved), "pushed": .bool(pushed), "at": .double(now())]
         try Files.write(Files.join(d, "meta.json"), meta.dump(indent: 1))
-        try? DB.audit("restore.saved", project: nil, ["name": J(name), "repo": J(root), "auto": .bool(auto)])
+        _ = try? DB.audit("restore.saved", project: nil, ["name": J(name), "repo": J(root), "auto": .bool(auto)])
         if auto { prune(root) }
         return meta
     }
@@ -73,12 +76,32 @@ public enum Restore {
         }
     }
 
+    /// Replace the contents of the live studio.db with the saved database at `src`, as one transaction: a connection that is open
+    /// reads the restored rows from its next statement on. Then add the tables and columns a point from an older version lacks.
+    static func restoreDatabase(_ src: String) throws {
+        var from: OpaquePointer?, to: OpaquePointer?
+        defer { sqlite3_close(from); sqlite3_close(to) }
+        guard sqlite3_open_v2(src, &from, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { throw StudioError.runtime("cannot open the saved studio.db") }
+        guard sqlite3_open_v2(Config.dbPath(), &to, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil) == SQLITE_OK else { throw StudioError.runtime("cannot open studio.db") }
+        sqlite3_busy_timeout(to, 30000)
+        guard let backup = sqlite3_backup_init(to, "main", from, "main") else { throw StudioError.runtime("restoring studio.db: \(String(cString: sqlite3_errmsg(to)))") }
+        let step = sqlite3_backup_step(backup, -1)                          // every page at once; a failure leaves the database as it was
+        sqlite3_backup_finish(backup)
+        guard step == SQLITE_DONE else { throw StudioError.runtime("restoring studio.db: \(String(cString: sqlite3_errstr(step)))") }
+        _ = try Conn(path: Config.dbPath())
+    }
+
     /// Put a restore point back: code (checkout returns to that state; edits that were uncommitted come back uncommitted),
-    /// the installed app, and with `data` the studio database and config (quit the app first). Saves the current state first.
+    /// the installed app, and with `data` the studio database and config (restart the app after). Saves the current state first.
     public static func restore(_ name: String, code: Bool = true, app: Bool = true, data: Bool = false) throws -> (JSON, [String]) {
         guard let m = list().first(where: { $0["name"].s == name || $0["tag"].s == name }) else { throw StudioError.value("no restore point \(name) (studio restore list)") }
         let d = Files.join(dir(), m["name"].s), repo = m["repo"].s
+        let savedDB = Files.join(d, "studio.db"), app = app && Files.exists(Files.join(d, "Game Studio.app"))
+        if data, !Files.exists(savedDB) { throw StudioError.value("restore point \(m["name"].s) has no studio data; nothing was restored") }
         let before = try save(repo: repo, note: "before restoring \(m["name"].s)", withApp: app)
+        for part in (app && Files.exists(installedApp()) ? ["app"] : []) + (data ? ["data"] : []) where !before["saved"].strings.contains(part) {
+            throw StudioError.runtime("the current \(part) could not be saved first (is the disk full?); nothing was restored")
+        }
         var done: [String] = ["current state saved as \(before["name"].s) (restore it to undo)"]
         if code {
             let branch = m["branch"].s
@@ -87,21 +110,20 @@ public enum Restore {
             if !m["head"].s.isEmpty { try Git.check(repo, "reset", "-q", "--mixed", "HEAD~1") }  // snapshot's own commit → uncommitted edits again
             done.append("code: \(repo) at \(m["head"].s.isEmpty ? m["commit"].s : m["head"].s)\(m["dirty"].truthy ? " + uncommitted edits" : "")")
         }
-        if app, Files.exists(Files.join(d, "Game Studio.app")) {
+        if app {
             _ = Sh.run(["rm", "-rf", installedApp()])
             try Files.mkdir(Files.join(NSHomeDirectory(), "Applications"))
             guard Sh.run(["ditto", Files.join(d, "Game Studio.app"), installedApp()]).ok else { throw StudioError.runtime("could not copy the app back") }
             done.append("app: \(installedApp()) restored (quit and reopen it)")
         }
         if data {
-            for f in ["studio.db", "config.json"] where Files.exists(Files.join(d, f)) {
-                let dst = Files.join(Config.home(), f)
-                for ext in ["-wal", "-shm"] where f == "studio.db" { try? FileManager.default.removeItem(atPath: dst + ext) }
-                _ = Sh.run(["cp", Files.join(d, f), dst])
-            }
-            done.append("data: studio.db and config.json restored")
+            try restoreDatabase(savedDB)
+            let config = Files.read(Files.join(d, "config.json"))
+            if let config { try Files.write(Files.join(Config.home(), "config.json"), config) }
+            Security.hardenHome()
+            done.append("data: studio.db\(config == nil ? "" : " and config.json") restored")
         }
-        try? DB.audit("restore.applied", project: nil, ["name": J(m["name"].s), "code": .bool(code), "app": .bool(app), "data": .bool(data)])
+        _ = try? DB.audit("restore.applied", project: nil, ["name": J(m["name"].s), "code": .bool(code), "app": .bool(app), "data": .bool(data)])
         return (m, done)
     }
 }

@@ -58,4 +58,86 @@ final class RestoreTests: Base {
         XCTAssertEqual(Restore.list().count, 3)
     }
 
+    /// A repo with one commit and a restore point that holds the marker "saved"; then enough later writes to move the
+    /// write-ahead log into studio.db, and the marker "changed".
+    private func changedSincePoint() throws -> String {
+        let repo = try gitRepo()
+        try "1".write(toFile: Files.join(repo, "a.txt"), atomically: true, encoding: .utf8)
+        checkedGit(repo, "add", "."); checkedGit(repo, "commit", "-qm", "a")
+        try DB.kvSet("marker", "saved")
+        Config.set("work_token_budget", 111)
+        try DB.audit("before.point")
+        let name = try Restore.save(repo: repo, withApp: false)["name"].s
+        for batch in 0..<30 {
+            try DB.tx { for i in 0..<100 { try DB.kvSet("later.\(batch).\(i)", J(String(repeating: "x", count: 200))) } }
+        }
+        try DB.kvSet("marker", "changed")
+        Config.set("work_token_budget", 222)
+        return name
+    }
+
+    private func laterRows() throws -> Int { try DB.one("SELECT count(*) n FROM kv WHERE key LIKE 'later.%'")?["n"].int ?? -1 }
+
+    func testDataGoesBackIntoADatabaseThatIsOpen() throws {
+        let name = try changedSincePoint()
+        let app = try Conn(path: Config.dbPath())                                   // the app holds its own connection during a restore
+        let (_, lines) = try Restore.restore(name, code: false, app: false, data: true)
+        XCTAssertEqual(lines.last, "data: studio.db and config.json restored")
+        XCTAssertEqual(try DB.kvGet("marker"), "saved")                             // through the connection that was open all along
+        XCTAssertEqual(try laterRows(), 0)
+        XCTAssertEqual(Config.get("work_token_budget").int, 111)
+        XCTAssertTrue(app.exec("INSERT INTO kv(key,value) VALUES('app','1')"), app.errorMessage)
+        let reopened = SQLiteDatabase(path: { Config.dbPath() }, prepare: { _ in })   // as after restarting the app
+        XCTAssertEqual(try reopened.one("PRAGMA integrity_check")?["integrity_check"].s, "ok")
+        XCTAssertEqual(try reopened.get("marker"), "saved")
+        XCTAssertTrue(try DB.auditVerify().ok)
+        XCTAssertEqual(Security.mode(Config.dbPath()) & 0o077, 0)
+        XCTAssertEqual(Security.mode(Files.join(Config.home(), "config.json")) & 0o077, 0)
+
+        let undo = try XCTUnwrap(Restore.list().first { $0["note"].s.hasPrefix("before restoring") })
+        _ = try Restore.restore(undo["name"].s, code: false, app: false, data: true)
+        XCTAssertEqual(try DB.kvGet("marker"), "changed")
+        XCTAssertEqual(try laterRows(), 3000)
+        XCTAssertEqual(Config.get("work_token_budget").int, 222)
+    }
+
+    func testDataIsRefusedBeforeAnythingChangesWhenThePointHasNone() throws {
+        let name = try changedSincePoint(), points = Restore.list().count
+        try FileManager.default.removeItem(atPath: Files.join(Restore.dir(), name, "studio.db"))
+        XCTAssertThrowsError(try Restore.restore(name, app: false, data: true)) { XCTAssertTrue("\($0)".contains("has no studio data"), "\($0)") }
+        XCTAssertEqual(try DB.kvGet("marker"), "changed")
+        XCTAssertEqual(Restore.list().count, points)
+    }
+
+    func testRecoveryScriptKeepsRowsACrashLeftInTheLog() throws {
+        let name = try changedSincePoint(), script = FrameworkBoundaryTests.root.appendingPathComponent("restore_app.sh").path
+        let crashed = Files.join(tmp, "crashed"), stub = Files.join(tmp, "bin")        // a second home, so this process's database stays apart
+        try Files.mkdir(Files.join(crashed, "studio")); try Files.mkdir(stub)
+        try FileManager.default.copyItem(atPath: Restore.dir(), toPath: Files.join(crashed, "backups"))
+        XCTAssertTrue(try DB.x("UPDATE kv SET value='\"in the log\"' WHERE key='marker'").changes == 1)
+        for f in ["studio.db", "studio.db-wal"] { try FileManager.default.copyItem(atPath: Files.join(Config.home(), f), toPath: Files.join(crashed, "studio", f)) }
+        try Files.write(Files.join(stub, "pgrep"), "#!/bin/sh\nexit 1\n")              // the developer's own Game Studio may be running
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: Files.join(stub, "pgrep"))
+        var vars = environment()
+        vars.merge(["GAME_STUDIO_HOME": crashed, "HOME": Files.join(tmp, "home"), "PATH": stub + ":" + (vars["PATH"] ?? "/usr/bin:/bin")]) { $1 }
+        func marker(_ path: String) throws -> String { try SQLiteDatabase(path: { path }, prepare: { _ in }).get("marker").s }
+
+        let studio = Files.join(crashed, "studio")
+        try withExtendedLifetime(Conn(path: Files.join(studio, "studio.db"))) {        // the phone service still has it open
+            let refused = Sh.run(["bash", script, name, "--data"], env: vars)
+            XCTAssertFalse(refused.ok); XCTAssertTrue(refused.out.contains("studio.db is open in process"), refused.text)
+        }
+        // that connection closed cleanly, which empties the log; put the crashed state back
+        for f in ["studio.db", "studio.db-wal"] {
+            try? FileManager.default.removeItem(atPath: Files.join(studio, f))
+            try FileManager.default.copyItem(atPath: Files.join(Config.home(), f), toPath: Files.join(studio, f))
+        }
+        let r = Sh.run(["bash", script, name, "--data"], env: vars)
+        XCTAssertTrue(r.ok, r.text)
+        XCTAssertEqual(try marker(Files.join(studio, "studio.db")), "saved")
+        let kept = try XCTUnwrap(Files.ls(studio).first { $0.hasPrefix("studio.db.before-restore-") && !$0.hasSuffix("-wal") })
+        XCTAssertEqual(try marker(Files.join(studio, kept)), "in the log")
+        let none = Sh.run(["bash", script, "previous", "--data"], env: vars)
+        XCTAssertFalse(none.ok)
+    }
 }

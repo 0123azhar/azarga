@@ -127,6 +127,19 @@ public enum DB {
 
     public static func kvSet(_ key: String, _ value: JSON) throws { try Wiring.store.set(key, value) }
 
+    /// Read, change and write one stored value in a single write transaction; `edit` gets {} when there is none. For state that several
+    /// processes change (the app, the CLI, the remote server, the phone service): writing back a copy read earlier undoes their changes.
+    @discardableResult
+    static func kvChange<T>(_ key: String, _ edit: (inout JSON) throws -> T) throws -> T {
+        try tx {
+            let stored = try kvGet(key), before: JSON = stored.isNull ? [:] : stored
+            var value = before
+            let result = try edit(&value)
+            if value != before { try kvSet(key, value) }
+            return result
+        }
+    }
+
     /// Mask secrets before anything is written to the audit log, notifications or the knowledge index.
     public static func redact(_ v: JSON, key: String = "") -> JSON { Redactor.standard.redact(v, key: key) }
 

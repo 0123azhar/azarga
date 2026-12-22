@@ -62,7 +62,7 @@ public enum Notify {
             try DB.audit("notify.push", project: row["project"].str, ref: "notification:\(row["id"].int)",
                          ["channel": J(ch), "ok": false, "tries": .int(t), "error": J(DB.redact("\(error)").cut(200))])
             if t < pushTries {
-                try DB.kvSet("notify_retry", .array(try DB.kvGet("notify_retry").arr + [["id": row["id"], "ch": J(ch), "tries": .int(t)]]))
+                try DB.kvChange("notify_retry") { $0 = .array($0.arr + [["id": row["id"], "ch": J(ch), "tries": .int(t)]]) }
             }
             return false
         }
@@ -71,14 +71,14 @@ public enum Notify {
     /// Retry failed pushes. Returns how many were delivered.
     @discardableResult
     public static func retry() throws -> Int {
-        let todo = try DB.kvGet("notify_retry").arr
+        let todo = try DB.kvChange("notify_retry") { queue in            // take the whole queue; a push failing meanwhile starts a new one
+            defer { queue = [] }
+            return queue.arr
+        }
         var sent = 0
-        if !todo.isEmpty {
-            try DB.kvSet("notify_retry", [])
-            for t in todo {
-                if let row = try DB.one("SELECT * FROM notifications WHERE id=?", t["id"]), channels().contains(t["ch"].s),
-                   try tryPush(t["ch"].s, row, tries: t["tries"].int) { sent += 1 }
-            }
+        for t in todo {
+            if let row = try DB.one("SELECT * FROM notifications WHERE id=?", t["id"]), channels().contains(t["ch"].s),
+               try tryPush(t["ch"].s, row, tries: t["tries"].int) { sent += 1 }
         }
         return sent
     }

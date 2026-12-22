@@ -51,7 +51,7 @@ final class RemoteTests: Base {
         XCTAssertEqual(call("POST", "/register", json: ["redirect_uris": ["http://evil.example/cb"]]).status, 400)
     }
 
-    func testFullSignInTokensMCPAndRevoke() {
+    func testFullSignInTokensMCPAndRevoke() throws {
         let verifier = "v-0123456789-abcdefghij-0123456789-abcdefghij"
         let (cid, r, _) = signIn(verifier: verifier)
         XCTAssertEqual(r.status, 302)
@@ -74,9 +74,29 @@ final class RemoteTests: Base {
         XCTAssertFalse(t2["access_token"].s.isEmpty)
         XCTAssertEqual(call("POST", "/token", form: ["grant_type": "refresh_token", "refresh_token": tok["refresh_token"].s]).status, 400)
         XCTAssertFalse(Remote.load().dump().contains(t2["access_token"].s))                                  // stored hashed only
-        Remote.revoke(cid2)
+        try Remote.revoke(cid2)
         XCTAssertEqual(call("POST", "/mcp", json: ["jsonrpc": "2.0", "id": 1, "method": "tools/list"],
                             headers: ["authorization": "Bearer \(t2["access_token"].s)"]).status, 401)
+    }
+
+    /// The app revokes in its own process while the server answers requests: a request that read the sign-ins before the
+    /// revocation must not write them back.
+    func testARequestInFlightCannotUndoARevocation() throws {
+        for round in 0..<40 {
+            let auth = bearer(), r = Remote.Request(method: "GET", path: "/api/v1/state", query: [:], headers: auth, body: Data())
+            let client = try XCTUnwrap(Remote.client(r)), stop = Locked(false), served = Locked(0), done = DispatchSemaphore(value: 0)
+            Thread.detachNewThread {                                       // its own connection, like the server's process
+                while !stop.v { if Remote.client(r) != nil { served.v += 1 } }
+                done.signal()
+            }
+            while served.v < 3 { usleep(200) }
+            try Remote.revoke(client)
+            usleep(3000)                                                   // let a request that was in flight finish
+            stop.v = true
+            done.wait()
+            XCTAssertNil(Remote.client(r), "round \(round): the revoked app is signed in again")
+            guard Remote.client(r) == nil else { return }
+        }
     }
 
     func testAuthenticatedJSONAPI() {

@@ -132,11 +132,11 @@ final class RiskyRemoteTests: Base {
 
     func testExpiredAccessTokenIsRefused() throws {
         _ = try project()
-        var s = Remote.load()
-        s["clients"]["c1"] = ["name": "x", "redirect_uris": ["https://a.example/cb"], "created": .double(now())]
-        s["tokens"][sha256Hex("old")] = ["client": "c1", "kind": "access", "exp": .double(now() - 1)]
-        s["tokens"][sha256Hex("ref")] = ["client": "c1", "kind": "refresh", "exp": .double(now() + 999)]
-        Remote.save(s)
+        try Remote.change { s in
+            s["clients"]["c1"] = ["name": "x", "redirect_uris": ["https://a.example/cb"], "created": .double(now())]
+            s["tokens"][sha256Hex("old")] = ["client": "c1", "kind": "access", "exp": .double(now() - 1)]
+            s["tokens"][sha256Hex("ref")] = ["client": "c1", "kind": "refresh", "exp": .double(now() + 999)]
+        }
         func status(_ tok: String) -> Int {
             Remote.handle(.init(method: "GET", path: "/api/v1/state", query: [:], headers: ["authorization": "Bearer \(tok)"], body: Data()),
                           base: base, mcp: OwnerMCP(actor: "remote")).status

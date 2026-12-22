@@ -2272,7 +2272,7 @@ struct SecurityPage: View {
             }
             .confirmationDialog("Sign out every remote app?", isPresented: $confirmSignOut) {
                 Button("Sign out all apps", role: .destructive) {
-                    store.act({ Remote.revoke(nil); return ["ok": true, "message": "All remote apps signed out"] }) { _ in runCheckup(full: false) }
+                    store.act({ try Remote.revoke(nil); return ["ok": true, "message": "All remote apps signed out"] }) { _ in runCheckup(full: false) }
                 }
             } message: { Text("ChatGPT and other remote apps lose access immediately.") }
 
@@ -3967,7 +3967,7 @@ struct RemotePage: View {
                         Text(c["last_used"].isNull ? "never used" : "last used " + Date(timeIntervalSince1970: c["last_used"].dbl).formatted(date: .abbreviated, time: .shortened))
                             .font(.caption).foregroundStyle(Theme.muted)
                         Spacer()
-                        Button("Revoke") { let id = c["id"].s; store.act { Remote.revoke(id); return ["ok": true, "message": "Access revoked"] } }.buttonStyle(Pill())
+                        Button("Revoke") { let id = c["id"].s; store.act { try Remote.revoke(id); return ["ok": true, "message": "Access revoked"] } }.buttonStyle(Pill())
                     }
                 }
             }

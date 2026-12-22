@@ -16,7 +16,13 @@ for a in "$@"; do case "$a" in --code) CODE=1;; --data) DATA=1;; *) echo "FAIL: 
 [ "$NAME" = "previous" ] && NAME="previous-app"
 SRC="$B/$NAME"
 [ -n "$NAME" ] && [ -d "$SRC" ] || { echo "FAIL: no restore point '$NAME' in $B ($0 list)"; exit 1; }
-if [ "$DATA" = 1 ] && pgrep -x StudioApp >/dev/null; then echo "FAIL: quit Game Studio before restoring data"; exit 1; fi
+if [ "$DATA" = 1 ]; then
+  [ -f "$SRC/studio.db" ] || { echo "FAIL: '$NAME' has no studio data; nothing was restored"; exit 1; }
+  if pgrep -x StudioApp >/dev/null; then echo "FAIL: quit Game Studio before restoring data"; exit 1; fi
+  # The phone service and a running drain outlive the app, and copying over a database they have open corrupts it.
+  OPEN="$(/usr/sbin/lsof -t -- "$GS_HOME/studio/studio.db" 2>/dev/null | tr '\n' ' ' || true)"
+  if [ -n "$OPEN" ]; then echo "FAIL: studio.db is open in process ${OPEN% }; run studio phone stop, or let the current run end, first"; exit 1; fi
+fi
 STAMP="$(date +%Y%m%d-%H%M%S)"
 if [ -d "$SRC/Game Studio.app" ]; then
   mkdir -p "$HOME/Applications"
@@ -43,7 +49,11 @@ if [ "$DATA" = 1 ]; then
   for f in studio.db config.json; do
     [ -f "$SRC/$f" ] || continue
     [ -f "$GS_HOME/studio/$f" ] && cp "$GS_HOME/studio/$f" "$GS_HOME/studio/$f.before-restore-$STAMP"
-    [ "$f" = studio.db ] && rm -f "$GS_HOME/studio/studio.db-wal" "$GS_HOME/studio/studio.db-shm"
+    if [ "$f" = studio.db ]; then
+      # After a crash the newest rows are only in the WAL. Beside the kept copy, under its name, SQLite still reads them.
+      if [ -f "$GS_HOME/studio/studio.db-wal" ]; then mv "$GS_HOME/studio/studio.db-wal" "$GS_HOME/studio/studio.db.before-restore-$STAMP-wal"; fi
+      rm -f "$GS_HOME/studio/studio.db-shm"
+    fi
     cp "$SRC/$f" "$GS_HOME/studio/$f"
   done
   echo "data: studio.db and config.json restored (old ones kept as *.before-restore-$STAMP)"

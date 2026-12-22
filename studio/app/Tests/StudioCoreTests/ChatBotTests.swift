@@ -75,14 +75,31 @@ final class ChatBotTests: Base {
         XCTAssertTrue(lastText.contains("Too many"))
         try ChatBot.handle(msg(9, "/pair \(code)"))
         XCTAssertFalse(ChatBot.status()["paired"].truthy)
-        let c2 = ChatBot.newPairing()
+        let c2 = try ChatBot.newPairing()
         updates = [msg(20, "/pair \(c2)"), msg(21, "hi")]
         XCTAssertEqual(try ChatBot.pollOnce(timeout: 0), 2)
         XCTAssertEqual(ChatBot.load()["offset"].int, 22)
         XCTAssertEqual(try ChatBot.pollOnce(timeout: 0), 0)                                              // nothing handled twice
         XCTAssertEqual(lastText, "answer to hi")
-        ChatBot.unpair()
+        try ChatBot.unpair()
         XCTAssertFalse(ChatBot.status()["paired"].truthy)
+    }
+
+    /// The phone service handles a message in its own process while the owner unpairs in the app.
+    func testUnpairingDuringAMessageIsNotUndoneByIt() throws {
+        let (_, code) = try ChatBot.setup(token: "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+        try ChatBot.handle(msg(1, "/pair \(code)"))
+        ChatBot.markRestarted()
+        let api = ChatBot.api
+        ChatBot.api = { method, params, timeout in
+            if params["text"].s.hasPrefix("Studio restarted") { try ChatBot.unpair() }
+            return try api(method, params, timeout)
+        }
+        try ChatBot.handle(msg(2, "/new"))
+        XCTAssertFalse(ChatBot.status()["paired"].truthy)
+        let asks = asked.count
+        try ChatBot.handle(msg(3, "queue a release"))
+        XCTAssertEqual(asked.count, asks)                                                                // no longer controls the studio
     }
 
     func testLongRepliesAreSplit() {

@@ -597,7 +597,7 @@ public enum CLI {
                       + st["clients"].arr.map { "client \($0["id"].s) \($0["name"].s)\($0["signed_in"].truthy ? " (signed in)" : "")" })
             case "revoke":
                 guard a.has("all") || a.pos.count == 2 else { throw StudioError.value("give a client id or --all") }
-                Remote.revoke(a.has("all") ? nil : a.pos[1])
+                try Remote.revoke(a.has("all") ? nil : a.pos[1])
                 o.set(true, a.has("all") ? "all remote clients revoked" : "client \(a.pos[1]) revoked")
             default: throw StudioError.value("unknown remote command \(a.pos[0]) (start, stop, status, revoke)")
             }
@@ -638,9 +638,9 @@ public enum CLI {
             case "start": o.set(true, try ChatBot.start())
             case "stop": o.set(true, ChatBot.stop())
             case "pair":
-                let c = ChatBot.newPairing()
+                let c = try ChatBot.newPairing()
                 o.set(true, "send /pair \(c) to @\(ChatBot.load()["bot"].s) within 15 minutes (replaces the current pairing)")
-            case "unpair": ChatBot.unpair(); o.set(true, "unpaired; run `studio phone pair` to pair again")
+            case "unpair": try ChatBot.unpair(); o.set(true, "unpaired; run `studio phone pair` to pair again")
             case "provider":
                 guard a.pos.count == 2 else { throw StudioError.value("usage: studio phone provider auto|claude|codex") }
                 try ChatBot.setProvider(a.pos[1]); o.set(true, "phone chat answers with \(a.pos[1])")

@@ -94,6 +94,31 @@ final class ApprovalsTests: Base {
         assertApproval(try Approvals.respond(good, "approve", me), contains: "too many")
     }
 
+    /// The app, the CLI and the remote server can check codes at the same time; they share one hourly limit.
+    func testWrongCodesSentAtOnceShareTheHourlyLimit() throws {
+        let me = me, checked = Locked(0)
+        DispatchQueue.concurrentPerform(iterations: Approvals.maxFailsPerHour * 4) { _ in
+            do { _ = try Approvals.respond("WRONGCOD", "approve", me) }
+            catch { if "\(error)".contains("unknown, used or expired code") { checked.withValue { $0 += 1 } } }
+        }
+        XCTAssertEqual(checked.v, Approvals.maxFailsPerHour)
+        XCTAssertEqual(try DB.kvGet("approval_fails").arr.count, Approvals.maxFailsPerHour)
+    }
+
+    /// A second key would make the code that was hashed with the first one unknown.
+    func testTheFirstRequestsMadeAtOnceShareOneKey() throws {
+        for round in 0..<40 {
+            try DB.kvSet("approval_hmac_key", .null)
+            let keys = Locked(Set<String>())
+            DispatchQueue.concurrentPerform(iterations: 4) { _ in
+                guard let h = try? Approvals.hash("ABCD-EFGH") else { return XCTFail("round \(round): no key") }
+                keys.withValue { _ = $0.insert(h) }
+            }
+            XCTAssertEqual(keys.v.count, 1, "round \(round)")
+            guard keys.v.count == 1 else { return }
+        }
+    }
+
     func testPolicyAuthorizesActionClass() throws {
         try DB.x("UPDATE projects SET policy=? WHERE slug='demo'", "{\"authorize\": [\"upload\"]}")
         let (aid, code) = try ask()
@@ -244,6 +269,18 @@ final class PushTests: Base {
         XCTAssertEqual(try DB.kvGet("notify_retry").arr, [])                      // bounded: gave up
         XCTAssertEqual(try DB.q("SELECT 1 FROM audit WHERE event='notify.push' AND ref=(SELECT 'notification:'||MAX(id) FROM notifications)").count,
                        Notify.pushTries)
+    }
+
+    func testPushesThatFailAtOnceAreAllRetried() throws {
+        srv.fail = true
+        let sent = 12
+        DispatchQueue.concurrentPerform(iterations: sent) { i in
+            if (try? Notify.send("demo", "Blocked \(i)", "needs you", urgency: "blocking")) == nil { XCTFail("notification \(i) was not sent") }
+        }
+        XCTAssertEqual(try DB.kvGet("notify_retry").arr.count, sent)
+        srv.fail = false
+        try Notify.flush()
+        XCTAssertEqual(srv.got.count, sent)
     }
 
     func testDigestIsPushedLowPriorityAndUnsetTopicFailsSoftly() throws {
