@@ -174,6 +174,65 @@ final class RestoreTests: Base {
         XCTAssertTrue(ChatBot.status()["paired"].truthy)
     }
 
+    /// The owner revokes an app and unpairs the phone in one process while another one restores data.
+    func testAccessWithdrawnDuringTheRestoreStaysWithdrawn() throws {
+        try grantAccess("lost laptop")
+        let name = try changedSincePoint(), inside = DispatchSemaphore(value: 0), done = expectation(description: "withdrawn")
+        let prepared = try Restore.prepareDatabase(Files.join(Restore.dir(), name, "studio.db"))
+        Thread.detachNewThread {
+            do {
+                try DB.tx {
+                    try Remote.revoke(nil)
+                    try ChatBot.unpair()
+                    inside.signal()
+                    usleep(300_000)
+                }
+            } catch { XCTFail("\(error)") }
+            done.fulfill()
+        }
+        inside.wait()
+        try Restore.replaceDatabase(with: prepared)                                 // waits for that transaction to end
+        wait(for: [done], timeout: 10)
+        XCTAssertEqual(try DB.kvGet("marker"), "saved")
+        XCTAssertFalse(try signedIn("lost laptop"))
+        XCTAssertFalse(ChatBot.status()["paired"].truthy)
+    }
+
+    func testNothingChangesWhenTheCopyCannotBePrepared() throws {
+        let name = try changedSincePoint(), file = Files.join(tmp, "repo", "a.txt")
+        try Files.write(file, "2")
+        try Files.write(Files.join(Restore.dir(), name, "studio.db"), String(repeating: "not a database ", count: 100))
+        XCTAssertThrowsError(try Restore.restore(name, app: false, data: true)) { XCTAssertTrue("\($0)".contains("file is not a database"), "\($0)") }
+        XCTAssertEqual(Files.read(file), "2")
+        XCTAssertEqual(try DB.kvGet("marker"), "changed")
+        XCTAssertEqual(Files.ls(Config.home()).filter { $0.contains("restoring") }, [])
+    }
+
+    /// What is left when the Mac loses power while a copy is prepared: a journal that SQLite applies to the next file of that name.
+    private func leaveJournal(in studio: String) throws {
+        let other = Files.join(tmp, "other.db"), left = Files.join(studio, "studio.db.restoring-journal"), c = try Conn(path: other) { _ in }
+        XCTAssertTrue(c.exec("""
+            PRAGMA journal_mode=DELETE; PRAGMA cache_size=1; PRAGMA cache_spill=1; DROP TABLE IF EXISTS t; CREATE TABLE t(x);
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2000) INSERT INTO t SELECT hex(randomblob(100)) FROM n;
+            BEGIN; UPDATE t SET x=hex(randomblob(100))
+            """), c.errorMessage)
+        try FileManager.default.copyItem(atPath: other + "-journal", toPath: left)
+        XCTAssertEqual(FileManager.default.contents(atPath: left)?.first, 0xd9, "SQLite ignores a journal without its header")
+        XCTAssertTrue(c.exec("ROLLBACK"))
+    }
+
+    func testALeftoverJournalDoesNotReachTheNextCopy() throws {
+        let name = try changedSincePoint(), (studio, run) = try recovery()
+        try leaveJournal(in: Config.home())
+        _ = try Restore.restore(name, code: false, app: false, data: true)
+        XCTAssertEqual(try DB.kvGet("marker"), "saved")
+        try leaveJournal(in: studio)
+        let r = run(name, "--data")
+        XCTAssertTrue(r.ok, r.text)
+        XCTAssertEqual(try SQLiteDatabase(path: { Files.join(studio, "studio.db") }, prepare: { _ in }).get("marker"), "saved")
+        XCTAssertEqual(Files.ls(studio).filter { $0.contains("restoring") }, [])
+    }
+
     /// Run the recovery script for a second home, so this process's database stays apart: `studio` is its data folder.
     private func recovery() throws -> (studio: String, run: (String...) -> ShResult) {
         let script = FrameworkBoundaryTests.root.appendingPathComponent("restore_app.sh").path

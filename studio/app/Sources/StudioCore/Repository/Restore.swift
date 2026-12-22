@@ -81,34 +81,47 @@ public enum Restore {
         }
     }
 
-    /// Replace the contents of the live studio.db with the saved database at `src`, as one transaction: a connection that is open
-    /// reads the restored rows from its next statement on. Everything else happens to a copy first, so a failure leaves the database
-    /// as it was. The copy gets the tables and columns a point from an older version lacks, and loses its leases, because no work runs
-    /// now (`holdWork`). Who may control the studio stays as it is today: a remote app signed out since the point was saved, or a phone
-    /// unpaired since, does not get its access back.
-    static func restoreDatabase(_ src: String) throws {
-        let live = Config.dbPath(), copy = live + ".restoring", access = "('\(Remote.key)','\(ChatBot.kvKey)')"
-        func clear() { for f in [copy, copy + "-wal", copy + "-shm"] { try? FileManager.default.removeItem(atPath: f) } }
-        clear()                                                             // left by a restore that was cut off
-        defer { clear() }
-        try FileManager.default.copyItem(atPath: src, toPath: copy)
-        let prepared = try Conn(path: copy)
-        guard prepared.exec("""
-            ATTACH '\(live.replacingOccurrences(of: "'", with: "''"))' AS live;
-            DELETE FROM main.leases;
-            DELETE FROM main.kv WHERE key IN \(access);
-            INSERT INTO main.kv SELECT key, value FROM live.kv WHERE key IN \(access);
-            DETACH live
-            """) else { throw StudioError.runtime("preparing the saved studio.db: \(prepared.errorMessage)") }
+    /// The copy that a data restore prepares beside studio.db, with the files SQLite keeps next to it: a journal left by a restore
+    /// that was cut off would be applied to the next copy.
+    private static func removePrepared() {
+        for suffix in ["", "-journal", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: Config.dbPath() + ".restoring" + suffix) }
+    }
 
+    /// Copy the saved database at `src` and make the copy ready to replace studio.db: it gets the tables and columns a point from an
+    /// older version lacks, and loses its leases, because no work runs now (`holdWork`).
+    static func prepareDatabase(_ src: String) throws -> Conn {
+        removePrepared()
+        try FileManager.default.copyItem(atPath: src, toPath: Config.dbPath() + ".restoring")
+        let prepared = try Conn(path: Config.dbPath() + ".restoring")
+        guard prepared.exec("DELETE FROM leases") else { throw StudioError.runtime("preparing the saved studio.db: \(prepared.errorMessage)") }
+        return prepared
+    }
+
+    /// Replace the contents of studio.db with the prepared copy, as one transaction: a connection that is open reads the restored rows
+    /// from its next statement on, and a failure leaves the database as it was. Who may control the studio stays as it is: a remote app
+    /// signed out since the point was saved, or a phone unpaired since, does not get its access back.
+    static func replaceDatabase(with prepared: Conn) throws {
+        let live = Config.dbPath(), access = "('\(Remote.key)','\(ChatBot.kvKey)')"
         var from: OpaquePointer?, to: OpaquePointer?
         defer { sqlite3_close(from); sqlite3_close(to) }
-        guard sqlite3_open_v2(copy, &from, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else { throw StudioError.runtime("cannot open the saved studio.db") }
+        guard sqlite3_open_v2(prepared.path, &from, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else { throw StudioError.runtime("cannot open the saved studio.db") }
         guard sqlite3_open_v2(live, &to, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil) == SQLITE_OK else { throw StudioError.runtime("cannot open studio.db") }
         sqlite3_busy_timeout(to, 30000)
         guard let backup = sqlite3_backup_init(to, "main", from, "main") else { throw StudioError.runtime("restoring studio.db: \(String(cString: sqlite3_errmsg(to)))") }
-        let step = sqlite3_backup_step(backup, -1)                          // every page at once; a failure leaves the database as it was
-        sqlite3_backup_finish(backup)
+        // The first page takes the write lock on studio.db and holds it until the end. Only then is the access read, so whoever is
+        // signed out before the lock is seen here, and whoever is signed out after it is signed out of the restored database.
+        var step = sqlite3_backup_step(backup, 1), kept = true
+        if step == SQLITE_OK {
+            kept = prepared.exec("""
+                ATTACH '\(live.replacingOccurrences(of: "'", with: "''"))' AS live;
+                DELETE FROM main.kv WHERE key IN \(access);
+                INSERT INTO main.kv SELECT key, value FROM live.kv WHERE key IN \(access);
+                DETACH live
+                """)
+            if kept { step = sqlite3_backup_step(backup, -1) }              // starts over by itself, because the copy changed
+        }
+        sqlite3_backup_finish(backup)                                       // a backup that is not done is rolled back
+        guard kept else { throw StudioError.runtime("restoring studio.db: \(prepared.errorMessage)") }
         guard step == SQLITE_DONE else { throw StudioError.runtime("restoring studio.db: \(String(cString: sqlite3_errstr(step)))") }
     }
 
@@ -142,6 +155,9 @@ public enum Restore {
         for part in (app && Files.exists(installedApp()) ? ["app"] : []) + (data ? ["data"] : []) where !before["saved"].strings.contains(part) {
             throw StudioError.runtime("the current \(part) could not be saved first (is the disk full?); nothing was restored")
         }
+        var prepared: Conn?
+        defer { prepared = nil; if data { removePrepared() } }              // closed before its files go
+        if data { prepared = try prepareDatabase(savedDB) }                 // before code or app change: it needs room for one more copy
         var done: [String] = ["current state saved as \(before["name"].s) (restore it to undo)"]
         if code {
             let branch = m["branch"].s
@@ -156,8 +172,8 @@ public enum Restore {
             guard Sh.run(["ditto", Files.join(d, "Game Studio.app"), installedApp()]).ok else { throw StudioError.runtime("could not copy the app back") }
             done.append("app: \(installedApp()) restored (quit and reopen it)")
         }
-        if data {
-            try restoreDatabase(savedDB)
+        if let prepared {
+            try replaceDatabase(with: prepared)
             let config = Files.read(Files.join(d, "config.json"))
             if let config { try Files.write(Files.join(Config.home(), "config.json"), config) }
             Security.hardenHome()

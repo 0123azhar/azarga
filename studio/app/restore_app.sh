@@ -26,7 +26,9 @@ if [ "$DATA" = 1 ]; then
   if [ -n "$OPEN" ]; then echo "FAIL: studio.db is open in process ${OPEN% }; run studio phone stop, or let the current run end, first"; exit 1; fi
   # Access does not come back with the data: a remote app signed out since the point was saved, or a phone unpaired since, stays out.
   # The current database may be the broken part, so nobody's access is copied from it. Leases go too, because no work is running.
-  NEW="$GS_HOME/studio/studio.db.restoring"; trap 'rm -f "$NEW"' EXIT; mkdir -p "$GS_HOME/studio"
+  # A journal left by a recovery that was cut off would be applied to the new copy, so it goes first.
+  NEW="$GS_HOME/studio/studio.db.restoring"; drop_new() { rm -f "$NEW" "$NEW-journal" "$NEW-wal" "$NEW-shm"; }
+  drop_new; trap drop_new EXIT; mkdir -p "$GS_HOME/studio"
   { cp "$SRC/studio.db" "$NEW" && /usr/bin/sqlite3 "$NEW" "BEGIN; DELETE FROM leases; DELETE FROM kv WHERE key='remote';
     UPDATE kv SET value=json_remove(value,'\$.user_id','\$.chat_id','\$.username','\$.session','\$.pair') WHERE key='chat.telegram'; COMMIT"; } \
     || { echo "FAIL: could not prepare the saved studio.db (is the disk full?); nothing was restored"; exit 1; }
