@@ -5,8 +5,6 @@ import AppKit
 import StudioCore
 import SwiftUI
 
-private func copyText(_ s: String) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(s, forType: .string) }
-
 /// Passages found by a search: title line, similarity when ranked by meaning, then the text.
 struct PassageList: View {
     let hits: [JSON]
