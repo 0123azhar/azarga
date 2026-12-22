@@ -35,7 +35,7 @@ Real work runs through the Claude Code or Codex command line that you sign in to
    ```sh
    ~/Applications/Game\ Studio.app/Contents/MacOS/studio doctor
    ```
-   `doctor` makes no provider calls. It checks that `claude`, `codex` and `git` are on your `PATH` and that Studio's audit chain is intact, and it lists your providers, notification channels, sandbox state and Studio home. VS Code's `code` command and the GitHub CLI are reported but optional. It ends with `OK` only when `claude`, `codex` and `git` are all found. If you installed only one agent CLI, it marks the other `MISSING` and ends with `FAIL`. It does not check sign-in, so an installed but signed-out CLI still counts as found.
+   `doctor` makes no provider calls. It checks that `claude`, `codex` and `git` are on your `PATH`, that Studio's audit chain is intact and that Studio can use the folder of every active app, and it lists your providers, notification channels, sandbox state and Studio home. VS Code's `code` command and the GitHub CLI are reported but optional. It ends with `OK` only when all of that is fine. If you installed only one agent CLI, it marks the other `MISSING` and ends with `FAIL`. It does not check sign-in, so an installed but signed-out CLI still counts as found.
 4. Create an app from **Home**, or run `studio new <Name> --parent ~/Developer`. Studio asks before every upload or release.
 
 Optional: run `studio/app/embed_model.sh` once for semantic search. It downloads an MIT-licensed embedding model (see [NOTICE.md](NOTICE.md)).
@@ -46,7 +46,7 @@ For the toolkit alone, without Studio, see [Install](#install-once-per-machine) 
 
 This is a source preview, so there is no automatic updater. Two update paths are supported:
 
-- **Rebuild from source (recommended):** `git pull`, then `studio/app/build_app.sh --install`. It runs the tests first, keeps the previous app in `~/.game-studio/backups/previous-app` and leaves your data in `~/.game-studio` in place. `~/.game-studio/backups/restore_app.sh previous` puts the previous app back.
+- **Rebuild from source (recommended):** `git pull`, then `studio/app/build_app.sh --install`. It runs the tests first, keeps the previous app in `~/.game-studio/backups/previous-app` with a copy of its data, and leaves your data in `~/.game-studio` in place. `~/.game-studio/backups/restore_app.sh previous` puts the previous app back, and `--data` its data too.
 - **Manual DMG install:** on a Mac with the source, `studio/app/build_app.sh --package` makes `dist/Game Studio.dmg`. On the other Mac, quit Game Studio, drag the new app over the old one in Applications and open it. No official DMG is published yet. A self-built DMG is ad-hoc signed, so macOS asks you to allow it once (see [studio/README.md](studio/README.md)).
 
 Versions with the `studio aimem` command could install a background service and a Codex hook, and an update leaves both behind. If you ran `studio aimem install`, remove them once: run `launchctl bootout gui/$(id -u)/com.ai-shared.aimem`, delete `~/Library/LaunchAgents/com.ai-shared.aimem.plist`, and delete the `SessionStart` hook that ends in `aimem context` from `~/.codex/hooks.json`. Your files in `~/.ai-shared` stay.
@@ -61,7 +61,7 @@ It works in both **Claude Code** and **OpenAI Codex**. All progress is stored in
 
 ## Using the SwilChain framework
 
-SwilChain is the Swift agent framework Studio is built on: twelve SwiftPM libraries for macOS 14+ (models, tools, MCP, retrieval, memory, tracing, state graphs and A2A). It lives in the repository [0123azhar/swilchain-public](https://github.com/0123azhar/swilchain-public), whose README shows how to add it to a package, and Studio pins its release in `studio/app/Package.resolved`. To change both together, see "Developing the studio" in [studio/README.md](studio/README.md#developing-the-studio).
+SwilChain is the Swift agent framework Studio is built on: thirteen SwiftPM libraries for macOS 14+ (models, tools, MCP, retrieval, memory, tracing, state graphs and A2A). It lives in the repository [0123azhar/swilchain-public](https://github.com/0123azhar/swilchain-public), whose README shows how to add it to a package, and Studio pins its release in `studio/app/Package.resolved`. To change both together, see "Developing the studio" in [studio/README.md](studio/README.md#developing-the-studio).
 
 ## Install (once per machine)
 Claude Code:
