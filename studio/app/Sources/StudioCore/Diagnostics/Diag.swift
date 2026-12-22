@@ -250,7 +250,7 @@ public enum Diag {
             - `work.state`: queued, running, done, failed, cancelled; waits: waiting_quota, waiting_approval, blocked, paused. `wf` is each item's workflow checkpoint.
             - `spans`: `ended` NULL = still open; `ok`=0 with `ended` set = a failure; an `error` starting `waiting:` is a pause, not a failure. `dur_s` seconds; `input`, `cached`, `output` tokens.
             - `steps`: one row per workflow step run (node, role, provider, model, tokens, result). `routing`: why a specialist, provider and model were chosen.
-            - `leases`: `repo:<app>` held by `work:<id>` until `expires` (one writer per app). `approvals`: owner decisions with deadline and default action.
+            - `leases`: `repo:<app>` held by `work:<id>`, a `sync:` or a `restore:` until `expires` (one writer per app). `approvals`: owner decisions with deadline and default action.
             - `audit`: append-only and hash-chained by `seq` (`prev_hash` → `hash`). `kv`: studio state (pause, throttles, usage); `prefs`: owner preferences.
             - Redacted: secrets (`<redacted>`: token formats, secret-named keys, approval codes). `rag_fts` (search text) and `rag_vec` (embeddings) are empty here:
               they are derived from the apps' files and rebuilt with `studio rag`; `rag_docs` lists what was indexed.

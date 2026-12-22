@@ -87,19 +87,17 @@ public enum Restore {
         for suffix in ["", "-journal", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: Config.dbPath() + ".restoring" + suffix) }
     }
 
-    /// Copy the saved database at `src` and make the copy ready to replace studio.db: it gets the tables and columns a point from an
-    /// older version lacks, and loses its leases, because no work runs now (`holdWork`).
+    /// Copy the saved database at `src`. Opening the copy adds the tables and columns that a point from an older version lacks.
     static func prepareDatabase(_ src: String) throws -> Conn {
         removePrepared()
         try FileManager.default.copyItem(atPath: src, toPath: Config.dbPath() + ".restoring")
-        let prepared = try Conn(path: Config.dbPath() + ".restoring")
-        guard prepared.exec("DELETE FROM leases") else { throw StudioError.runtime("preparing the saved studio.db: \(prepared.errorMessage)") }
-        return prepared
+        return try Conn(path: Config.dbPath() + ".restoring")
     }
 
     /// Replace the contents of studio.db with the prepared copy, as one transaction: a connection that is open reads the restored rows
-    /// from its next statement on, and a failure leaves the database as it was. Who may control the studio stays as it is: a remote app
-    /// signed out since the point was saved, or a phone unpaired since, does not get its access back.
+    /// from its next statement on, and a failure leaves the database as it was. Two things stay as they are now. Who may control the
+    /// studio: a remote app signed out since the point was saved, or a phone unpaired since, does not get its access back. And the
+    /// leases: those in the point belong to work that ran then, those of now keep others out until this restore is done (`holdWork`).
     static func replaceDatabase(with prepared: Conn) throws {
         let live = Config.dbPath(), access = "('\(Remote.key)','\(ChatBot.kvKey)')"
         var from: OpaquePointer?, to: OpaquePointer?
@@ -116,6 +114,8 @@ public enum Restore {
                 ATTACH '\(live.replacingOccurrences(of: "'", with: "''"))' AS live;
                 DELETE FROM main.kv WHERE key IN \(access);
                 INSERT INTO main.kv SELECT key, value FROM live.kv WHERE key IN \(access);
+                DELETE FROM main.leases;
+                INSERT INTO main.leases(resource,holder,acquired,expires) SELECT resource,holder,acquired,expires FROM live.leases;
                 DETACH live
                 """)
             if kept { step = sqlite3_backup_step(backup, -1) }              // starts over by itself, because the copy changed
@@ -125,23 +125,27 @@ public enum Restore {
         guard step == SQLITE_DONE else { throw StudioError.runtime("restoring studio.db: \(String(cString: sqlite3_errstr(step)))") }
     }
 
-    /// Take the repo lease of every app, as a sync does, so that no work runs or starts while `body` replaces the database: the agent
-    /// would finish into a database that may not know its work. The leases go when `body` returns or throws.
+    /// Keep other restores of the data and all work out while `body` replaces the database. Two restores would prepare their copies in
+    /// the same file, and an agent would finish into a database that may not know its work. So this takes a lease of its own and, as a
+    /// sync does, the repo lease of every app. They go when `body` returns or throws.
     static func holdWork<T>(_ body: () throws -> T) throws -> T {
-        let holder = "restore:\(ProcessInfo.processInfo.processIdentifier)"
+        let holder = "restore:\(ProcessInfo.processInfo.processIdentifier):\(randomHex(4))"      // two in one process are two holders
         var held: [String] = []
         defer { for lease in held { _ = try? DB.leaseRelease(lease, holder) } }
-        for p in try DB.q("SELECT slug FROM projects") {
-            let lease = "repo:\(p["slug"].s)"
-            guard try DB.leaseAcquire(lease, holder) else { throw StudioError.value("work is running on \(p["slug"].s); restore the data after it finishes (or pause it)") }
+        func hold(_ lease: String, else refusal: String) throws {
+            guard try DB.leaseAcquire(lease, holder) else { throw StudioError.value(refusal) }
             held.append(lease)
+        }
+        try hold("restore", else: "another restore of the data is running; try again when it is done")
+        for p in try DB.q("SELECT slug FROM projects") {
+            try hold("repo:\(p["slug"].s)", else: "work is running on \(p["slug"].s); restore the data after it finishes (or pause it)")
         }
         return try body()
     }
 
     /// Put a restore point back: code (checkout returns to that state; edits that were uncommitted come back uncommitted),
     /// the installed app, and with `data` the studio database and config (restart the app after). Saves the current state first.
-    /// With `data` it is refused while work runs, and nothing is restored.
+    /// With `data` it is refused while work or another such restore runs, and nothing is restored.
     public static func restore(_ name: String, code: Bool = true, app: Bool = true, data: Bool = false) throws -> (JSON, [String]) {
         guard let m = list().first(where: { $0["name"].s == name || $0["tag"].s == name }) else { throw StudioError.value("no restore point \(name) (studio restore list)") }
         return data ? try holdWork { try putBack(m, code: code, app: app, data: true) } : try putBack(m, code: code, app: app, data: false)

@@ -148,6 +148,23 @@ final class RestoreTests: Base {
         }
     }
 
+    /// Both would prepare their copy in the same file. No app is adopted here, so there is no work lease that keeps the second one out.
+    func testTwoDataRestoresDoNotOverlap() throws {
+        let name = try changedSincePoint()
+        func refused(_ when: String) {
+            XCTAssertThrowsError(try Restore.restore(name, code: false, app: false, data: true), when) { XCTAssertTrue("\($0)".contains("another restore"), "\($0)") }
+        }
+        try Restore.holdWork {
+            refused("before the database is replaced")
+            XCTAssertEqual(try DB.kvGet("marker"), "changed")
+            try Restore.replaceDatabase(with: Restore.prepareDatabase(Files.join(Restore.dir(), name, "studio.db")))
+            XCTAssertEqual(try DB.kvGet("marker"), "saved")
+            refused("after it, while config.json is still the old one")
+        }
+        XCTAssertTrue(try DB.q("SELECT * FROM leases").isEmpty)
+        _ = try Restore.restore(name, code: false, app: false, data: true)
+    }
+
     /// Give a remote app a sign-in and pair a phone, without the two flows (RemoteTests and ChatBotTests cover them).
     private func grantAccess(_ app: String) throws {
         try DB.kvSet(Remote.key, ["clients": .object([app: ["name": J(app), "created": .double(now())]]),
