@@ -25,9 +25,9 @@ public enum Remote {
     static func change<T>(_ edit: (inout JSON) throws -> T) throws -> T { try DB.kvChange(key, edit) }
 
     /// `change` for a request. When the database does not answer nothing was changed, and the client is told so.
-    static func answer(_ edit: (inout JSON) -> Response) -> Response {
-        (try? change(edit)) ?? .oauthError("server_error", "the studio database did not answer; try again", 503)
-    }
+    static func answer(_ edit: (inout JSON) -> Response) -> Response { (try? change(edit)) ?? noDatabase() }
+
+    static func noDatabase() -> Response { .oauthError("server_error", "the studio database did not answer; try again", 503) }
 
     /// Drop expired sign-ins, codes and tokens.
     static func prune(_ s: inout JSON) {
@@ -125,9 +125,7 @@ public enum Remote {
             return .json(["resource": J(issuer + "/a2a"), "authorization_servers": [J(issuer)], "bearer_methods_supported": ["header"],
                           "resource_name": "Game Studio (A2A)"])
         case ("GET", "/.well-known/agent-card.json"), ("GET", "/.well-known/agent.json"): return A2A.cardResponse(r, issuer: issuer)
-        case ("POST", "/a2a"):
-            guard let c = client(r) else { return unauthorized(issuer, "/a2a") }
-            return A2A.rpc(r, client: c, mcp: mcp)
+        case ("POST", "/a2a"): return signedIn(r, issuer, "/a2a") { A2A.rpc(r, client: $0, mcp: mcp) }
         case ("GET", "/a2a"): return Response(status: 405, headers: ["Allow": "POST"], body: Data())
         case ("GET", "/.well-known/oauth-authorization-server"), ("GET", "/.well-known/openid-configuration"):
             return .json(["issuer": J(issuer), "authorization_endpoint": J(issuer + "/authorize"), "token_endpoint": J(issuer + "/token"),
@@ -269,19 +267,20 @@ public enum Remote {
         }
     }
 
-    static func mcpCall(_ r: Request, issuer: String, mcp: OwnerMCP) -> Response {
-        guard authorize(r) else { return unauthorized(issuer) }
-        return mcp.rpc.http(r)
-    }
+    static func mcpCall(_ r: Request, issuer: String, mcp: OwnerMCP) -> Response { signedIn(r, issuer) { _ in mcp.rpc.http(r) } }
 
     static func unauthorized(_ issuer: String, _ resource: String = "") -> Response {
         .json(["error": "invalid_token"], 401, ["WWW-Authenticate": "Bearer resource_metadata=\"\(issuer)/.well-known/oauth-protected-resource\(resource)\""])
     }
 
-    static func authorize(_ r: Request) -> Bool { client(r) != nil }
+    /// Let `serve` answer the client that sent the request. An app that gets 401 drops its sign-in, so a database that does not
+    /// answer is a 503: it says nothing about the token.
+    static func signedIn(_ r: Request, _ issuer: String, _ resource: String = "", _ serve: (String) -> Response) -> Response {
+        do { return try client(r).map(serve) ?? unauthorized(issuer, resource) } catch { return noDatabase() }
+    }
 
-    /// The signed-in client a bearer token belongs to (nil: missing, expired or revoked).
-    static func client(_ r: Request) -> String? {
+    /// The signed-in client a bearer token belongs to (nil: missing, expired or revoked). Throws when the database cannot be read.
+    static func client(_ r: Request) throws -> String? {
         let auth = r.headers["authorization"] ?? ""
         let tok = auth.lowercased().hasPrefix("bearer ") ? String(auth.dropFirst(7)).trimmed : ""
         let h = sha256Hex(tok)
@@ -289,17 +288,21 @@ public enum Remote {
             guard !tok.isEmpty, let t = s["tokens"].obj[h], t["kind"].s == "access", t["exp"].dbl > now(), s["clients"].obj[t["client"].s] != nil else { return nil }
             return t["client"].s
         }
-        guard holder(load()) != nil else { return nil }                      // a stranger never takes the write lock
-        return (try? change { s -> String? in
+        guard try holder(DB.kvGet(key)) != nil else { return nil }           // a stranger never takes the write lock
+        let used = try? change { s -> String? in
             guard let c = holder(s) else { return nil }                      // revoked since the line above
             s["clients"][c]["last_used"] = .double(now())
             return c
-        }) ?? nil
+        }
+        return try used ?? holder(DB.kvGet(key))                             // the time of use could not be stored: the token still counts
     }
 
     /// OAuth-authenticated JSON API for the app's owner actions.
     static func apiCall(_ r: Request, issuer: String, mcp: OwnerMCP, action: String?) -> Response {
-        guard authorize(r) else { return unauthorized(issuer) }
+        signedIn(r, issuer) { _ in api(r, mcp: mcp, action: action) }
+    }
+
+    static func api(_ r: Request, mcp: OwnerMCP, action: String?) -> Response {
         if action == nil {
             guard r.method == "GET" else { return Response(status: 405, headers: ["Allow": "GET"], body: Data()) }
             do { return .json(try AppState.state()) } catch { return .json(["error": "state unavailable"], 500) }

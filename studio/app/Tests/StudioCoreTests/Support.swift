@@ -63,6 +63,15 @@ class Base: XCTestCase {
         return try DB.x("INSERT INTO work(project,kind,title,created,updated) VALUES(?,?,?,?,?)", slug, "feature", "t", now(), now()).lastRowId
     }
 
+    /// Every write of one stored value fails from now on, as with a full disk; reads still work.
+    func refuseWrites(to key: String) throws {
+        for event in ["INSERT", "UPDATE"] {
+            try DB.x("CREATE TRIGGER refuse_\(event) BEFORE \(event) ON kv WHEN NEW.key='\(key)' BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END")
+        }
+    }
+
+    func allowWrites() throws { for event in ["INSERT", "UPDATE"] { try DB.x("DROP TRIGGER refuse_\(event)") } }
+
     func fresh(_ pool: String, _ used: Double, resetsIn: Double = 3600) throws {
         try Quota.record(pool, "five_hour", used, now() + resetsIn, "provider-reported", "test")
     }

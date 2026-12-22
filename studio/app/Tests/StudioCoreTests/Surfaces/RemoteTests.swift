@@ -84,9 +84,9 @@ final class RemoteTests: Base {
     func testARequestInFlightCannotUndoARevocation() throws {
         for round in 0..<40 {
             let auth = bearer(), r = Remote.Request(method: "GET", path: "/api/v1/state", query: [:], headers: auth, body: Data())
-            let client = try XCTUnwrap(Remote.client(r)), stop = Locked(false), served = Locked(0), done = DispatchSemaphore(value: 0)
+            let client = try XCTUnwrap(try Remote.client(r)), stop = Locked(false), served = Locked(0), done = DispatchSemaphore(value: 0)
             Thread.detachNewThread {                                       // its own connection, like the server's process
-                while !stop.v { if Remote.client(r) != nil { served.v += 1 } }
+                while !stop.v { if (try? Remote.client(r)) != nil { served.v += 1 } }
                 done.signal()
             }
             while served.v < 3 { usleep(200) }
@@ -94,8 +94,22 @@ final class RemoteTests: Base {
             usleep(3000)                                                   // let a request that was in flight finish
             stop.v = true
             done.wait()
-            XCTAssertNil(Remote.client(r), "round \(round): the revoked app is signed in again")
-            guard Remote.client(r) == nil else { return }
+            XCTAssertNil(try Remote.client(r), "round \(round): the revoked app is signed in again")
+            guard try Remote.client(r) == nil else { return }
+        }
+    }
+
+    /// An app that gets 401 drops its sign-in, and the owner has to connect it again with a code from the Mac.
+    func testAFailingDatabaseDoesNotSignAnAppOut() throws {
+        let auth = bearer(), list: JSON = ["jsonrpc": "2.0", "id": 1, "method": "tools/list"]
+        try refuseWrites(to: Remote.key)                                          // a full disk: the time of use cannot be stored
+        XCTAssertEqual(call("POST", "/mcp", json: list, headers: auth).status, 200)
+        XCTAssertEqual(call("GET", "/api/v1/actions", headers: auth).status, 200)
+        XCTAssertEqual(call("GET", "/api/v1/actions", headers: ["authorization": "Bearer unknown"]).status, 401)
+        try DB.x("ALTER TABLE kv RENAME TO away")                                 // nobody can tell whose token this is
+        for r in [call("POST", "/mcp", json: list, headers: auth), call("GET", "/api/v1/actions", headers: auth), call("POST", "/a2a", json: list, headers: auth)] {
+            XCTAssertEqual(r.status, 503)
+            XCTAssertNil(r.headers["WWW-Authenticate"])
         }
     }
 

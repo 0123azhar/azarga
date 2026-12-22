@@ -102,6 +102,34 @@ final class ChatBotTests: Base {
         XCTAssertEqual(asked.count, asks)                                                                // no longer controls the studio
     }
 
+    /// Telegram sends a message once, so a failing database must not swallow it, or an answer that may have queued work.
+    func testMessagesAreAnsweredWhenTheDatabaseRefusesWrites() throws {
+        let (_, code) = try ChatBot.setup(token: "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+        try refuseWrites(to: ChatBot.kvKey)
+        try ChatBot.handle(msg(1, "/pair \(code)"))
+        XCTAssertTrue(lastText.contains("not paired. Send the code again"), lastText)
+        try allowWrites()
+        try ChatBot.handle(msg(2, "/pair \(code)"))
+        XCTAssertTrue(lastText.hasPrefix("Paired"), lastText)
+        try ChatBot.handle(msg(3, "hello"))
+
+        try refuseWrites(to: ChatBot.kvKey)
+        try ChatBot.handle(msg(4, "queue a release"))
+        XCTAssertEqual(lastText, "answer to queue a release")
+        try ChatBot.handle(msg(5, "/new"))                                         // the conversation it should forget is still stored
+        XCTAssertTrue(lastText.hasPrefix("Sorry, I could not answer"), lastText)
+        try allowWrites()
+
+        ChatBot.answer = { [unowned self] text, _, provider in                     // unpaired in the app while the answer is written
+            try ChatBot.unpair()
+            try refuseWrites(to: ChatBot.kvKey)
+            return ("answer to \(text)", "sess-2", provider)
+        }
+        let before = sent.count
+        try ChatBot.handle(msg(6, "what is new?"))
+        XCTAssertEqual(sent.count, before)
+    }
+
     func testLongRepliesAreSplit() {
         let long = (0..<300).map { "line \($0) " + String(repeating: "x", count: 30) }.joined(separator: "\n")
         let parts = ChatBot.chunks(long)

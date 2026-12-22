@@ -30,7 +30,6 @@ public enum ChatBot {
         return j["result"]
     }
 
-    /// Answer one owner message: (reply, session id for follow-ups).
     /// Answer one owner message: (reply, session id for follow-ups). The phone is a channel of the studio agent.
     static var answer: (String, String?, String) throws -> (String, String?, String) = { text, session, provider in
         let effort = StudioAgent.status("phone")["effort"].str.flatMap { $0.isEmpty ? nil : $0 }
@@ -131,7 +130,7 @@ public enum ChatBot {
             guard words.first == "/pair" || words.first == "/start", words.count == 2 else {
                 return try reply("This bot is not paired yet. Send /pair followed by the 6-digit code shown in the Game Studio app on your Mac.")
             }
-            return try reply(try change { s in
+            let outcome = try? change { s -> String in
                 var p = s["pair"]
                 guard s["user_id"].int == 0, p["exp"].dbl > now() else { return "No pairing is open. Start one in the Game Studio app (Phone chat)." }
                 if String(words[1]) == p["code"].s {
@@ -146,51 +145,55 @@ public enum ChatBot {
                 if p["tries"].int >= 5 { s["pair"] = nil } else { s["pair"] = p }
                 _ = try? DB.audit("chat.pair_failed", ["user": .int(user)])
                 return p["tries"].int >= 5 ? "Too many wrong codes. Start a new pairing in the Game Studio app." : "Wrong code."
-            })
+            }
+            return try reply(outcome ?? "The studio database did not answer, so this chat is not paired. Send the code again.")
         }
 
         guard user == s["user_id"].int, chat == s["chat_id"].int else {   // a stranger: say nothing
             _ = try? DB.audit("chat.ignored", ["user": .int(user)])
             return []
         }
-        try change { s in
+        // Telegram does not send this message again (pollOnce has advanced the offset), so it gets an answer even when the database fails.
+        _ = try? change { s in
             s["last_seen"] = .double(now())
             if s["restart_pending"].truthy { s["restart_pending"] = false }
         }
         if s["restart_pending"].truthy {
             _ = try? reply("Studio restarted to load updates. Your conversation is still here.")
         }
-        switch text.trimmed {
-        case "/status":
-            let st = try AppState.state()
-            let dec = st["decisions"].arr.count
-            return try reply(st["status"].s + (dec > 0 ? "\n\n\(dec) item(s) need your decision." : "\n\nNothing needs you."))
-        case "/new", "/reset":
-            try change { s in s["session"] = nil }
-            return try reply("Started a fresh conversation.")
-        case "/help", "/start":
-            return try reply("Ask in plain words: status, queue work, change models per app or OS, pause, start. /status is instant, /new starts a fresh conversation. Release approvals stay on the Mac.")
-        default:
-            _ = try? api("sendChatAction", ["chat_id": .int(chat), "action": "typing"], 10)
-            let sess = s["session"]
-            let pref = s["provider"].str ?? "auto"
-            let preferred = pref == "auto" ? (sess["provider"].str ?? Providers.names().first ?? "claude") : pref
-            let resume = sess["at"].dbl > now() - sessionTTL && sess["provider"].s == preferred ? sess["id"].str : nil
-            do {
+        do {
+            switch text.trimmed {
+            case "/status":
+                let st = try AppState.state()
+                let dec = st["decisions"].arr.count
+                return try reply(st["status"].s + (dec > 0 ? "\n\n\(dec) item(s) need your decision." : "\n\nNothing needs you."))
+            case "/new", "/reset":
+                try change { s in s["session"] = nil }
+                return try reply("Started a fresh conversation.")
+            case "/help", "/start":
+                return try reply("Ask in plain words: status, queue work, change models per app or OS, pause, start. /status is instant, /new starts a fresh conversation. Release approvals stay on the Mac.")
+            default:
+                _ = try? api("sendChatAction", ["chat_id": .int(chat), "action": "typing"], 10)
+                let sess = s["session"]
+                let pref = s["provider"].str ?? "auto"
+                let preferred = pref == "auto" ? (sess["provider"].str ?? Providers.names().first ?? "claude") : pref
+                let resume = sess["at"].dbl > now() - sessionTTL && sess["provider"].s == preferred ? sess["id"].str : nil
                 let (answerText, sid, used) = try answer(text, resume, preferred)
-                let paired: Bool = try change { s in
+                let stored = try? change { s -> Bool in
                     guard s["user_id"].int == user else { return false }
                     s["session"] = sid.map { ["id": J($0), "provider": J(used), "at": .double(now())] } ?? .null
                     let turn: [JSON] = [["role": "user", "text": J(text)], ["role": "assistant", "text": J(answerText)]]
                     s["history"] = .array(Array((s["history"].arr + turn).suffix(40)))
                     return true
                 }
-                guard paired else { return [] }                         // unpaired while the answer was written: it stays on the Mac
+                // An answer that could not be stored still goes out: the agent may have queued work, and "could not answer" would hide that.
+                // Unpaired while it was written, it stays on the Mac.
+                guard try stored ?? (DB.kvGet(kvKey)["user_id"].int == user) else { return [] }
                 _ = try? DB.audit("chat.answer", actor: "chat:telegram", ["provider": J(used)])
                 return try reply(answerText)
-            } catch {
-                return try reply("Sorry, I could not answer: \("\(error)".cut(300))")
             }
+        } catch {
+            return try reply("Sorry, I could not answer: \("\(error)".cut(300))")
         }
     }
 
