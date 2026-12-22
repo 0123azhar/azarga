@@ -97,9 +97,8 @@ final class AgentToolsTests: Base {
         XCTAssertTrue(e.call("term_stop", ["session": 1]).hasPrefix("OK: stopped session 1"))
         XCTAssertTrue(e.call("term_read", ["session": 1]).contains("no session 1"))
         XCTAssertEqual(e.call("term_read"), "OK: no sessions running")
-        // ctrl-c ends a command; the session then reports its exit. It is sent once the command runs: SwilChain 0.4.0 can lose an earlier one.
-        var started = e.call("term_run", ["command": "echo up; sleep 30", "wait_s": 1])
-        for _ in 0..<10 where !started.contains("\nup") { started = e.call("term_read", ["session": 2, "wait_s": 1]) }
+        // ctrl-c ends a command, also one that has only just started; the session then reports its exit
+        XCTAssertTrue(e.call("term_run", ["command": "echo up; sleep 30", "wait_s": 0]).hasPrefix("OK: still running as session 2"))
         let interrupted = e.call("term_write", ["session": 2, "key": "ctrl-c", "wait_s": 10])
         XCTAssertTrue(interrupted.contains("exit 130"), interrupted)
         XCTAssertEqual(AgentTerm.key("ctrl-c"), "\u{03}")
@@ -152,11 +151,21 @@ final class AgentToolsTests: Base {
     func testOwnerFilesListReadSaveInsideTheAppFolder() throws {
         let l = OwnerFiles.list(root)
         XCTAssertTrue(l.files.contains("App/a.swift") && l.changed.contains("App/a.swift"))
-        try OwnerFiles.save(root, "App/a.swift", "let a = 2\n")
+        try OwnerFiles.save(root, "App/a.swift", "let a = 2\n", opened: try OwnerFiles.read(root, "App/a.swift"))
         XCTAssertEqual(try OwnerFiles.read(root, "App/a.swift"), "let a = 2\n")
-        XCTAssertThrowsError(try OwnerFiles.save(root, "../escape.txt", "x"))
+        XCTAssertThrowsError(try OwnerFiles.save(root, "../escape.txt", "x", opened: ""))
         XCTAssertThrowsError(try OwnerFiles.read(root, ".git/config"))
         XCTAssertEqual(try DB.q("SELECT ref FROM audit WHERE event='owner.file.saved'").last?["ref"].s, "App/a.swift")
+    }
+
+    func testSavingNeverUndoesWhatAnAgentWroteMeanwhile() throws {
+        let opened = try OwnerFiles.read(root, "App/a.swift"), file = Files.join(root, "App", "a.swift")
+        try Files.write(file, "let a = 3\n")                                 // an agent, while the owner edits
+        XCTAssertThrowsError(try OwnerFiles.save(root, "App/a.swift", "let a = 4\n", opened: opened)) { XCTAssertTrue("\($0)".contains("changed since you opened it")) }
+        XCTAssertEqual(try OwnerFiles.read(root, "App/a.swift"), "let a = 3\n")
+        unlink(file)
+        XCTAssertThrowsError(try OwnerFiles.save(root, "App/a.swift", "let a = 4\n", opened: "let a = 3\n"))      // deleted counts as changed
+        XCTAssertFalse(Files.exists(file))
     }
 
     func testRepoDiffShowsWholeDiffsInPages() throws {

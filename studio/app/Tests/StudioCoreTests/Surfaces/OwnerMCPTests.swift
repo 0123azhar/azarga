@@ -117,6 +117,17 @@ final class OwnerMCPTests: Base {
         XCTAssertTrue(Connections.addable().contains { $0.id == "vscode" })
         XCTAssertTrue(Connections.addClient(preset: "vscode", studio: "s", home: home).hasPrefix("OK"))
         XCTAssertTrue(Connections.isActive("vscode", home: home))
+        // a config that cannot be changed still starts the studio, so the connection is not reported deleted
+        let vscode = "\(home)/Library/Application Support/Code/User/mcp.json", broken = Files.read(vscode)! + "}"
+        try Files.write(vscode, broken)
+        let refused = Connections.delete("vscode", studio: "s", home: home)
+        XCTAssertTrue(refused.hasPrefix("FAIL") && refused.contains("not valid JSON"), refused)
+        XCTAssertNotNil(Connections.get("vscode"))
+        XCTAssertEqual(Files.read(vscode), broken)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: toml)                 // unreadable is not empty
+        XCTAssertTrue(Connections.setActive("codex", true, studio: "s", home: home).hasPrefix("FAIL"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: toml)
+        XCTAssertTrue(Files.read(toml)!.contains("[mcp_servers.other]"))
         // built-in servers: switch off, not reconfigurable
         XCTAssertTrue(Connections.setActive("github", false).hasPrefix("OK"))
         XCTAssertEqual(GitHubBridge.status(), "none")

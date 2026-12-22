@@ -76,11 +76,11 @@ struct FolderModeCard: View {
             DisclosureGroup("Which one should I use, and is switching safe?", isExpanded: $guide) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("• Separate copy (safer): the studio never touches your folder. Pick it if you also edit this code yourself. After work finishes, press Combine to bring it into \(base).")
-                    Text("• Shared folder (simpler): the studio edits and commits in your folder. Pick it if only the studio changes this code. Commit your own edits before work runs.")
+                    Text("• Shared folder (simpler): the studio edits and commits in your folder. Pick it if only the studio changes this code, or if you don't edit while work runs. What you leave uncommitted gets a commit of its own before the studio's first.")
                     Text("• Switching never deletes commits or your uncommitted files. It is refused while work is unfinished or the studio has commits you have not combined, and the old studio tip is kept as a backup.")
                     Text("• Switched by mistake? Press the button above again to switch back; you end up where you started.")
                     Text(separate ? "• Next: queue work as usual, then use Combine in the card below."
-                                  : (mine > 0 ? "• Next: you have \(mine) uncommitted files here. Commit them before the studio runs work, or switch to a separate copy."
+                                  : (mine > 0 ? "• Next: you have \(mine) uncommitted file\(mine == 1 ? "" : "s") here. The next work starts from them. Commit them first if you want to word that commit yourself."
                                               : "• Next: nothing to do. The studio's commits appear directly in your folder."))
                         .foregroundStyle(!separate && mine > 0 ? Theme.warn : Theme.muted)
                 }.font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
@@ -89,7 +89,7 @@ struct FolderModeCard: View {
         .confirmationDialog(separate ? "Let the studio work in your own folder?" : "Give the studio its own copy?", isPresented: $confirm) {
             Button("Switch") { store.act { AppState.setShared(slug, separate) } }
         } message: {
-            Text(separate ? "The studio's worktree and \(s["branch"].s) are removed (a backup ref is kept; nothing of yours changes). From then on its agents edit and commit in your folder, so commit your own edits before work runs. You can switch back any time."
+            Text(separate ? "The studio's worktree and \(s["branch"].s) are removed (a backup ref is kept; nothing of yours changes). From then on its agents edit and commit in your folder, so don't edit there while work runs. You can switch back any time."
                           : "A worktree on studio/\(slug) is created from the last commit on \(base). Your folder is no longer touched by the studio; you bring its work in with Combine."
                             + (mine > 0 ? " Your \(mine) uncommitted files stay in your folder, but the studio will not see them until you commit them." : "") + " You can switch back any time.")
         }
@@ -213,10 +213,7 @@ struct SyncCard: View {
             guard r["ok"].truthy else { combining = false; return }
             store.act({ try Projects.rebuildRelaunch(slug) }, done: { b in
                 combining = false
-                if b["relaunch_studio"].truthy {
-                    _ = Sh.detach(["/bin/sh", "-c", "sleep 1; /usr/bin/open \"$HOME/Applications/Game Studio.app\""])
-                    NSApp.terminate(nil)
-                }
+                if b["relaunch_studio"].truthy { relaunchStudio() }
             })
         })
     }

@@ -9,7 +9,11 @@ struct DecisionsView: View {
     var body: some View {
         let waits = store.state["waits"].arr
         if store.decisions.isEmpty && waits.isEmpty {
-            Card { Label("Nothing needs you right now.", systemImage: "checkmark.circle").foregroundStyle(Theme.muted) }
+            let known = store.state["error"].s.isEmpty
+            Card {
+                Label(known ? "Nothing needs you right now." : "Not known while the studio database cannot be read.", systemImage: known ? "checkmark.circle" : "questionmark.circle")
+                    .foregroundStyle(Theme.muted)
+            }
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(Array(store.decisions.enumerated()), id: \.offset) { _, d in

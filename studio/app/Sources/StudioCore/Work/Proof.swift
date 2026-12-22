@@ -294,7 +294,7 @@ public enum Proof {
                                          "t": Date().timeIntervalSince1970]
             guard let data = try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]) else { return }
             let line = Data("STUDIO_PROBE ".utf8) + data + Data("\n".utf8)
-            FileHandle.standardOutput.write(line)
+            try? FileHandle.standardOutput.write(contentsOf: line)
             guard let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
             let fd = open(dir.appendingPathComponent("studio-probe.jsonl").path, O_WRONLY | O_CREAT | O_APPEND, 0o644)
             guard fd >= 0 else { return }

@@ -765,7 +765,7 @@ public enum Diag {
         add("Restore points", [Files.join(gs, "backups")], "app and database copies (the newest 5 automatic points are kept)")
         add("Studio logs", [Files.join(gs, "logs")], "activity and run logs")
         add("Studio database", [Config.dbPath(), Config.dbPath() + "-wal"], "studio.db")
-        add("Studio worktrees", [Files.join(home, "worktrees")], "temporary checkouts for parallel work")
+        add("Studio worktrees", [Files.join(home, "worktrees")], "the studio's own copy of each app that does not share your folder")
         if !xcode { return ["free_gb": J(freeBytes(gs) >> 30), "rows": .array(rows.sorted { $0["mb"].int > $1["mb"].int })] }
         add("Xcode DerivedData", [Files.join(dev, "Xcode", "DerivedData")], "Xcode's own build caches; safe to delete", studio: false)
         add("iOS DeviceSupport", [Files.join(dev, "Xcode", "iOS DeviceSupport")], "debug symbols per iOS version a device ran; old versions are safe to delete", studio: false)

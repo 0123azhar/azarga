@@ -49,14 +49,26 @@ fi
 if [ "$CODE" = 1 ]; then
   REPO="$(meta "$NAME" repo)"; COMMIT="$(meta "$NAME" commit)"; BRANCH="$(meta "$NAME" branch)"; HEAD0="$(meta "$NAME" head)"
   [ -n "$REPO" ] && [ -n "$COMMIT" ] || { echo "FAIL: $NAME has no code snapshot"; exit 1; }
-  # Current work is kept under a tag first, uncommitted and untracked files included.
+  # Git refuses to reset an edited file that it was told to leave alone (h: assume-unchanged, S: skip-worktree), so it minds them for now.
+  # However this ends, they are left alone again: such an edit is often a password, and must not end up in the next commit.
+  # One that is not there was removed on purpose or is outside a sparse checkout. Git marks nothing if it is given a file that it does not track.
+  export LC_ALL=C                                                                    # file names are bytes to tr, sed and grep
+  files() { git -C "$REPO" ls-files -z "$@" | tr '\0' '\n'; }
+  marked() { files -v | sed -n "s/^$1 //p" | while IFS= read -r f; do if [ -e "$REPO/$f" ]; then printf '%s\n' "$f"; fi; done; }
+  mark() { if [ -n "$2" ]; then files | { grep -Fx -e "$2" || true; } | tr '\n' '\0' | git -C "$REPO" update-index "$1" -z --stdin; fi; }
+  ALONE="$(marked '[hs]')"; SKIPPED="$(marked '[Ss]')"
+  trap 'mark --assume-unchanged "$ALONE" || true; mark --skip-worktree "$SKIPPED" || true; [ "$DATA" = 0 ] || drop_new' EXIT
+  mark --no-assume-unchanged "$ALONE"; mark --no-skip-worktree "$SKIPPED"
+  # Current work is kept first, uncommitted and untracked files included. Tags get pushed, so with such files it is not a tag.
+  KEPT="refs/tags/restore/manual-$STAMP"; [ -z "$ALONE$SKIPPED" ] || KEPT="refs/studio-restore/manual-$STAMP"
   if [ -n "$(git -C "$REPO" status --porcelain)" ]; then
-    git -C "$REPO" stash push -q -u -m "before manual restore $STAMP"; git -C "$REPO" tag "restore/manual-$STAMP" 'stash@{0}'; git -C "$REPO" stash drop -q
-  else git -C "$REPO" tag "restore/manual-$STAMP" HEAD; fi
+    git -C "$REPO" stash push -q -u -m "before manual restore $STAMP"; git -C "$REPO" update-ref "$KEPT" 'stash@{0}'; git -C "$REPO" stash drop -q
+  else git -C "$REPO" update-ref "$KEPT" HEAD; fi
   [ -n "$BRANCH" ] && git -C "$REPO" checkout -q "$BRANCH"
   git -C "$REPO" reset -q --hard "$COMMIT"
   [ -n "$HEAD0" ] && git -C "$REPO" reset -q --mixed HEAD~1
-  echo "code: $REPO is back at $NAME (what was there is tagged restore/manual-$STAMP)"
+  for flag in assume-unchanged skip-worktree; do mark "--$flag" "$(meta "$NAME" "left_alone.$flag")"; done                  # also what is not tracked now
+  echo "code: $REPO is back at $NAME (what was there is kept as $KEPT)"
 fi
 if [ "$DATA" = 1 ]; then
   for f in studio.db config.json; do

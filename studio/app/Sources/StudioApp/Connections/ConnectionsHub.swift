@@ -158,7 +158,7 @@ struct IdJSON: Identifiable { let j: JSON; var id: String { j["id"].s } }
 /// Run one connection action and refresh; the result goes to the status bar.
 @MainActor func connectionAction(_ store: Store, _ f: @escaping () -> String) {
     let r = f()
-    store.message = r.hasPrefix("OK ") ? String(r.dropFirst(3)) : r
+    store.message = r.hasPrefix("OK ") ? String(r.dropFirst(3)) : r.hasPrefix("FAIL ") ? "Failed: \(r.dropFirst(5))" : r
     store.refresh()
 }
 

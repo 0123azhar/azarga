@@ -76,11 +76,7 @@ struct AppPage: View {
                     rebuilding = true
                     store.act({ try Projects.rebuildRelaunch(slug) }, done: { result in
                         rebuilding = false
-                        if result["relaunch_studio"].truthy {
-                            ChatBot.markRestarted()
-                            _ = Sh.detach(["/bin/sh", "-c", "sleep 1; /usr/bin/open \"$HOME/Applications/Game Studio.app\""])
-                            NSApp.terminate(nil)
-                        }
+                        if result["relaunch_studio"].truthy { relaunchStudio() }
                     })
                 } label: { Label(rebuilding ? "Rebuilding…" : "Rebuild & relaunch", systemImage: rebuilding ? "hourglass" : "arrow.clockwise.circle") }
                     .buttonStyle(Pill(primary: true)).disabled(rebuilding || !trouble.isNull)
@@ -199,7 +195,7 @@ extension AppPage {
     func nextStep(_ sy: JSON) -> (String, String, Color) {
         let base = sy["base"].s, mine = sy["mine"].int, behind = sy["behind"].int, ahead = sy["ahead"].int
         let ready = "Ready. To edit yourself, press Open in VS Code. To give the studio new work, type it in the Describe new work box at the bottom of this page."
-        guard sy["adopted"].truthy else { return (ready + " You and the studio share this folder, so commit your edits before work runs.", "checkmark.circle.fill", Theme.good) }
+        guard sy["adopted"].truthy else { return (ready + " You and the studio share this folder, so don't edit while work runs. What you leave uncommitted gets a commit of its own first.", "checkmark.circle.fill", Theme.good) }
         if sy["dirty"].truthy { return ("Before new work: the studio's copy has uncommitted files. Choose Keep changes or Discard changes below.", "exclamationmark.triangle.fill", Theme.warn) }
         if sy["busy"].truthy { return ("The studio is working. Keep editing in your checkout (Open in VS Code); combine when it finishes.", "hammer.fill", Theme.accent) }
         if mine > 0 { return ("You have \(mine) uncommitted file\(mine == 1 ? "" : "s") in your checkout. Press Combine & relaunch (or commit them yourself) so new studio work starts from them.", "exclamationmark.triangle.fill", Theme.warn) }
@@ -225,8 +221,8 @@ struct WorkRow: View {
             Label(osNames[w["os"].s] ?? "All OSes", systemImage: osNames[w["os"].s] == nil ? "square.stack.3d.up" : osIcon(w["os"].s))
                 .font(.caption).foregroundStyle(osNames[w["os"].s] == nil ? Theme.muted : Theme.accent).fixedSize()
                 .help(osNames[w["os"].s].map { "Queued for \($0): shown in its platform window and run with its specialist settings" } ?? "For every OS this app builds for")
-            Text(w["title"].s).foregroundStyle(Theme.text).lineLimit(1).textSelection(.enabled).help(w["title"].s)
-                .contextMenu { Button("Copy") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(w["title"].s, forType: .string) } }
+            Button(action: openTerminal) { Text(w["title"].s).foregroundStyle(Theme.text).lineLimit(1) }.buttonStyle(.plain).help(w["title"].s)
+                .contextMenu { Button("Copy") { copyText(w["title"].s) } }
             Spacer()
             Chip(text: st.replacingOccurrences(of: "_", with: " "), color: Color.result(st == "running" ? "cur" : st))
             if open {
@@ -280,9 +276,11 @@ struct WorkRow: View {
         .font(.callout)
         .controlSize(.small)
         .contentShape(Rectangle())
-        .onTapGesture { openWindow(id: "terminal", value: w["id"].int) }
+        .onTapGesture(perform: openTerminal)
         .help("Click to open this work item's terminal: its live activity, then a shell in the app's folder")
     }
+
+    func openTerminal() { openWindow(id: "terminal", value: w["id"].int) }
 }
 
 /// The prompt box at the bottom of an app page: describe new work, pick its kind, queue it (⌘↩).
@@ -296,8 +294,7 @@ struct Composer: View {
     var body: some View {
         let empty = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         VStack(alignment: .leading, spacing: 10) {
-            TextField("Describe new work: what should be done?", text: $title, axis: .vertical)
-                .textFieldStyle(.plain).lineLimit(1...6).font(.body).foregroundStyle(Theme.text)
+            PromptField(prompt: "Describe new work: what should be done?", text: $title)
             HStack {
                 Picker("", selection: $kind) { ForEach(["product", "feature", "fix", "qa", "release"], id: \.self) { Text($0) } }
                     .labelsHidden().fixedSize().controlSize(.small)

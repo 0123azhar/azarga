@@ -70,7 +70,8 @@ public enum Guide {
               commands: ["bench"]),
         .init(id: "search", area: "Knowledge", title: "Knowledge search", page: "knowledge",
               what: "Each app's docs, code, failures and test evidence are indexed for the specialists. Keyword search always runs; with the embedding "
-                  + "model installed, meaning (cosine similarity) is fused with it. Settings rag.semantic and rag.min_similarity control it.",
+                  + "model installed, meaning (cosine similarity) is fused with it. Settings rag.semantic and rag.min_similarity control it. "
+                  + "studio rag --add URL adds a page of an approved site (rag.approved_domains, such as developer.apple.com) for every app; it expires after rag.web_ttl_days.",
               commands: ["rag"]),
         .init(id: "prefs", area: "Knowledge", title: "Owner preferences", page: "knowledge",
               what: "Standing choices saved as plain rows and added to every specialist prompt, for every app or for one app.",

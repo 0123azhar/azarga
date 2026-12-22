@@ -51,6 +51,17 @@ final class RemoteTests: Base {
         XCTAssertEqual(call("POST", "/register", json: ["redirect_uris": ["http://evil.example/cb"]]).status, 400)
     }
 
+    // Anyone who finds the address can register. Twenty did, and from then on the owner could connect no app, with none shown to revoke.
+    func testStrangersCannotUseUpTheRegistrations() throws {
+        func register(_ uris: [String]) -> Int { call("POST", "/register", json: ["client_name": "x", "redirect_uris": J(uris)]).status }
+        for uris in [[], Array(repeating: redirect, count: 11), [redirect + "?" + String(repeating: "a", count: 2_000)]] { XCTAssertEqual(register(uris), 400) }
+        for _ in 0..<20 { XCTAssertEqual(register([redirect]), 201) }
+        XCTAssertEqual(register([redirect]), 400)
+        try Remote.change { s in for id in s["clients"].obj.keys { s["clients"][id]["created"] = .double(now() - 90_000) } }
+        XCTAssertEqual(register([redirect]), 201)
+        XCTAssertEqual(try Remote.load()["clients"].obj.count, 1)
+    }
+
     func testFullSignInTokensMCPAndRevoke() throws {
         let verifier = "v-0123456789-abcdefghij-0123456789-abcdefghij"
         let (cid, r, _) = signIn(verifier: verifier)
@@ -135,6 +146,22 @@ final class RemoteTests: Base {
         XCTAssertEqual(server.terminationStatus, SIGTERM)
         XCTAssertTrue(CLI.main(["remote", "stop"]).out.contains("was not running"))
         XCTAssertEqual(checkup(), "ok")
+    }
+
+    /// After a crash or a restart of the Mac the stored number can belong to another program, which `studio remote stop` then ended.
+    func testRemoteStopLeavesAnotherProgramWithTheSameNumberAlone() throws {
+        let other = Process()
+        other.executableURL = URL(fileURLWithPath: "/bin/sleep"); other.arguments = ["30"]
+        try other.run()
+        defer { other.terminate() }
+        try Remote.change { StoredProcess.remember(other.processIdentifier, in: &$0) }
+        XCTAssertEqual(Remote.server(try Remote.load()), other.processIdentifier)
+        try Remote.change { $0["pid_started"] = .int($0["pid_started"].int - 1_000_000) }                      // the server had started earlier
+        XCTAssertFalse(try Remote.status()["running"].truthy)
+        XCTAssertTrue(CLI.main(["remote", "stop"]).out.contains("was not running"))
+        XCTAssertTrue(other.isRunning)
+        try Remote.change { $0["pid"] = .int(Int.max) }                                                         // no process number at all
+        XCTAssertFalse(try Remote.status()["running"].truthy)
     }
 
     /// An app that gets 401 drops its sign-in, and the owner has to connect it again with a code from the Mac.

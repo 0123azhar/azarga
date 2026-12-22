@@ -346,6 +346,7 @@ public enum Models {
             Config.set("routing.scoped", .object(scoped))
         }
         try DB.audit("models.specialist", project: app, ["specialist": J(name), "scope": J(sc.isEmpty ? "everywhere" : sc), "choice": J(v)])
+        try Quota.releaseWaits()                                 // the new choice may have room
     }
 
     /// Set or clear the choice for one work item that has not finished.
@@ -356,6 +357,7 @@ public enum Models {
         for k in ["provider", "model", "effort"] { payload[k] = v[k].map { .string($0) } }
         try DB.workSet(workId, ["payload": JSON.object(payload).dump()])
         try DB.audit("models.work", project: w["project"].str, work: workId, ["choice": J(v)])
+        try Quota.releaseWaits()
     }
 
     /// Token limits the owner tunes by hand (Run settings sliders, owner tool set_token_limit, `studio models limit`): config keys with

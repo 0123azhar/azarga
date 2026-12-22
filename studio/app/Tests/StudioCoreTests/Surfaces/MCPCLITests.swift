@@ -337,6 +337,43 @@ final class CLITests: Base {
         XCTAssertEqual(try DB.project("cli-demo")?["policy"]["providers"].strings, ["claude"])
     }
 
+    // The usage line says what an option is. A second list in the parser missed five switches, which then asked for a value.
+    func testTheUsageDecidesWhichOptionsTakeAValue() throws {
+        try project()
+        let repo = Files.join(tmp, "mine")
+        checkedGit(tmp, "init", "-q", repo)
+        try Files.write(Files.join(repo, "a.txt"), "a")
+        checkedGit(repo, "add", "-A"); checkedGit(repo, "commit", "-qm", "a")
+        XCTAssertTrue(run("adopt", repo, "Mine", "--check").out.hasPrefix("OK: safe to adopt"), run("adopt", repo, "Mine", "--check").out)
+        for mode in ["--shared", "--separate"] { XCTAssertTrue(run("folder", "nope", mode).out.hasPrefix("FAIL: unknown app nope"), mode) }
+        for mode in ["--deliver", "--save", "--discard"] { XCTAssertTrue(run("sync", "nope", mode).out.hasPrefix("FAIL: unknown app nope"), mode) }
+        XCTAssertTrue(run("agent", "ask", "--new").out.hasPrefix("FAIL: usage: studio agent ask"), run("agent", "ask", "--new").out)
+        func options(_ command: String) -> [String: Bool]? { CLI.commands.first { $0.name == command }?.options }
+        XCTAssertEqual(options("folder"), ["help": false, "shared": false, "separate": false, "moved": true])
+        XCTAssertEqual(options("components"), ["help": false, "on": false, "off": false, "yes": false])
+        XCTAssertEqual(options("waiting"), ["help": false, "popup": false, "auto": true])
+        XCTAssertEqual(options("run"), ["help": false, "drain": false, "wait-quota": false, "ticks": true])
+    }
+
+    func testAMistypedOptionIsNamedAndNothingRuns() throws {
+        try project()
+        func queued() throws -> Int? { try DB.one("SELECT count(*) n FROM work")?["n"].int }
+        let before = try queued()
+        let typo = run("enqueue", "demo", "fix", "Title", "--priorty", "5")
+        XCTAssertTrue(typo.code == 1 && typo.out.hasPrefix("FAIL: unknown option --priorty\nusage: studio enqueue <project> <kind> <title>"), typo.out)
+        XCTAssertEqual(try queued(), before)
+        XCTAssertTrue(run("pause", "--all=yes").out.hasPrefix("FAIL: --all takes no value"))
+        XCTAssertTrue(run("pause", "--work").out.hasPrefix("FAIL: --work needs a value"))
+        XCTAssertTrue(run("cancel", "--all").out.hasPrefix("FAIL: unknown option --all"))
+    }
+
+    /// `studio state | head -1`: the write to a reader that has gone raised an exception that Swift cannot catch (exit 134).
+    func testAReaderThatHasGoneDoesNotCrashTheCommand() throws {
+        let studio = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("studio").path
+        let r = Sh.run(["/bin/bash", "-c", "trap '' PIPE; { sleep 0.2; exec \"$0\" help; } | true; echo \"exit ${PIPESTATUS[0]}\"", studio], timeout: 60)
+        XCTAssertEqual(r.out.trimmed, "exit 0", r.text)
+    }
+
     func testApprove() throws {
         try project()
         let code = try XCTUnwrap(Approvals.request("demo", "upload", ["b": 1], summary: "Upload").1)

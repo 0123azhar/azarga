@@ -123,11 +123,20 @@ final class ReleaseTests: Base {
 
     func testEvidenceSurvivesDocsOnlyCommitsButNotCodeChanges() throws {
         try commit("store", file: "store/listing.json")
+        try commit("notes", file: "docs/Übersicht.md")
         var m2 = try Release.manifest("demo", w, "1.0", "8", 1, toolchain: [:])
-        XCTAssertEqual(m2["tested_devices"].strings, ["iPad (27.2)"])       // only store/ changed since the evidence
+        XCTAssertEqual(m2["tested_devices"].strings, ["iPad (27.2)"])       // only store/ and docs/ changed since the evidence
         try commit("code change")                                          // f.txt is code
         m2 = try Release.manifest("demo", w, "1.0", "9", 1, toolchain: [:])
         XCTAssertEqual(m2["tested_devices"].strings, [])
+    }
+
+    func testCodeMovedIntoDocsIsACodeChange() throws {
+        XCTAssertTrue(Sh.run(["git", "-C", repo, "mv", "f.txt", "docs.txt"]).ok)
+        try Files.mkdir(Files.join(repo, "docs"))
+        XCTAssertTrue(Sh.run(["git", "-C", repo, "mv", "docs.txt", "docs/f.txt"]).ok)
+        XCTAssertTrue(Sh.run(["git", "-C", repo] + git + ["commit", "-qm", "move"]).ok)
+        XCTAssertEqual(try Release.manifest("demo", w, "1.0", "8", 1, toolchain: [:])["tested_devices"].strings, [])
     }
 
     func testDryRunWithBoundApprovalStillChecksDigest() throws {

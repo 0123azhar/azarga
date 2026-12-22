@@ -42,7 +42,9 @@ public enum UIDrive {
             NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: app), configuration: cfg) { ra, e in pid = ra?.processIdentifier ?? 0; err = e.map { "\($0)" } ?? ""; sem.signal() }
             _ = sem.wait(timeout: .now() + 30)
             guard pid > 0 else { throw StudioError.value("could not launch Game Studio QA: \(err)") }
-            try Files.write(session, (["platform": J("macos"), "pid": .int(Int(pid)), "own": .bool(true), "qa_home": J(home)] as JSON).dump())
+            var record: JSON = ["platform": "macos", "own": true, "qa_home": J(home)]
+            StoredProcess.remember(pid, in: &record)
+            try Files.write(session, record.dump())
             Thread.sleep(forTimeInterval: 3)
             guard alive(project) else { return ["result": "fail", "summary": "the QA app exited right after launch"] }
             return ["result": "pass", "summary": "launched isolated Game Studio QA instance"]
@@ -68,7 +70,7 @@ public enum UIDrive {
             }
             _ = sem.wait(timeout: .now() + 30)
             guard pid > 0 else { return ["result": "fail", "summary": J("could not launch \(app): \(err)")] }
-            s["pid"] = .int(Int(pid))
+            StoredProcess.remember(pid, in: &s)
             s["own"] = true
         case "ios-sim":
             let (sel, st) = Apple.readySimulator(simulator)
@@ -99,7 +101,7 @@ public enum UIDrive {
             }
             guard let sim = found else { return ["result": "fail", "summary": "Simulator.app is not running"] }
             sim.activate()
-            s["pid"] = .int(Int(sim.processIdentifier))
+            StoredProcess.remember(sim.processIdentifier, in: &s)
             s["udid"] = J(udid)
             s["device"] = d["name"]
         default: throw StudioError.value("platform must be macos or ios-sim")
@@ -112,8 +114,9 @@ public enum UIDrive {
         return ["result": "pass", "summary": J("launched on \(where_)" + (trusted() ? "" : ". Warning: \(needAX)"))]
     }
 
-    static func pid(_ project: String) -> pid_t { pid_t(session(project)["pid"].optInt ?? 0) }
-    static func alive(_ project: String) -> Bool { let p = pid(project); return p > 0 && kill(p, 0) == 0 }
+    /// The app under test while it runs, else 0.
+    static func pid(_ project: String) -> pid_t { StoredProcess.running(session(project)) ?? 0 }
+    static func alive(_ project: String) -> Bool { pid(project) > 0 }
 
     /// What `quit` found: no session, the app gone, or the app still running 5 s after the quit request (a modal sheet, a hang).
     public enum QuitResult: Equatable { case nothing, quit, stillRunning(pid_t) }
@@ -303,8 +306,16 @@ public enum UIDrive {
 
     /// Press a named key (return, tab, escape, delete, arrows…), optionally with cmd/shift/option/ctrl, e.g. "cmd+s".
     public static func key(_ project: String, _ combo: String) throws -> String {
+        let k = try chord(combo)
         try ready(project)
         activate(project)
+        post(k.code, text: k.text, flags: k.flags)
+        settle()
+        return "pressed \(combo)"
+    }
+
+    /// The key a combination names. A character that needs a modifier but has no key of its own is refused: its code would be that of "a".
+    static func chord(_ combo: String) throws -> (code: CGKeyCode, text: String?, flags: CGEventFlags) {
         var flags: CGEventFlags = [], name = ""
         for part in combo.lowercased().split(separator: "+").map(String.init) {
             switch part {
@@ -315,15 +326,14 @@ public enum UIDrive {
             default: name = part
             }
         }
-        if let k = keys[name] { post(k, flags: flags) }
-        else if name.count == 1 { post(letterCode[name] ?? 0, text: flags.isEmpty ? name : nil, flags: flags) }
-        else { throw StudioError.value("unknown key '\(name)'") }
-        settle()
-        return "pressed \(combo)"
+        if let code = keys[name] { return (code, nil, flags) }
+        if flags.isEmpty, name.count == 1 { return (letterCode[name] ?? 0, name, []) }             // typed as text, whatever the key
+        guard let code = letterCode[name] else { throw StudioError.value("unknown key '\(name)'") }
+        return (code, nil, flags)
     }
     static let letterCode: [String: CGKeyCode] = {
         let ks = "asdfhgzxcv.bqweryt123465=97-80]ou[ip.lj'k;\\,/nm."
-        var m: [String: CGKeyCode] = [:]
+        var m: [String: CGKeyCode] = [".": 47, "`": 50]                                            // a "." in the row above has no key
         for (i, c) in ks.enumerated() where m[String(c)] == nil && c != "." { m[String(c)] = CGKeyCode(i) }
         return m
     }()

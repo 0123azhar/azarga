@@ -138,6 +138,20 @@ final class ChatBotTests: Base {
         XCTAssertEqual(parts.joined(separator: "\n"), long)
     }
 
+    // The end of a line over 3900 characters was dropped, and Telegram, which counts an emoji as two, refused a message full of them.
+    func testALongLineIsSplitAndNothingIsLost() {
+        let line = String(repeating: "a", count: 9_000), emoji = String(repeating: "🎮", count: 3_000)
+        for text in [line, emoji, "first\n" + line + "\nlast", "\n" + line] {
+            let parts = ChatBot.chunks(text)
+            XCTAssertTrue(parts.allSatisfy { !$0.isEmpty && $0.utf16.count <= 3900 }, "\(parts.map(\.utf16.count))")
+            XCTAssertEqual(parts.joined().filter { !$0.isNewline }, text.filter { !$0.isNewline })
+        }
+        XCTAssertEqual(ChatBot.chunks("first\n" + line).first, "first")
+        XCTAssertEqual(ChatBot.chunks("a" + String(repeating: "\u{301}", count: 5_000)).count, 1)          // one character: no way to split it
+        XCTAssertEqual(ChatBot.chunks("one\ntwo"), ["one\ntwo"])
+        XCTAssertEqual(ChatBot.chunks("  \n"), ["(the answer is empty)"])
+    }
+
     func testRestartNoticeAndHistorySurviveSessionResume() throws {
         let (_, code) = try ChatBot.setup(token: "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
         try ChatBot.handle(msg(1, "/pair \(code)"))

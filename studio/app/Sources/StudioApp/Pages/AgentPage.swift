@@ -53,7 +53,7 @@ struct AgentPage: View {
                     .containerRelativeFrame(.vertical) { height, _ in max(240, height - 250) }
                 Divider().overlay(Theme.line)
                 HStack(alignment: .bottom, spacing: 8) {
-                    TextField("Ask the studio agent…", text: $draft, axis: .vertical).lineLimit(1...6).textFieldStyle(.plain)
+                    PromptField(prompt: "Ask the studio agent…", text: $draft)
                         .padding(.horizontal, 12).padding(.vertical, 8)
                         .background(RoundedRectangle(cornerRadius: 12).fill(Theme.raised))
                         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.line))

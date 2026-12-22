@@ -40,7 +40,7 @@ struct CustomAgentBuilder: View {
                 FlowLayout(spacing: 8) {
                     ForEach(reviewTools.sorted(), id: \.self) { tool in
                         PaletteItem(name: tool, description: tools["descriptions"][tool].s, selected: roleTools.contains(tool))
-                            .onTapGesture { if roleTools.contains(tool) { roleTools.remove(tool) } else { roleTools.insert(tool) }; inspectTool(tool) }
+                            .pressable(selected: roleTools.contains(tool)) { if roleTools.contains(tool) { roleTools.remove(tool) } else { roleTools.insert(tool) }; inspectTool(tool) }
                     }
                 }
             }
@@ -67,7 +67,7 @@ struct CustomAgentBuilder: View {
             FlowLayout(spacing: 8) {
                 ForEach(roleNames, id: \.self) { r in
                     PaletteItem(name: roleName(r), description: roleDescription(r), selected: role == r)
-                        .draggable("role|\(r)").onTapGesture { chooseRole(r); inspectRole(r) }
+                        .draggable("role|\(r)").pressable(selected: role == r) { chooseRole(r); inspectRole(r) }
                 }
             }
             dropBox(title: role.isEmpty ? "Drop a role here" : label(role),
@@ -83,7 +83,7 @@ struct CustomAgentBuilder: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 8)], spacing: 8) {
                     ForEach(available.sorted(), id: \.self) { tool in
                         PaletteItem(name: tool, description: tools["descriptions"][tool].s, selected: selected.contains(tool))
-                            .draggable("tool|\(tool)").onTapGesture { toggle(tool); inspectTool(tool) }
+                            .draggable("tool|\(tool)").pressable(selected: selected.contains(tool)) { toggle(tool); inspectTool(tool) }
                     }
                 }
                 dropBox(title: selected.isEmpty ? "Drop tools here" : selected.sorted().joined(separator: ", "),
@@ -137,18 +137,18 @@ struct CustomAgentBuilder: View {
     }
     func chooseRole(_ value: String) { if role != value { role = value; selected = [] } }
     func createRole() {
-        store.act { AppState.change("Created custom role \(newRoleName.trimmed)") {
-            _ = try MCPServer.saveCustomRole(name: newRoleName, description: newRoleDetails, baseRole: reviewedRole, tools: roleTools.sorted())
-        } }
-        newRoleName = ""; newRoleDetails = ""; reviewedRole = ""; roleTools = []
+        let (name, details, base, tools) = (newRoleName, newRoleDetails, reviewedRole, roleTools.sorted())
+        store.act({ AppState.change("Created custom role \(name.trimmed)") {
+            _ = try MCPServer.saveCustomRole(name: name, description: details, baseRole: base, tools: tools)
+        } }) { if $0["ok"].truthy { newRoleName = ""; newRoleDetails = ""; reviewedRole = ""; roleTools = [] } }
     }
     func removeRole(_ id: String) { store.act { AppState.change("Deleted custom role") { try MCPServer.deleteCustomRole(id) } } }
     func toggle(_ tool: String) { if selected.contains(tool) { selected.remove(tool) } else { selected.insert(tool) } }
     func create() {
-        store.act { AppState.change("Created custom agent \(name.trimmed)") {
-            _ = try MCPServer.saveCustomAgent(name: name, description: details, baseRole: role, tools: selected.sorted())
-        } }
-        name = ""; details = ""; role = ""; selected = []
+        let (title, purpose, base, tools) = (name, details, role, selected.sorted())
+        store.act({ AppState.change("Created custom agent \(title.trimmed)") {
+            _ = try MCPServer.saveCustomAgent(name: title, description: purpose, baseRole: base, tools: tools)
+        } }) { if $0["ok"].truthy { name = ""; details = ""; role = ""; selected = [] } }
     }
     func remove(_ id: String) { store.act { AppState.change("Deleted custom agent") { try MCPServer.deleteCustomAgent(id) } } }
     func label(_ value: String) -> String { value.replacingOccurrences(of: "_", with: " ").capitalized }

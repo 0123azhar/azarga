@@ -543,6 +543,9 @@ update the next-step pointer at the top and commit on its branch. Preserve the g
     products from the `SWILCHAIN_PATH` folder name, so `../swilchain` and `../swilchain-public` both work for `check.sh local`.
     `0.4.0` (2026-12-01): run capture and diagnostics, which Studio's opt-in captures and Diagnostics capture panel use.
     Studio pins `exact: "0.4.0"`; `check.sh pinned` 455 tests, 2 skipped.
+    `0.4.1` (2026-12-22): fixes only, no API change. MCP peers and terminal commands that stop talking, web pages that are hostile or
+    broken, a ctrl-c right after a command starts, and the crash of older compilers in 0.4.0. That fix built with Xcode 16.4 and
+    26.6; the later ones were built with Xcode 27.3 only. Studio pins `exact: "0.4.1"`.
 
 ### Historical implementation notes
 

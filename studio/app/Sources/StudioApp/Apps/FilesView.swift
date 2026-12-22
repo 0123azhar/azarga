@@ -48,7 +48,7 @@ struct FilesPane: View {
                         }
                     }
                 }
-                Text("\(files.count) files · \(changed.count) changed").font(.caption2).foregroundStyle(Theme.muted)
+                Text("\(files.count) file\(files.count == 1 ? "" : "s") · \(changed.count) changed").font(.caption2).foregroundStyle(Theme.muted)
             }
             .padding(8).frame(width: 270)
             Divider().overlay(Theme.line)
@@ -57,8 +57,9 @@ struct FilesPane: View {
                     Text(verbatim: selected ?? "Choose a file").font(.system(size: 12, design: .monospaced)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.head)
                     if dirty { Text("edited").font(.caption).foregroundStyle(Theme.warn) }
                     Spacer()
-                    if !note.isEmpty { Text(note).font(.caption).foregroundStyle(note.hasPrefix("Saved") ? Theme.good : Theme.bad).lineLimit(1) }
-                    Button("Revert") { text = saved; note = "" }.disabled(!dirty)
+                    if !note.isEmpty { Text(note).font(.caption).foregroundStyle(note.hasPrefix("Saved") ? Theme.good : Theme.bad).lineLimit(3).help(note) }
+                    // the edit goes even when the file cannot be read any more: otherwise it would keep every other file from opening
+                    Button("Revert") { if let f = selected { text = saved; read(f) } }.disabled(!dirty).help("Back to what the file says now")
                     Button("Save") { save() }.keyboardShortcut("s", modifiers: .command).disabled(!dirty)
                 }
                 .padding(.horizontal, 10).padding(.vertical, 6)
@@ -85,14 +86,18 @@ struct FilesPane: View {
     }
 
     private func open(_ f: String) {
-        if dirty, f != selected { note = "Save or revert \((selected! as NSString).lastPathComponent) first"; return }
+        guard !dirty else { if f != selected { note = "Save or revert \((selected! as NSString).lastPathComponent) first" }; return }
+        read(f)
+    }
+
+    private func read(_ f: String) {
         do { let t = try OwnerFiles.read(root, f); selected = f; text = t; saved = t; note = "" }
         catch { note = "\(error)" }
     }
 
     private func save() {
         guard let f = selected else { return }
-        do { try OwnerFiles.save(root, f, text); saved = text; note = "Saved \(fmtTime(now(), "HH:mm:ss"))"; reload() }
+        do { try OwnerFiles.save(root, f, text, opened: saved); saved = text; note = "Saved \(fmtTime(now(), "HH:mm:ss"))"; reload() }
         catch { note = "\(error)" }
     }
 }

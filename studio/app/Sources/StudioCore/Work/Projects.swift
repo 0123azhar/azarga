@@ -31,7 +31,7 @@ public enum Projects {
         let slug = slugify(name)
         // Checked before anything is written: an empty slug would scaffold into the products folder itself, a taken one would
         // leave a scaffolded folder behind that no app owns.
-        if slug.isEmpty { throw StudioError.value("the name needs at least one letter or digit") }
+        if slug.isEmpty { throw StudioError.value("the name needs at least one letter a-z or digit") }
         if try DB.project(slug) != nil { throw StudioError.value("project \(slug) exists") }
         let root = Files.join(parent ?? Config.get("products_dir").s, slug)
         if Files.exists(root), !Files.ls(root).isEmpty { throw StudioError.value("\(root) exists and is not empty") }

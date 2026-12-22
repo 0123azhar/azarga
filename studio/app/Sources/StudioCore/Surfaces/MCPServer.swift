@@ -79,6 +79,7 @@ public final class MCPServer {
         guard !chosen.isEmpty, chosen.isSubset(of: available) else { throw StudioError.value("choose one or more tools available to \(baseRole)") }
         let key = id?.trimmed.isEmpty == false ? id! : "role_" + n.lowercased().map { $0.isLetter || $0.isNumber ? String($0) : "_" }.joined()
         guard roles[key] == nil else { throw StudioError.value("role name conflicts with a built-in role") }
+        if id == nil, let taken = customRole(key) { throw StudioError.value("the role \(taken["name"].s) exists already; delete it first or choose another name") }
         var saved = customRoles().filter { $0["id"].s != key }
         saved.append(["id": J(key), "name": J(n), "description": J(d), "base_role": J(baseRole), "tools": J(chosen.sorted())])
         Config.set("agent_tools.custom_roles", .array(saved))
@@ -101,6 +102,7 @@ public final class MCPServer {
         let chosen = Set(tools)
         guard !chosen.isEmpty, chosen.isSubset(of: roleTools) else { throw StudioError.value("choose one or more tools available to \(baseRole)") }
         let key = id?.trimmed.isEmpty == false ? id! : "custom_" + n.lowercased().map { $0.isLetter || $0.isNumber ? String($0) : "_" }.joined()
+        if id == nil, let taken = customAgent(key) { throw StudioError.value("the agent \(taken["name"].s) exists already; delete it first or choose another name") }
         var agents = customAgents().filter { $0["id"].s != key }
         agents.append(["id": J(key), "name": J(n), "description": J(d), "base_role": J(baseRole), "tools": J(chosen.sorted())])
         Config.set("agent_tools.custom_agents", .array(agents))
@@ -133,13 +135,15 @@ public final class MCPServer {
     public static func assignmentState() -> JSON {
         let agentRoles = roleSpecialist.keys.sorted()
         let allRoles = agentRoles + customRoles().map { $0["id"].s }
-        let catalog = allRoles.reduce(into: Set<String>()) { $0.formUnion(allowedTools(for: $1)) }.sorted()
+        // A specialist can get back any tool of its reviewed set, so the window needs that set, not only what is on now.
+        let available = Dictionary(uniqueKeysWithValues: allRoles.map { ($0, (roles[$0]?.subtracting(Components.offTools()) ?? allowedTools(for: $0))) })
+        let catalog = available.values.reduce(into: Set<String>()) { $0.formUnion($1) }.sorted()
         let instructions = Experts.builtInSpecialists.reduce(into: [String: String]()) { if $0[$1.mcp] == nil { $0[$1.mcp] = $1.prompt } }
         return ["catalog": J(catalog), "descriptions": J(toolDescriptions), "tool_instructions": J(toolDescriptions),
                 "role_descriptions": J(roleDescriptions), "role_instructions": J(instructions),
                 "custom_agents": .array(customAgents()), "custom_roles": .array(customRoles()), "roles": .array(allRoles.map { role in
             ["role": J(role), "specialist": J(roleSpecialist[role] ?? role),
-             "tools": J(allowedTools(for: role).sorted()), "available": J(allowedTools(for: role).sorted())]
+             "tools": J(allowedTools(for: role).sorted()), "available": J(available[role]!.sorted())]
         })]
     }
 
@@ -318,7 +322,7 @@ public final class MCPServer {
                 let all = r.out.lines, from = max(0, min(a["offset"].optInt ?? 0, all.count)), part = all.dropFirst(from).prefix(150)
                 // New files are not in a diff until they are added: name them with the file list, or a reviewer never sees them.
                 let fresh = a["path"].s.isEmpty && a["base"].s.isEmpty && from == 0
-                    ? Sh.run(["git", "-C", root, "ls-files", "-o", "--exclude-standard"]).out.lines.filter { !$0.isEmpty } : []
+                    ? Git.names(root, "ls-files", "-o", "--exclude-standard") : []
                 let added = fresh.isEmpty ? "" : "\nnew files (not in the diff; file_read them): " + fresh.prefix(40).joined(separator: ", ")
                     + (fresh.count > 40 ? " … \(fresh.count - 40) more" : "")
                 if all.allSatisfy({ $0.isEmpty }) { return fresh.isEmpty ? fmt(true, "diff \(base)", "no changes") : "OK: diff \(base): no tracked file changed" + added }

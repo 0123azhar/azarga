@@ -105,6 +105,10 @@ public enum GitHubBridge {
         let (owner, repo) = try self.repo(p!)
         var args = JSON.object(given.obj.filter { !["app", "owner", "repo"].contains($0.key) })
         if name.hasPrefix("search_") {
+            // GitHub reads two repo: qualifiers as "in either", and an OR frees the other half of the query from the one added here.
+            guard !Rx(#"\b(?i:repo|org|user|owner|enterprise):\S|\bOR\b"#).test(args["query"].s) else {
+                throw StudioError.value("the search stays in \(owner)/\(repo): leave out repo:, org:, user: and OR (search twice instead)")
+            }
             args["query"] = J("\(args["query"].s) repo:\(owner)/\(repo)".trimmingCharacters(in: .whitespaces))
         } else {
             args["owner"] = J(owner)

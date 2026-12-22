@@ -33,6 +33,35 @@ final class AppStateTests: Base {
         XCTAssertEqual(started, 1)
     }
 
+    // Only claude and codex were asked, so a wait stayed although the provider that the owner had added was free.
+    func testAProviderTheOwnerAddedLiftsAQuotaWait() throws {
+        for p in ["claude", "codex"] { try Quota.markThrottled(p, now() + 3600, "test") }
+        try DB.workSet(w, ["state": "waiting_quota", "blocker": "throttled", "not_before": now() + 3600])
+        XCTAssertEqual(try Quota.releaseIfFree(), 0)
+        Config.set("providers.gemini", ["bin": "", "pool": "gemini", "billing": "subscription", "adapter": "gemini"])
+        XCTAssertTrue(try AppState.diagnose(w)["verdict"].strings.joined().contains("But gemini can start now"))
+        XCTAssertEqual(try Quota.releaseIfFree(), 1)
+        // It has no reading, so it always seems to have room. Work that it may not take waits again: starting it at every usage
+        // refresh would only repeat that, with a restore point each time when the app is the studio itself.
+        try DB.workSet(w, ["not_before": now() + 3600])
+        XCTAssertEqual(try Quota.releaseIfFree(), 0)
+        XCTAssertFalse(try AppState.diagnose(w)["verdict"].strings.joined().contains("can start now"))
+        try Quota.markThrottled("gemini", now() + 3600, "test")
+        XCTAssertEqual(try Quota.releaseIfFree(), 0)
+        try DB.kvChange("throttle") { $0 = .object($0.obj.filter { $0.key == "codex" }) }                 // Claude and Gemini have room again
+        XCTAssertEqual(try Quota.releaseIfFree(), 1)
+        try DB.workSet(w, ["not_before": now() + 3600])
+        XCTAssertEqual(try Quota.releaseIfFree(), 1)                                 // Claude: its limit may have come and gone since the last refresh
+        // The owner lets another provider take the work. It had room all along, so no refresh would notice.
+        for change in [{ [w] in try Models.setWork(w, provider: "gemini", model: nil, effort: nil) },
+                       { try Models.setSpecialist("apple_engineering", provider: "gemini", model: nil, effort: nil) },
+                       { XCTAssertEqual(CLI.main(["policy", "demo", "--set", #"{"providers": ["claude", "gemini"]}"#]).code, 0) }] as [() throws -> Void] {
+            try DB.workSet(w, ["not_before": now() + 3600])
+            try change()
+            XCTAssertEqual(try DB.work(w)!["not_before"].dbl, 0)
+        }
+    }
+
     func testStateAndApproveFromTheApp() throws {
         let (aid, code) = try Approvals.request("demo", "upload", SCOPE, workId: w, summary: "Upload build 7")
         try DB.workSet(w, ["state": "waiting_approval", "blocker": "approval \(aid)"])
@@ -129,6 +158,30 @@ final class AppStateTests: Base {
         try MCPServer.setTool("engineer", "apple_build", enabled: true)
         XCTAssertTrue(MCPServer.allowedTools(for: "engineer").contains("apple_build"))
         XCTAssertThrowsError(try MCPServer.setTool("research", "apple_build", enabled: true))
+    }
+
+    // The window takes a drop only for a tool in "available", and offers what is in "catalog". A tool taken off left both for good.
+    func testAToolTakenOffCanBeGivenBack() throws {
+        func engineer() -> JSON { Models.state()["tools"]["roles"].arr.first { $0["role"].s == "engineer" }! }
+        try MCPServer.setTool("engineer", "apple_build", enabled: false)
+        XCTAssertFalse(engineer()["tools"].strings.contains("apple_build"))
+        XCTAssertTrue(engineer()["available"].strings.contains("apple_build"))
+        XCTAssertTrue(Models.state()["tools"]["catalog"].strings.contains("apple_build"))
+        _ = try Components.flip("web", on: false, confirmed: true)                        // switched off for everyone: not on offer
+        XCTAssertTrue(MCPServer.web.isDisjoint(with: engineer()["available"].strings))
+    }
+
+    // Both names give the id custom_qa_bot, and the second agent replaced the first without a word.
+    func testANewAgentOrRoleNeverReplacesAnother() throws {
+        let first = try MCPServer.saveCustomAgent(name: "QA Bot", description: "Checks builds.", baseRole: "qa", tools: ["project_check"])
+        XCTAssertThrowsError(try MCPServer.saveCustomAgent(name: "QA-Bot", description: "Reads.", baseRole: "research", tools: ["repo_status"])) {
+            XCTAssertTrue("\($0)".hasPrefix("the agent QA Bot exists already"), "\($0)")
+        }
+        XCTAssertEqual(MCPServer.customAgents().map { $0["description"].s }, ["Checks builds."])
+        _ = try MCPServer.saveCustomAgent(id: first, name: "QA Bot", description: "Checks more.", baseRole: "qa", tools: ["project_check"])
+        XCTAssertEqual(MCPServer.customAgents().map { $0["description"].s }, ["Checks more."])
+        _ = try MCPServer.saveCustomRole(name: "Build review", description: "Checks.", baseRole: "engineer", tools: ["repo_status"])
+        XCTAssertThrowsError(try MCPServer.saveCustomRole(name: "build-review", description: "Other.", baseRole: "engineer", tools: ["project_check"]))
     }
 
     func testOwnerCanBuildCustomAgentFromDescribedRoleAndTools() throws {

@@ -439,7 +439,7 @@ public enum AppState {
             var j = repoInfo(path, label: label); j["note"] = J(note); j["locked"] = .bool(locked); return j
         }
         guard Sync.adopted(p) else {
-            return [row(p["workdir"].s, "App folder", "The studio and you share this folder. Commit your own edits before work runs.")]
+            return [row(p["workdir"].s, "App folder", "The studio and you share this folder. Don't edit while work runs; what you leave uncommitted gets a commit of its own first.")]
         }
         return [row(p["repo"].s, "Your checkout · edit here",
                     "Your own clone on your base branch. Edit, commit and run your Claude/Codex chats here."),
@@ -575,7 +575,7 @@ public enum AppState {
     public static func code(_ slug: String, _ ref: JSON) throws -> JSON {
         guard let p = try DB.project(slug) else { throw StudioError.value("unknown app \(slug)") }
         let repo = Files.exists(Files.join(p["workdir"].s, ".git")) ? p["workdir"].s : p["repo"].s
-        func git(_ a: [String]) -> String { Sh.run(["git", "-C", repo] + a, timeout: 60).out }
+        func git(_ a: [String]) -> String { Sh.run(["git", "-C", repo, "-c", "core.quotepath=off"] + a, timeout: 60).out }   // "Übersicht.swift" as it is
         var shas: [String] = [], log = "", agent: [String] = [], title = ""
         if ref["kind"].s == "check" {
             guard let e = try DB.one("SELECT * FROM evidence WHERE id=? AND project=?", ref["evidence"].int, slug) else { throw StudioError.value("no such check") }
@@ -598,7 +598,7 @@ public enum AppState {
                 guard st["started"].dbl > 0 else { continue }
                 let from = iso.string(from: Date(timeIntervalSince1970: st["started"].dbl - 5))
                 let to = iso.string(from: Date(timeIntervalSince1970: (st["ended"].optDbl ?? now()) + 30))
-                for sha in git(["log", "--all", "--format=%H", "--since=\(from)", "--until=\(to)"]).components(separatedBy: "\n").reversed()
+                for sha in git(["log"] + OwnerEdits.hidden + ["--all", "--format=%H", "--since=\(from)", "--until=\(to)"]).components(separatedBy: "\n").reversed()
                 where !sha.isEmpty && !shas.contains(sha) { shas.append(sha) }
             }
             if steps.isEmpty { agent = ["No agent ran this stage for this work item."] }
@@ -608,8 +608,10 @@ public enum AppState {
             let head = git(["show", "-s", "--format=%h%x09%s%x09%an%x09%cr", sha]).trimmed.components(separatedBy: "\t")
             guard head.count >= 4 else { continue }
             commits.append(["sha": J(sha), "short": J(head[0]), "subject": J(head[1]), "author": J(head[2]), "when": J(head[3])])
-            for line in git(["show", "--numstat", "--format=", sha]).components(separatedBy: "\n") {
-                let f = line.components(separatedBy: "\t")
+            var entries = git(["show", "-z", "--numstat", "--format=", sha]).components(separatedBy: "\0").makeIterator()
+            while let entry = entries.next() {
+                var f = entry.trimmed.components(separatedBy: "\t")
+                if f.count == 2 { _ = entries.next(); f.append(entries.next() ?? "") }       // renamed: the old name and the new one follow
                 guard f.count == 3 else { continue }
                 if files[f[2]] == nil { order.append(f[2]) }
                 let o = files[f[2]] ?? (0, 0)
@@ -673,14 +675,14 @@ public enum AppState {
     private static var issueCache: [String: (Date, [JSON])] = [:]
     static func githubIssues(_ p: JSON) -> [JSON] {
         let slug = p["slug"].s
-        if let (t, v) = issueCache[slug], Date().timeIntervalSince(t) < 300 { return v }
+        if let (t, v) = repoLock.withLock({ issueCache[slug] }), Date().timeIntervalSince(t) < 300 { return v }
         var v: [JSON] = []
         if GitHubBridge.status() == "on", let (owner, repo) = try? GitHubBridge.repo(p),
            let (text, err) = try? GitHubBridge.shared.call("list_issues", ["owner": J(owner), "repo": J(repo), "state": "OPEN", "perPage": 3], timeout: 30), !err {
             let j = JSON.parse(text) ?? [:]
             v = Array((j.arr.isEmpty ? j["issues"].arr : j.arr).filter { $0["pull_request"].isNull }.prefix(3))
         }
-        issueCache[slug] = (Date(), v)
+        repoLock.withLock { issueCache[slug] = (Date(), v) }
         return v
     }
 

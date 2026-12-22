@@ -115,8 +115,12 @@ public final class Scheduler {
                 if let p = try? DB.project(project), Restore.isSelf(p["repo"].s) {   // the studio improving itself: guard rail first
                     _ = try? Restore.save(repo: p["repo"].s, note: "before work #\(workId)", auto: true)
                 }
-                _ = try? Sync.run(project, .save, haveLease: true)   // never leave edits stranded: commit leftovers (undoable)
-                _ = try? Sync.run(project, .ff, haveLease: true)     // pick up the owner's new commits when the studio branch is only behind
+                if let p = try DB.project(project) {
+                    // Never leave edits stranded: commit leftovers (undoable). What this item left half-finished it goes on with.
+                    if try !OwnerEdits.goesOn(p, work: workId) { _ = try? Sync.run(project, .save, haveLease: true) }
+                    _ = try? Sync.run(project, .ff, haveLease: true)     // pick up the owner's new commits when the studio branch is only behind
+                    try OwnerEdits.begin(p, work: workId)
+                }
                 try runner(workId)
                 try DB.workSet(workId, ["state": "done", "last_result": "done", "next_action": "", "blocker": ""])
                 Scheduler.resolveFailures(workId)
@@ -171,8 +175,9 @@ public final class Scheduler {
                 }
             }
         } catch {
-            FileHandle.standardError.write(Data("studio: could not record the outcome of work \(workId): \(error)\n".utf8))
+            try? FileHandle.standardError.write(contentsOf: Data("studio: could not record the outcome of work \(workId): \(error)\n".utf8))
         }
+        if let p = (try? DB.project(project)) ?? nil { OwnerEdits.end(p, work: workId) }
         _ = try? DB.leaseRelease("repo:\(project)", "work:\(workId)")
         _ = try? DB.x("UPDATE projects SET served=? WHERE slug=?", clock(), project)
     }
@@ -237,7 +242,7 @@ public final class Scheduler {
         try recover()
         while until == nil || now() < until! {
             do { try tick() } catch {                             // one bad round (a busy database, a failed push) must not end the service
-                FileHandle.standardError.write(Data("studio: scheduling round failed: \(error)\n".utf8))
+                try? FileHandle.standardError.write(contentsOf: Data("studio: scheduling round failed: \(error)\n".utf8))
             }
             Thread.sleep(forTimeInterval: Config.get("tick_s").dbl)
         }

@@ -32,21 +32,13 @@ public enum Restore {
     public static func save(repo: String, note: String = "", auto: Bool = false, push: Bool = false, withApp: Bool = true) throws -> JSON {
         let root = try gitRoot(repo)
         let name = fmtTime(now(), "yyyyMMdd-HHmmss") + "-" + randomHex(2)
-        // snapshot into a private index so the owner's index and files stay as they are
-        let idx = Files.join(NSTemporaryDirectory(), "gs-restore-\(name).idx")
-        defer { try? FileManager.default.removeItem(atPath: idx) }
-        let env = ProcessInfo.processInfo.environment.merging(["GIT_INDEX_FILE": idx]) { $1 }
-        let hasHead = Sh.run(["git", "-C", root, "rev-parse", "--verify", "-q", "HEAD"]).ok
-        for args in [hasHead ? ["read-tree", "HEAD"] : ["read-tree", "--empty"], ["add", "-A"]] {
-            let r = Sh.run(["git", "-C", root] + args, env: env)
-            if !r.ok { throw StudioError.runtime("git \(args[0]): \(r.err.trimmed.cut(200))") }
-        }
-        let tree = Sh.run(["git", "-C", root, "write-tree"], env: env).out.trimmed
-        let msg = "restore point \(name)" + (note.isEmpty ? "" : ": \(note)")
-        let ct = Sh.run(["git", "-C", root, "commit-tree", tree] + (hasHead ? ["-p", "HEAD"] : []) + ["-m", msg])
-        guard ct.ok else { throw StudioError.runtime("git commit-tree: \(ct.err.trimmed.cut(200))") }
-        let commit = ct.out.trimmed, tag = "restore/\(name)"
-        try Git.check(root, "tag", tag, commit)
+        let message = "restore point \(name)" + (note.isEmpty ? "" : ": \(note)"), tag = "restore/\(name)"
+        // Going back also replaces what the owner told git to leave alone, so the point has it. Often it is a password or a server, and
+        // tags get pushed. If there is any such edit, the tag is without it, and a ref of its own keeps the commit that has everything.
+        let open = try Git.tree(root), all = try Git.tree(root, everything: true)
+        let commit = try Git.snapshot(root, message, all)
+        try Git.check(root, "tag", tag, open == all ? commit : try Git.snapshot(root, message, open))
+        if open != all { try Git.check(root, "update-ref", ownRef(name), commit) }
 
         let d = Files.join(dir(), name), appCopy = Files.join(d, "Game Studio.app"), dataCopy = Files.join(d, "studio.db")
         try Files.mkdir(d)
@@ -58,11 +50,12 @@ public enum Restore {
         if withApp, Files.exists(installedApp()) { keep("app", appCopy, Sh.run(["ditto", installedApp(), appCopy]).ok) }
         keep("data", dataCopy, (try? DB.x("VACUUM INTO ?", dataCopy)) != nil)
         if let c = Files.read(Files.join(Config.home(), "config.json")) { try Files.write(Files.join(d, "config.json"), c); saved.append("config") }
-        var pushed = false
-        if push { pushed = Sh.run(["git", "-C", root, "push", "-q", "origin", "refs/tags/\(tag)"]).ok }
-        let meta: JSON = ["name": J(name), "note": J(note), "repo": J(root), "tag": J(tag), "commit": J(commit),
-                          "branch": J(Git.run(root, "branch", "--show-current")), "head": J(hasHead ? Git.head(root) : ""),
-                          "dirty": .bool(!Git.changed(root).isEmpty), "auto": .bool(auto), "saved": J(saved), "pushed": .bool(pushed), "at": .double(now())]
+        let sent = push ? Sh.run(["git", "-C", root, "push", "-q", "origin", "refs/tags/\(tag)"]) : nil
+        var meta: JSON = ["name": J(name), "note": J(note), "repo": J(root), "tag": J(tag), "commit": J(commit),
+                          "branch": J(Git.run(root, "branch", "--show-current")), "head": J(Git.run(root, "rev-parse", "-q", "--verify", "--short", "HEAD")),
+                          "dirty": .bool(!Git.changed(root).isEmpty), "auto": .bool(auto), "saved": J(saved), "pushed": .bool(sent?.ok ?? false), "at": .double(now())]
+        if let sent, !sent.ok { meta["push_error"] = J(sent.err.trimmed.cut(200)) }
+        for (flag, paths) in Git.leftAlone(root) where !paths.isEmpty { meta["left_alone"][flag] = J(paths.joined(separator: "\n")) }    // one text: restore_app.sh reads it
         try Files.write(Files.join(d, "meta.json"), meta.dump(indent: 1))
         _ = try? DB.audit("restore.saved", project: nil, ["name": J(name), "repo": J(root), "auto": .bool(auto)])
         if auto { prune(root) }
@@ -75,18 +68,21 @@ public enum Restore {
     }
 
     /// The points of a repository that moved name its new place, so they can still be restored (restore_app.sh reads the same file).
-    /// They are the points whose commit is tagged in it; one that names another folder that is still there belongs to that one.
+    /// They are the points whose commit has its ref in it; one that names another folder that is still there belongs to that one.
     static func moved(from old: String, to new: String) {
         for var m in list() where !Files.isDir(m["repo"].s) || Files.resolve(m["repo"].s) == Files.resolve(old) {
-            guard Git.run(new, "rev-parse", "-q", "--verify", "refs/tags/" + m["tag"].s) == m["commit"].s else { continue }
+            guard !Git.run(new, "for-each-ref", "--points-at", m["commit"].s, "refs/tags/restore", "refs/studio-restore").isEmpty else { continue }
             m["repo"] = J(new)
             _ = try? Files.write(Files.join(dir(), m["name"].s, "meta.json"), m.dump(indent: 1))
         }
     }
 
+    private static func ownRef(_ name: String) -> String { "refs/studio-restore/\(name)" }
+
     static func prune(_ repo: String) {
         for m in list().filter({ $0["auto"].truthy && $0["repo"].s == repo }).dropFirst(keepAuto) {
             _ = Git.run(repo, "tag", "-d", m["tag"].s)
+            _ = Git.run(repo, "update-ref", "-d", ownRef(m["name"].s))
             try? FileManager.default.removeItem(atPath: Files.join(dir(), m["name"].s))
         }
     }
@@ -175,9 +171,12 @@ public enum Restore {
         var done: [String] = ["current state saved as \(before["name"].s) (restore it to undo)"]
         if code {
             let branch = m["branch"].s
-            if !branch.isEmpty, Git.run(repo, "branch", "--show-current") != branch { try Git.check(repo, "checkout", "-q", branch) }
-            try Git.check(repo, "reset", "-q", "--hard", m["commit"].s)
-            if !m["head"].s.isEmpty { try Git.check(repo, "reset", "-q", "--mixed", "HEAD~1") }  // snapshot's own commit → uncommitted edits again
+            try Git.mindingEverything(repo) {                                                      // -f and --hard: `before` has it all
+                if !branch.isEmpty, Git.run(repo, "branch", "--show-current") != branch { try Git.check(repo, "checkout", "-q", "-f", branch) }
+                try Git.check(repo, "reset", "-q", "--hard", m["commit"].s)
+                if !m["head"].s.isEmpty { try Git.check(repo, "reset", "-q", "--mixed", "HEAD~1") }  // snapshot's own commit → uncommitted edits again
+            }
+            Git.leaveAlone(repo, m["left_alone"].obj.map { ($0.key, $0.value.s.components(separatedBy: "\n")) })        // also what is not tracked now
             done.append("code: \(repo) at \(m["head"].s.isEmpty ? m["commit"].s : m["head"].s)\(m["dirty"].truthy ? " + uncommitted edits" : "")")
         }
         if app {

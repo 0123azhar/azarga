@@ -3,5 +3,5 @@ import Foundation
 import StudioCore
 
 let r = CLI.main(Array(CommandLine.arguments.dropFirst()))
-FileHandle.standardOutput.write(Data(r.out.utf8))
+try? FileHandle.standardOutput.write(contentsOf: Data(r.out.utf8))      // the reader may be gone: `studio state | head`
 exit(r.code)

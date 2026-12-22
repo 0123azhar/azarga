@@ -13,7 +13,7 @@ import Foundation
 
 public enum Remote {
     public static let defaultPort: UInt16 = 8797            // 8765 was the former Python page; kept distinct
-    static let key = "remote"                                     // kv: {base, pid, clients, pending, codes, tokens, fails}
+    static let key = "remote"                                     // kv: {base, pid, pid_started, clients, pending, codes, tokens, fails}
     static let accessTTL = 3600.0, refreshTTL = 30 * 86400.0, loginTTL = 600.0
 
     // ---------------------------------------------------------------- stored state
@@ -58,10 +58,7 @@ public enum Remote {
     }
 
     /// The process that serves remote access now, if one does.
-    static func server(_ s: JSON) -> pid_t? {
-        let pid = pid_t(s["pid"].int)
-        return pid > 0 && kill(pid, 0) == 0 ? pid : nil
-    }
+    static func server(_ s: JSON) -> pid_t? { StoredProcess.running(s) }
 
     /// Ask the running server to stop. False when none runs.
     public static func stop() throws -> Bool {
@@ -175,12 +172,13 @@ public enum Remote {
     static func register(_ r: Request) -> Response {
         guard let j = JSON.parse(String(decoding: r.body, as: UTF8.self)) else { return .oauthError("invalid_client_metadata", "body must be JSON") }
         let uris = j["redirect_uris"].strings
-        guard !uris.isEmpty, uris.allSatisfy({ u in
-            guard let c = URLComponents(string: u), let h = c.host else { return false }
+        guard (1...10).contains(uris.count), uris.allSatisfy({ u in
+            guard u.utf8.count <= 2_000, let c = URLComponents(string: u), let h = c.host else { return false }
             return c.scheme == "https" || (c.scheme == "http" && ["localhost", "127.0.0.1"].contains(h))
-        }) else { return .oauthError("invalid_redirect_uri", "redirect_uris must be https") }
+        }) else { return .oauthError("invalid_redirect_uri", "redirect_uris must be 1 to 10 https addresses") }
         let id = "c_" + randomHex(12), name = (j["client_name"].str ?? "chat app").cut(60)
         return answer { s in
+            prune(&s)
             if s["clients"].obj.count >= 20 { return .oauthError("invalid_client_metadata", "too many registered clients; revoke some in the Studio app") }
             s["clients"][id] = ["name": J(name), "redirect_uris": J(uris), "created": .double(now())]
             _ = try? DB.audit("remote.register", ["client": J(id), "name": J(name)])
@@ -360,7 +358,7 @@ public enum Remote {
         let st = try status()
         if st["running"].truthy { throw StudioError.value("remote access is already running (\(st["url"].s))") }
         try change { s in
-            s["pid"] = .int(Int(getpid()))
+            StoredProcess.remember(getpid(), in: &s)
             s["base"] = J(hostname.map { "https://\($0)" } ?? "")
             s["tunnel"] = J(tunnel ?? "quick")
         }

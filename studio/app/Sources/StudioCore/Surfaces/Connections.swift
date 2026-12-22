@@ -163,7 +163,9 @@ public enum Connections {
     /// Delete: a client loses its config entry; a built-in is hidden (re-add it from Add connection), an added one is forgotten.
     public static func delete(_ id: String, studio: String = Config.studioBin(), home: String = NSHomeDirectory()) -> String {
         guard let c = get(id) else { return "FAIL unknown connection \(id)" }
-        if c["kind"].s == "client" { _ = try? writeClient(c, remove: true, studio: studio, home: home) }
+        if c["kind"].s == "client" {                                            // forgotten here, it would still start the studio
+            do { _ = try writeClient(c, remove: true, studio: studio, home: home) } catch { return "FAIL \(c["name"].s): \(error)" }
+        }
         save(saved().filter { $0["id"].s != id })
         if c["builtin"].truthy { Config.set("connections_hidden", J(hidden().union([id]).sorted())) }
         return "OK \(c["name"].s) deleted"

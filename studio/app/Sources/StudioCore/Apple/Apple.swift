@@ -465,7 +465,7 @@ final class XcodeWatch {
     func say(_ s: String) { if let w = workId { Activity.append(w, "🛠 " + s) } }
 
     func line(_ l: String) {
-        file?.write(Data((DB.redact(l) + "\n").utf8))
+        try? file?.write(contentsOf: Data((DB.redact(l) + "\n").utf8))       // a full disk must not end the build
         let s = l.trimmed
         if s.hasPrefix("CompileSwift") || s.hasPrefix("SwiftCompile") || s.hasPrefix("CompileC ") || s.contains("] Compiling ") {
             compiled += 1; phase = "compiling"

@@ -113,16 +113,31 @@ def need_root():
     return r
 
 
+class Unreadable(SystemExit):
+    """A file that is not valid JSON. Uncaught, it ends the script with this one line."""
+
+
+def read_json(path):
+    try:
+        return json.loads(path.read_text())
+    except ValueError as e:  # state.json is committed, so a merge can leave conflict marks in it
+        raise Unreadable(f"gs: {path} is not valid JSON ({e}). Fix it by hand; nothing was changed.") from None
+
+
+def write_json(path, data):
+    """Replace the file in one step, so that a reader never sees half of it."""
+    t = path.with_suffix(".tmp")
+    t.write_text(json.dumps(data, indent=1, ensure_ascii=False))
+    t.replace(path)
+
+
 def load(r):
-    return json.loads((r / ".game" / "state.json").read_text())
+    return read_json(r / ".game" / "state.json")
 
 
 def save(r, s):
     s["updated"] = now()
-    f = r / ".game" / "state.json"
-    t = f.with_suffix(".tmp")
-    t.write_text(json.dumps(s, indent=1, ensure_ascii=False))
-    t.replace(f)
+    write_json(r / ".game" / "state.json", s)
     registry_put(r, s)
 
 
@@ -136,9 +151,11 @@ def jload(path, default):
 def registry_put(r, s):
     try:
         HOME.mkdir(parents=True, exist_ok=True)
-        reg = jload(HOME / "registry.json", {"projects": {}})
-        reg["projects"][s["slug"]] = {"path": str(r), "name": s["name"], "phase": s["phase"], "updated": s["updated"]}
-        (HOME / "registry.json").write_text(json.dumps(reg, indent=1))
+        with open(HOME / ".registry.lock", "w") as lock:  # every project writes this one file
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            reg = jload(HOME / "registry.json", {"projects": {}})
+            reg["projects"][s["slug"]] = {"path": str(r), "name": s["name"], "phase": s["phase"], "updated": s["updated"]}
+            write_json(HOME / "registry.json", reg)
     except OSError:
         pass  # sandboxed / read-only home: registry is best-effort
 
@@ -237,6 +254,17 @@ def flag(args, name):
     return False
 
 
+def slug_of(name):
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or die(f"no letter a-z or digit in '{name}': add --slug my-game")
+
+
+def version_of(v):
+    """'1.2' -> '1.2.0'"""
+    if not re.fullmatch(r"\d+(\.\d+){0,2}", str(v)):
+        die(f"version must look like 1.2.3, not '{v}'")
+    return ".".join((str(v).split(".") + ["0", "0"])[:3])
+
+
 def find_task(s, tid):
     tid = tid.upper() if tid[:1] in ("t", "T") else "T" + tid
     for t in s["tasks"]:
@@ -255,7 +283,7 @@ def seed(s, phase):
 
 def cmd_init(a):
     name = opt(a, "--name") or die("--name required")
-    slug = opt(a, "--slug") or re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    slug = opt(a, "--slug") or slug_of(name)
     plats = [p for p in (opt(a, "--platforms") or "steam-win,steam-mac,ios,ipados").split(",") if p]
     bad = [p for p in plats if p not in PLATFORMS]
     if bad:
@@ -352,7 +380,7 @@ def cmd_phase(r, s, a):
 def cmd_version(r, s, a):
     part = a[0] if a else None
     if part:
-        ma, mi, pa = (int(x) for x in s["version"].split("."))
+        ma, mi, pa = (int(x) for x in version_of(s["version"]).split("."))
         if part == "major":
             ma, mi, pa = ma + 1, 0, 0
         elif part == "minor":
@@ -446,7 +474,11 @@ def cmd_portfolio():
         if not (path / ".game" / "state.json").exists():
             print(f"{slug}: MISSING at {path}")
             continue
-        s = load(path)
+        try:
+            s = load(path)
+        except Unreadable as e:
+            print(f"{slug}: BROKEN {e}")
+            continue
         ot = open_tasks(s)
         top = fmt_task(ot[0], 40) if ot else "-"
         blk = f" | {len(s['blockers'])} blocker(s)" if s["blockers"] else ""
@@ -455,7 +487,7 @@ def cmd_portfolio():
 
 def cmd_config(a):
     f = HOME / "config.json"
-    cfg = jload(f, {})
+    cfg = read_json(f) if f.exists() else {}
     if not a:
         print(json.dumps(cfg, indent=1))
     elif len(a) == 1:
@@ -485,7 +517,10 @@ def cmd_hook():
             (r / ".game" / ".toolkit").write_text(str(TOOLKIT))
         except OSError:
             pass
-        lines += [brief(r, load(r)), "[game-studio] State CLI: .game/gs (help: .game/gs help). Continue with the `next` skill."]
+        try:
+            lines += [brief(r, load(r)), "[game-studio] State CLI: .game/gs (help: .game/gs help). Continue with the `next` skill."]
+        except Unreadable as e:
+            lines.append(f"[game-studio] {e}")
     text = "\n".join(lines)
     if event.get("hook_event_name") == "SessionStart":
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}))
@@ -571,7 +606,11 @@ def main(a):
     elif cmd == "set":
         if len(a) < 2:
             die("set KEY.PATH VALUE")
-        set_path(s, a[0], parse_val(" ".join(a[1:])))
+        text = " ".join(a[1:])
+        val = version_of(text.strip('"')) if a[0] == "version" else parse_val(text)  # version 1.10 is not the number 1.1
+        if a[0] == "phase" and val not in PHASES:
+            die(f"phase must be one of {','.join(PHASES)}")
+        set_path(s, a[0], val)
         save(r, s)
         print(f"{a[0]} set")
     elif cmd == "resume":
