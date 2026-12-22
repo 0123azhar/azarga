@@ -97,9 +97,11 @@ final class AgentToolsTests: Base {
         XCTAssertTrue(e.call("term_stop", ["session": 1]).hasPrefix("OK: stopped session 1"))
         XCTAssertTrue(e.call("term_read", ["session": 1]).contains("no session 1"))
         XCTAssertEqual(e.call("term_read"), "OK: no sessions running")
-        // ctrl-c ends a command; the session then reports its exit
-        _ = e.call("term_run", ["command": "sleep 30", "wait_s": 0])
-        XCTAssertTrue(e.call("term_write", ["session": 2, "key": "ctrl-c"]).contains("exit 130"))
+        // ctrl-c ends a command; the session then reports its exit. It is sent once the command runs: SwilChain 0.4.0 can lose an earlier one.
+        var started = e.call("term_run", ["command": "echo up; sleep 30", "wait_s": 1])
+        for _ in 0..<10 where !started.contains("\nup") { started = e.call("term_read", ["session": 2, "wait_s": 1]) }
+        let interrupted = e.call("term_write", ["session": 2, "key": "ctrl-c", "wait_s": 10])
+        XCTAssertTrue(interrupted.contains("exit 130"), interrupted)
         XCTAssertEqual(AgentTerm.key("ctrl-c"), "\u{03}")
         XCTAssertNil(AgentTerm.environment().keys.first { $0.contains("TOKEN") })
     }
