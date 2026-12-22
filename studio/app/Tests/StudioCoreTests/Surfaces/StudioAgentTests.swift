@@ -83,6 +83,15 @@ final class StudioAgentTests: Base {
         XCTAssertLessThan(exitCode.v, 0)
     }
 
+    /// The window gave up after 16 minutes, but the agent may work for an hour on each provider that it turns to.
+    func testTheWindowWaitsAsLongAsTheAgentMayTake() throws {
+        XCTAssertEqual(StudioAgent.longest, 2 * 900 + 60)
+        try StudioAgent.setDirect(true)
+        XCTAssertEqual(StudioAgent.longest, 2 * 3600 + 60)
+        XCTAssertEqual(CLI.reason("asking claude\nFAIL: claude is out of quota until 05:00\nmore"), "claude is out of quota until 05:00")
+        XCTAssertEqual(CLI.reason("  zsh: command not found: studio\n"), "zsh: command not found: studio")
+    }
+
     func testGuideReadsManualsAndIsAnOwnerTool() {
         XCTAssertTrue(Guide.answer(nil).hasPrefix("OK: capabilities"))
         XCTAssertTrue(Guide.answer("restore points").contains("## "))
@@ -102,7 +111,7 @@ final class StudioAgentTests: Base {
 
     func testSpecificClaudeAndCodexModelVersionsPersistAndRun() throws {
         let engine = "claude:claude-opus-5-5"
-        Config.set("providers.claude.model_list", ["haiku", "sonnet", "opus"])
+        try Config.set("providers.claude.model_list", ["haiku", "sonnet", "opus"])
         XCTAssertTrue(StudioAgent.choices().contains("claude:claude-fable-5-2")) // shipped IDs survive an old persisted list
         XCTAssertTrue(StudioAgent.choices().contains(engine))
         try StudioAgent.setProvider(engine)

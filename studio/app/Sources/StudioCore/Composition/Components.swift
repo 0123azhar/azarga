@@ -209,11 +209,11 @@ public enum Components {
     public static func set(_ id: String, on: Bool) throws {
         guard let c = byId[id] else { throw StudioError.value("unknown component \(id)") }
         switch c.toggle {
-        case .setting(let key)?: Config.set(key, .bool(on))
+        case .setting(let key)?: try Config.set(key, .bool(on))
         case .listed?:
             var off = Set(Config.get("components.off").strings)
             if on { off.remove(id) } else { off.insert(id) }
-            Config.set("components.off", J(off.sorted()))
+            try Config.set("components.off", J(off.sorted()))
         case nil: throw StudioError.value("\(c.name) cannot be turned off: the studio needs it")
         }
         try DB.audit("component.toggle", ref: "component:\(id)", ["component": J(id), "on": .bool(on)])

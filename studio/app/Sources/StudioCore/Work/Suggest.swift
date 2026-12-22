@@ -30,7 +30,7 @@ extension AppState {
             return os.isEmpty || family.isEmpty || os == family
         }
         f.open = f.mine.filter { !closedStates.contains($0["state"].s) }
-        f.done = f.mine.filter { $0["state"].s == "done" }
+        f.done = try f.mine.filter { try $0["state"].s == "done" && ($0["kind"].s != "product" || Workflow.advisedAgainst($0["id"].int) == nil) }
         f.needsOwner = f.mine.filter { ["blocked", "failed", "waiting_approval"].contains($0["state"].s) }
         f.steps = (try platforms(p).first { $0["family"].s == family } ?? [:])["steps"].arr
         f.failing = f.steps.filter { $0["result"].s == "fail" }

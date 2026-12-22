@@ -123,7 +123,13 @@ public enum ScreenIndicator {
         }
 
         func stop() {
-            Privacy.stop()
+            do { try Privacy.stop() } catch {                    // the banner stays: agents may still use the screen
+                let a = NSAlert()
+                a.messageText = "Screen access could not be stopped"
+                a.informativeText = "\(error)"
+                a.runModal()
+                return
+            }
             NSApp.terminate(nil)
         }
     }

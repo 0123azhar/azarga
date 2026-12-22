@@ -210,9 +210,13 @@ public enum Projects {
     }
 
     // ---------------------------------------------------------------- queue and control
+    public static let workKinds = ["product", "feature", "fix", "qa", "release"]
+
     @discardableResult
     public static func enqueue(_ slug: String, _ kind: String, _ title: String, payload: JSON = [:], priority: Int = 0) throws -> Int {
-        if try DB.project(slug) == nil { throw StudioError.value("unknown project \(slug)") }
+        guard let p = try DB.project(slug) else { throw StudioError.value("unknown project \(slug)") }
+        guard workKinds.contains(kind) else { throw StudioError.value("kind must be \(workKinds.dropLast().joined(separator: ", ")) or \(workKinds.last!), not \(kind)") }
+        guard p["state"].s != "deleted" else { throw StudioError.value("\(slug) was deleted from the studio; adopt its repository again to bring it back") }
         let wid = try DB.x("INSERT INTO work(project,kind,title,payload,priority,created,updated) VALUES(?,?,?,?,?,?,?)",
                            slug, kind, title, payload.dump(), priority, now(), now()).lastRowId
         try DB.audit("work.queued", project: slug, work: wid, ["kind": J(kind), "title": J(title)])
@@ -221,9 +225,10 @@ public enum Projects {
 
     public static func setProjectState(_ slug: String, _ state: String) throws {
         guard states.contains(state) else { throw StudioError.value("state must be one of \(states.joined(separator: ", "))") }
+        guard try DB.project(slug) != nil else { throw StudioError.value("unknown app \(slug)") }
         try DB.x("UPDATE projects SET state=?, updated=? WHERE slug=?", state, now(), slug)
         if state == "cancelled" {
-            try DB.x("UPDATE work SET state='cancelled', updated=? WHERE project=? AND state NOT IN ('done','failed','cancelled')", now(), slug)
+            for w in try DB.q("SELECT id FROM work WHERE project=? AND state NOT IN ('done','failed','cancelled')", slug) { try setWorkState(w["id"].int, "cancel") }
         }
         try DB.audit("project.\(state)", project: slug)
     }
@@ -232,7 +237,7 @@ public enum Projects {
     public static func delete(_ slug: String) throws -> JSON {
         guard let p = try DB.project(slug) else { throw StudioError.value("unknown app \(slug)") }
         guard p["state"].s == "paused" else { throw StudioError.value("deactivate the app before deleting it") }
-        if try DB.one("SELECT id FROM steps WHERE project=? AND state='running' LIMIT 1", slug) != nil {
+        if try Scheduler.isRunning() && DB.one("SELECT id FROM steps WHERE project=? AND state='running' LIMIT 1", slug) != nil {
             throw StudioError.value("an agent is still stopping; try deleting again when it has finished")
         }
         try setProjectState(slug, "deleted")
@@ -241,16 +246,27 @@ public enum Projects {
 
     static func family(_ platform: String) -> String { String(platform.split(separator: "-").first ?? "") }
 
-    /// Owner choice of target OS: add or remove ios | ipados | macos. Apps and games keep at least one; a tool may keep only its
-    /// other platforms (e.g. python). A tool's macOS target defaults to a direct (Developer ID) build, an app's to the App Store.
+    /// Owner choice of target OS: add or remove ios | ipados | macos.
     @discardableResult
     public static func setPlatform(_ slug: String?, _ fam: String, _ on: Bool) throws -> [String] {
         guard let slug = slug, let p = try DB.project(slug), apple.contains(fam) else { throw StudioError.value("unknown project or platform") }
+        let has = Set(p["platforms"].strings.map(family)).intersection(apple)
+        return try setPlatforms(slug, on ? has.union([fam]) : has.subtracting([fam]))
+    }
+
+    /// Build for exactly these of ios | ipados | macos; nothing changes when one is unknown or none is left. Apps and games keep at least
+    /// one; a tool may keep only its other platforms (e.g. python). A tool's macOS target defaults to a direct (Developer ID) build, an
+    /// app's to the App Store.
+    @discardableResult
+    public static func setPlatforms(_ slug: String, _ want: Set<String>) throws -> [String] {
+        guard let p = try DB.project(slug) else { throw StudioError.value("unknown project \(slug)") }
+        let odd = want.subtracting(apple).sorted(), tool = p["kind"].s == "tool"
+        guard odd.isEmpty else { throw StudioError.value("unknown OS \(odd.joined(separator: ", ")) (choose from \(apple.joined(separator: ", ")))") }
         let had = p["platforms"].strings
-        var cur = had.filter { family($0) != fam }
-        if on { cur.append(had.first { family($0) == fam } ?? (fam == "macos" ? (p["kind"].s == "tool" ? "macos-direct" : "macos-appstore") : fam)) }
-        if cur.isEmpty || (["app", "game"].contains(p["kind"].s) && !cur.contains(where: { apple.contains(family($0)) })) {
-            throw StudioError.value("\(p["kind"].s == "tool" ? "a tool needs at least one platform" : "an app must build for at least one OS")")
+        var cur = had.filter { !apple.contains(family($0)) || want.contains(family($0)) }
+        cur += apple.filter { fam in want.contains(fam) && !had.contains { family($0) == fam } }.map { $0 == "macos" ? (tool ? "macos-direct" : "macos-appstore") : $0 }
+        if cur.isEmpty || (["app", "game"].contains(p["kind"].s) && want.isEmpty) {
+            throw StudioError.value(tool ? "a tool needs at least one platform" : "an app must build for at least one OS")
         }
         cur = cur.enumerated().sorted { a, b in
             let x = apple.firstIndex(of: family(a.element)) ?? 9, y = apple.firstIndex(of: family(b.element)) ?? 9
@@ -262,13 +278,6 @@ public enum Projects {
     }
 
     private static let selfUpdates = SelfUpdateBatch()
-
-    /// Flushes queued studio self-fixes as one restore/install/relaunch cycle.
-    public static func flushSelfUpdates() throws -> Int {
-        try selfUpdates.flush(saveRestorePoint: {
-            _ = try Restore.save(repo: Config.home(), note: "before studio self-update", auto: true)
-        }, relaunch: {})
-    }
 
     /// Close the last preview, rebuild the current sources, and launch the app again for quick visual iteration.
     public static func rebuildRelaunch(_ slug: String) throws -> JSON {
@@ -293,12 +302,16 @@ public enum Projects {
         return ["ok": .bool(r["result"].s == "pass"), "message": J(r["result"].s == "pass" ? "Rebuilt and relaunched \(p["name"].s)." : "Could not relaunch \(p["name"].s): \(r["summary"].s)")]
     }
 
-    /// pause | resume | cancel one work item. A running item stops at its next checkpoint (Experts.control).
+    /// pause | resume | cancel one work item; returns the state it has now. A running item stops at its next checkpoint (Experts.control).
+    /// A failed one can still be tried again or cancelled, as in the window (Decide). Throws for one that has ended. Cancelling also withdraws
+    /// its request for approval and undoes what its agents had not finished: now, or when the run or other work in the app's folder has ended.
     @discardableResult
-    public static func setWorkState(_ workId: Int, _ action: String) throws -> String {
+    public static func setWorkState(_ workId: Int, _ action: String, actor: String = "studio") throws -> String {
         guard let w = try DB.work(workId) else { throw StudioError.value("unknown work \(workId)") }
         let st = w["state"].s
-        if ["done", "failed", "cancelled"].contains(st) { return st }
+        if ["done", "cancelled"].contains(st) || (st == "failed" && !["resume", "cancel"].contains(action)) {
+            throw StudioError.value("#\(workId) is \(st); there is nothing to \(action)")
+        }
         if action == "remove" {     // only owner-added (chat/app) work that never started, e.g. still waiting for quota
             let pl = w["payload"].str.flatMap(JSON.parse) ?? w["payload"]
             guard pl["by"].s == "owner" else { throw StudioError.value("#\(workId) was not added by you; cancel it instead") }
@@ -312,20 +325,28 @@ public enum Projects {
             return "removed"
         }
         guard let newState = ["pause": "paused", "resume": "queued", "cancel": "cancelled"][action] else { throw StudioError.value("unknown action \(action)") }
-        if action == "resume", !["paused", "blocked", "waiting_quota"].contains(st) { return st }   // blocked: owner resolved it; quota: retry now
+        if action == "resume", !["paused", "blocked", "failed", "waiting_quota"].contains(st) { return st }   // blocked, failed: owner resolved it; quota: retry now
         var f: [String: JSONable?] = ["state": newState]
         if action == "resume" {
             f["not_before"] = 0
             f["blocker"] = ""
             // A run that ended blocked has a finished checkpoint: without a fresh check it would only report the old block again.
             // That includes one paused after it blocked (work 22); reopen leaves a run paused mid-way untouched.
-            if ["blocked", "paused"].contains(st), try Workflow.reopen(workId) { f["attempts"] = 0 }
+            if st != "waiting_quota", try Workflow.reopen(workId) || st == "failed" { f["attempts"] = 0 }
         }
         try DB.workSet(workId, f)
         if action != "resume" {     // the step's session is kept: resuming continues it (Experts.dispatch picks up paused steps)
             try DB.x("UPDATE steps SET state=? WHERE work_id=? AND state='running'", action == "pause" ? "paused" : "cancelled", workId)
         }
-        try DB.audit("work.\(action)", project: w["project"].str, work: workId)
+        try DB.audit("work.\(action)", actor: actor, project: w["project"].str, work: workId)
+        if action == "cancel" {
+            try Approvals.withdraw(workId)
+            let lease = "repo:\(w["project"].s)", holder = "cancel:\(ProcessInfo.processInfo.processIdentifier)"
+            if let p = try DB.project(w["project"].s), AppFolder.trouble(p) == nil, try DB.leaseAcquire(lease, holder) {
+                defer { _ = try? DB.leaseRelease(lease, holder) }
+                _ = try? OwnerEdits.dropCancelled(p)
+            }
+        }
         return newState
     }
 
@@ -337,13 +358,13 @@ public enum Projects {
     /// Compact per-project status for the CLI, the MCP status tool and the assistant.
     public static func status(_ slug: String? = nil) throws -> JSON {
         var out: [JSON] = []
-        for var p in try DB.q("SELECT slug,name,state,workdir FROM projects" + (slug != nil ? " WHERE slug=?" : "") + " ORDER BY slug",
+        for var p in try DB.q("SELECT slug,name,state,workdir FROM projects WHERE " + (slug != nil ? "slug=?" : "state<>'deleted'") + " ORDER BY slug",
                               args: slug.map { [$0] } ?? []) {
             var counts: JSON = [:]
             for r in try DB.q("SELECT state, COUNT(*) n FROM work WHERE project=? GROUP BY state", p["slug"]) { counts[r["state"].s] = r["n"] }
             p["counts"] = counts
-            p["active"] = .array(try DB.q("SELECT id,kind,title,state,stage,next_action,blocker FROM work WHERE project=? AND state NOT IN "
-                + "('done','failed','cancelled') ORDER BY priority DESC, id LIMIT 5", p["slug"]))
+            p["active"] = .array(try DB.q("SELECT id,kind,title,state,stage,next_action,CASE state WHEN 'failed' THEN last_result ELSE blocker END blocker "
+                + "FROM work WHERE project=? AND state NOT IN ('done','cancelled') ORDER BY state='failed', priority DESC, id LIMIT 5", p["slug"]))
             out.append(p)
         }
         return ["paused_all": .bool(try DB.kvGet("paused_all").truthy), "projects": .array(out)]

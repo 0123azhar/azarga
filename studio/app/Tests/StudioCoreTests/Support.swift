@@ -45,7 +45,7 @@ class Base: XCTestCase {
         }
         setenv("GAME_STUDIO_HOME", Files.join(tmp, "gshome"), 1)
         Config.userStudioHome = Files.join(tmp, "user-home", ".game-studio")   // never the owner's real toolkit pointer
-        for p in ["claude", "codex"] { Config.set("providers.\(p).sim", true) }
+        for p in ["claude", "codex"] { try Config.set("providers.\(p).sim", true) }
         XcodeBridge.transport = { _ in ["result": ["tools": []]] }      // no real Xcode in tests
         XcodeBridge.shared.reset()
         GitHubBridge.transport = { _ in ["result": ["tools": []]] }
@@ -162,13 +162,13 @@ class WorkflowBase: GitEnvBase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        Config.set("workflow.checks", "sim")
-        Config.set("workflow.release_service", "sim")
+        try Config.set("workflow.checks", "sim")
+        try Config.set("workflow.release_service", "sim")
         p = try Projects.new("Pocket Pomodoro", parent: tmp, scaffold: false)
         try fresh("claude_sub", 10)
         try fresh("codex_sub", 30)
         try DB.kvSet("sim", ["claude": ["used_pct": 10], "codex": ["used_pct": 30]])
-        Config.set("small_fix.enabled", false)      // full-pipeline tests; SmallFixTests turns it on
+        try Config.set("small_fix.enabled", false)      // full-pipeline tests; SmallFixTests turns it on
     }
 
     func steps(_ w: Int) throws -> [String: String] {
@@ -280,7 +280,7 @@ class ContractBase: Base {
         let kit = Files.join(tmp, "toolkit")
         try Files.mkdir(kit)
         setenv("GAME_STUDIO_TOOLKIT", kit, 1)
-        Config.set("usage_fallback.codex", "always")             // post-run Codex readings come from the (stubbed) app-server
+        try Config.set("usage_fallback.codex", "always")             // post-run Codex readings come from the (stubbed) app-server
         Quota.rpc = { calls, _ in calls.count == 2 ? [["account": ["planType": "plus"]], Fixtures.codexLimits] : [Fixtures.codexLimits] }
     }
 

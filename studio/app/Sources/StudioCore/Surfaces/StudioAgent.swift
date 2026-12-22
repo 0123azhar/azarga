@@ -6,7 +6,7 @@
 // app's repository with the studio's file, terminal and web tools (sandboxed, audited) instead of queueing work items.
 //   studio agent ask "TEXT" [--new]     studio agent history     studio agent reset     studio agent direct on|off
 // Channels: the Mac app's Studio agent page ("app"), Telegram ("phone") and A2A agents over remote access ("a2a", A2A.swift) share
-// this brain; each keeps its own conversation.
+// this brain; each keeps its own conversation. An A2A agent has the limits of a remote app: no direct mode, no database or logs.
 @_spi(Internal) import SwilChainCore
 @_spi(Internal) import SwilChainMemory
 import Foundation
@@ -53,8 +53,8 @@ public enum StudioAgent {
 
     /// Whether the agent works directly in app repositories (owner tool app_do) instead of only queueing work.
     public static var direct: Bool { Config.get("agent.direct").truthy }
-    public static func setDirect(_ on: Bool) {
-        Config.set("agent.direct", .bool(on))
+    public static func setDirect(_ on: Bool) throws {
+        try Config.set("agent.direct", .bool(on))
         _ = try? DB.audit("agent.direct", actor: "owner", ["on": .bool(on)])
     }
 
@@ -65,16 +65,7 @@ public enum StudioAgent {
     /// Run one turn: (prompt, resume session, engine "provider" or "provider:model", channel) -> (reply, session id, engine used).
     static var runner: (String, String?, String, String?, String) throws -> (String, String?, String) = { text, session, engine, effort, channel in
         let (provider, model) = split(engine)
-        var spec = RunSpec(prompt: text, cwd: Config.gsHome())
-        spec.role = "chat"
-        spec.tier = "standard"
-        spec.mcpRole = "owner"
-        let direct = StudioAgent.direct
-        spec.timeoutS = direct ? 3600 : 900                          // doing the work takes longer than queueing it
-        spec.resumeId = session
-        spec.name = "studio agent (\(channel))"
-        spec.effort = effort
-        spec.system = system(direct: direct) + (channel == "phone" ? "\n" + phoneStyle : "")
+        var spec = spec(text, session: session, effort: effort, channel: channel)
         var lastErr = ""
         for p in candidates(provider) {
             spec.model = p == provider ? model : nil                 // a chosen model only applies to its own provider
@@ -85,6 +76,28 @@ public enum StudioAgent {
         }
         throw StudioError.value("no provider could answer (\(lastErr.cut(160)))")
     }
+
+    /// How one turn runs. The role names the caller to the owner tools ("agent:<role>@<provider>"): an A2A agent is a remote app, so it gets
+    /// what remote apps get (`OwnerMCP.isRemote`) and never works in a repository itself.
+    static func spec(_ text: String, session: String?, effort: String?, channel: String) -> RunSpec {
+        let direct = StudioAgent.direct && channel != "a2a"
+        var spec = RunSpec(prompt: text, cwd: Config.gsHome())
+        spec.role = channel == "a2a" ? "a2a" : "chat"
+        spec.tier = "standard"
+        spec.mcpRole = "owner"
+        spec.timeoutS = limit(direct: direct)
+        spec.resumeId = session
+        spec.name = "studio agent (\(channel))"
+        spec.effort = effort
+        spec.system = system(direct: direct) + (channel == "phone" ? "\n" + phoneStyle : "")
+        return spec
+    }
+
+    /// Seconds that one provider gets for an answer: doing the work takes longer than queueing it.
+    private static func limit(direct: Bool) -> Double { direct ? 3600 : 900 }
+
+    /// Seconds after which `studio agent ask` has ended by itself, whichever providers it had to turn to.
+    public static var longest: Double { limit(direct: direct) * Double(max(1, Providers.names().count)) + 60 }
 
     /// "claude:opus" -> ("claude", "opus"); "claude" -> ("claude", nil).
     public static func split(_ engine: String) -> (String, String?) {

@@ -39,7 +39,7 @@ final class ApprovalsTests: Base {
     func ask() throws -> (String, String?) { try Approvals.request("demo", "upload", SCOPE, workId: w, summary: "Upload build 7") }
 
     func testCodeNeverStoredAndOnlyInLocalOutbox() throws {
-        Config.set("notify.channels", ["local", "claude-rc"])
+        try Config.set("notify.channels", ["local", "claude-rc"])
         let (_, c) = try ask()
         let code = try XCTUnwrap(c)
         XCTAssertEqual(code.count, 8)
@@ -69,6 +69,21 @@ final class ApprovalsTests: Base {
         let row = try XCTUnwrap(DB.one("SELECT * FROM approvals WHERE id=?", aid))
         XCTAssertEqual(row["decided_by"].s, me); XCTAssertEqual(row["decision_channel"].s, "local")
         assertApproval(try Approvals.respond(code, "approve", me))                    // single use
+    }
+
+    /// A late answer put a cancelled item back in the queue: it went on to the upload.
+    func testCancellingWithdrawsTheRequest() throws {
+        let (aid, c) = try ask(), code = try XCTUnwrap(c)
+        try DB.workSet(w, ["state": "waiting_approval", "blocker": "approval \(aid)"])
+        try Projects.setWorkState(w, "cancel")
+        XCTAssertEqual(try Approvals.pending().count, 0)
+        XCTAssertThrowsError(try Approvals.respond(code, "approve", me)) { XCTAssertTrue("\($0)".contains("approval is expired"), "\($0)") }
+        XCTAssertEqual(try DB.work(w)?["state"].s, "cancelled")
+        // an answer moves only the item that waits for it
+        let (_, again) = try ask()
+        for state in ["paused", "done"] { try DB.workSet(w, ["state": state]) }
+        XCTAssertEqual(try Approvals.respond(try XCTUnwrap(again), "approve", me)["state"].s, "approved")
+        XCTAssertEqual(try DB.work(w)?["state"].s, "done")
     }
 
     func testCheckBindsExactScopeAndConsume() throws {
@@ -130,7 +145,7 @@ final class ApprovalsTests: Base {
 final class NotifyTests: Base {
     override func setUpWithError() throws {
         try super.setUpWithError()
-        Config.set("notify.channels", ["sim"])
+        try Config.set("notify.channels", ["sim"])
     }
 
     func testBlockingNowOthersBatched() throws {
@@ -147,6 +162,23 @@ final class NotifyTests: Base {
         XCTAssertEqual(try Notify.flush(), 0)                                     // inside batch interval
         XCTAssertEqual(try Notify.flush(force: true), 1)
         XCTAssertEqual(try DB.kvGet("sim_outbox")[1]["subject"].s, "Studio digest (2 items)")
+    }
+
+    /// The app and a scheduler that has just started may both flush: what one has taken, the other must not send again.
+    func testADigestIsSentByOneProcessOnly() throws {
+        try Config.set("notify.channels", ["ntfy"])
+        let push = Notify.pusher
+        defer { Notify.pusher = push }
+        var sent: [String] = [], other: Int?
+        Notify.pusher = { _, row in
+            sent.append(row["subject"].s)
+            if other == nil { other = -1; other = try Notify.flush() }                // while the first still waits for the network
+        }
+        try Notify.send("demo", "one", "x")
+        try Notify.send("demo", "two", "x")
+        XCTAssertEqual(try Notify.flush(), 2)
+        XCTAssertEqual(other, 0)
+        XCTAssertEqual(sent, ["Studio digest (2 items)"])
     }
 
     func testSecretGoesToLocalOutboxEvenWithoutLocalChannel() throws {
@@ -232,8 +264,8 @@ final class PushTests: Base {
     override func setUpWithError() throws {
         try super.setUpWithError()
         srv = try PushServer()
-        Config.set("notify.ntfy", ["server": J("http://127.0.0.1:\(srv.port)"), "topic": "t-abc", "token": "tk"])
-        Config.set("notify.channels", ["local", "ntfy"])
+        try Config.set("notify.ntfy", ["server": J("http://127.0.0.1:\(srv.port)"), "topic": "t-abc", "token": "tk"])
+        try Config.set("notify.channels", ["local", "ntfy"])
         w = try project()
         try DB.workSet(w, ["state": "waiting_approval"])
     }
@@ -288,7 +320,7 @@ final class PushTests: Base {
         XCTAssertEqual(srv.got.count, 0)
         try Notify.flush(force: true)
         XCTAssertEqual(srv.got[0].0["priority"].int, 2)
-        Config.set("notify.ntfy.topic", "")
+        try Config.set("notify.ntfy.topic", "")
         try Notify.send("demo", "Blocked", "x", urgency: "blocking")
         XCTAssertEqual(srv.got.count, 1)
     }
@@ -302,7 +334,7 @@ final class PopupTests: Base {
         XCTAssertEqual(try Notify.popup(show: show), "")                          // nothing waiting
         try DB.workSet(w, ["state": "blocked", "blocker": "iPad is locked", "next_action": "unlock it, then studio resume"])
         XCTAssertEqual(try Notify.popup(show: show), "")                          // automatic pop-up is off by default
-        Config.set("notify.popup", true)
+        try Config.set("notify.popup", true)
         try Notify.popup(show: show)
         try Notify.popup(show: show)                                              // same item: not shown again
         XCTAssertEqual(shown.count, 1)

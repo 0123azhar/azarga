@@ -21,13 +21,13 @@ public enum Replay {
 
         // the owner's settings with everything that reaches outside simulated
         if let c = Files.read(Files.join(bundle, "config", "overrides.json")) { try Files.write(Files.join(Config.home(), "config.json"), c) }
-        for p in Config.get("providers").obj.keys { Config.set("providers.\(p).sim", true) }
-        Config.set("workflow.checks", "sim")
-        Config.set("workflow.release_service", "sim")
-        Config.set("notify.channels", ["sim"])
-        Config.set("notify.popup", false)
-        Config.set("vscode.auto_update", false)
-        Config.set("products_dir", J(Files.join(home, "apps")))
+        for p in Config.get("providers").obj.keys { try Config.set("providers.\(p).sim", true) }
+        try Config.set("workflow.checks", "sim")
+        try Config.set("workflow.release_service", "sim")
+        try Config.set("notify.channels", ["sim"])
+        try Config.set("notify.popup", false)
+        try Config.set("vscode.auto_update", false)
+        try Config.set("products_dir", J(Files.join(home, "apps")))
 
         guard let w = try DB.work(id) else { throw StudioError.value("work #\(id) is not in this bundle") }
         let slug = w["project"].s

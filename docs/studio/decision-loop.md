@@ -50,6 +50,8 @@ flowchart TD
 
 The first-version suggestion is a feature: it starts at build and QA checks the owner's brief. The separate product suggestion adds market research, a second opinion, a plan and packaging. The owner sees every outstanding quick check at once, so one answer can settle the whole list for the candidate commit.
 
+**Run this step** starts an item at any step. That step and all that follow run again, and earlier results stay in its history. A step that lacks what an earlier one makes goes back to it first: decide to research, gate and release to package.
+
 ## What stops each loop
 
 Every cycle has its own limit, so a stuck item ends with the owner instead of burning tokens.
@@ -64,3 +66,4 @@ Every cycle has its own limit, so a stuck item ends with the owner instead of bu
 | acceptance_gate → device / audit | once per commit | Results stored with the candidate SHA; never repeated for that commit. |
 | quick_fix retry | `small_fix.fails_to_escalate` | Revert, then the full pipeline takes over at build. |
 | owner reopen | resets counters | `studio resume` clears `qa_runs` and `qa_fix_round`, giving full budgets. |
+| scheduler restart → same step cut off again | `max_attempts` | An item whose run is cut off again before it finished a step counts as a failed attempt; it fails like any other, and the other items go on. |

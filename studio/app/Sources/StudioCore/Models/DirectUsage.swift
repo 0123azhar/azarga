@@ -77,7 +77,7 @@ public enum DirectUsage {
         guard r.status == 200, let d = JSON.parse(String(decoding: r.data, as: UTF8.self)) else {
             return fail(r.status == 401 ? "the Claude Code login was refused (HTTP 401)" : "usage endpoint answered HTTP \(r.status)")
         }
-        var n = 0, full: [Double] = []
+        var named: [String] = [], full: [Double] = []
         for win in ["five_hour", "seven_day"] {
             let w = d[win]
             guard w.truthy, !w["utilization"].isNull else { continue }
@@ -86,9 +86,10 @@ public enum DirectUsage {
                              detail: ["opus": d["seven_day_opus"]["utilization"], "sonnet": d["seven_day_sonnet"]["utilization"],
                                       "extra_usage": d["extra_usage"]["is_enabled"]])
             if pct >= 100 { full.append(reset ?? 0) }
-            n += 1
+            named.append(win)
         }
-        guard n > 0 else { return fail("usage endpoint returned no windows") }
+        guard !named.isEmpty else { return fail("usage endpoint returned no windows") }
+        try Quota.reported("claude_sub", named)
         if !full.isEmpty { try Quota.markThrottled("claude", full.max(), "/api/oauth/usage: window at 100%") }
         note("claude", keychain: kc.status, source: "Keychain", read: "ok")
         return nil
@@ -121,18 +122,20 @@ public enum DirectUsage {
     /// Record a /wham/usage answer; the snapshot matches `Quota.readCodex` (primary.resetsAt, throttled_until).
     static func ingestCodex(_ d: JSON) throws -> JSON {
         let rl = d["rate_limit"]
-        var snap: JSON = [:], ends: [(Double, Double)] = []
+        var snap: JSON = [:], ends: [(Double, Double)] = [], named: [String] = []
         for (key, name) in [("primary_window", "primary"), ("secondary_window", "secondary")] {
             let w = rl[key]
             guard w.truthy else { continue }
             let mins = w["limit_window_seconds"].int / 60
             let reset = w["reset_at"].optDbl ?? w["reset_after_seconds"].optDbl.map { now() + $0 }
-            try Quota.record("codex_sub", Quota.windows[mins] ?? "\(mins)m", w["used_percent"].dbl, reset, "provider-reported",
+            named.append(Quota.windows[mins] ?? "\(mins)m")
+            try Quota.record("codex_sub", named.last!, w["used_percent"].dbl, reset, "provider-reported",
                              "Codex login > /backend-api/wham/usage", plan: d["plan_type"].s,
                              detail: ["reached": rl["limit_reached"], "credits": d["credits"]["has_credits"]])
             snap[name] = ["usedPercent": w["used_percent"], "resetsAt": J(reset)]
             ends.append((w["used_percent"].dbl, reset ?? 0))
         }
+        try Quota.reported("codex_sub", named)
         if rl["limit_reached"].truthy || rl["allowed"] == .bool(false) {
             let full = ends.filter { $0.0 >= 100 }
             let until = (full.isEmpty ? ends : full).map { $0.1 }.max() ?? 0

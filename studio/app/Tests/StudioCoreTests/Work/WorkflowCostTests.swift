@@ -78,7 +78,7 @@ final class WorkflowCostTests: WorkflowBase {
     // MARK: QA routing (pilot app #22: top-tier QA 17x at 30k–190k fresh tokens each)
 
     /// Work 23: six full QAs on opus/high. Every QA after the first is a diff-only re-check at the mid tier, whatever the diff or cause.
-    func testQaRoutingFullFirstThenMidTierRecheck() {
+    func testQaRoutingFullFirstThenMidTierRecheck() throws {
         let first = Workflow.qaRoute(prior: [:], diff: (0, 0))
         XCTAssertFalse(first.recheck); XCTAssertNil(first.tier, "the first QA keeps the routed (top for high risk) tier")
         let prior: JSON = ["commit": "abc123", "passed": false]
@@ -88,7 +88,7 @@ final class WorkflowCostTests: WorkflowBase {
         }
         XCTAssertFalse(Workflow.qaRoute(prior: prior, diff: (0, 0)).recheck, "nothing to diff: full review")
         XCTAssertFalse(Workflow.qaRoute(prior: ["commit": "abc123"], diff: (5, 1)).recheck, "no earlier verdict to reuse")
-        Config.set("qa.recheck_tier", "cheap")
+        try Config.set("qa.recheck_tier", "cheap")
         XCTAssertEqual(Workflow.qaRoute(prior: prior, diff: (40, 2)).tier, "cheap", "the re-check tier is configurable")
     }
 
@@ -113,8 +113,8 @@ final class WorkflowCostTests: WorkflowBase {
 
     func testQaBudgetStopsTheLoopBeforeTheItemCap() throws {
         let w = try Projects.enqueue(slug, "fix", "Fix crash"), row = try XCTUnwrap(DB.work(w))
-        Config.set("work_token_budget", 0)
-        Config.set("node_token_budget.qa", 1000)
+        try Config.set("work_token_budget", 0)
+        try Config.set("node_token_budget.qa", 1000)
         XCTAssertNoThrow(try Experts.checkBudget(row, w, "qa", 0, continuing: false), "the first QA always runs")
         try DB.x("INSERT INTO steps(work_id,project,node,key,state,tokens) VALUES(?,?,?,?,?,?)", w, slug, "qa", "qa:0", "done", #"{"input":700,"output":100}"#)
         XCTAssertThrowsError(try Experts.checkBudget(row, w, "qa", 1, continuing: false)) { e in   // 800 + ~800 forecast > 1000
@@ -181,7 +181,7 @@ final class WorkflowCostTests: WorkflowBase {
     // MARK: studio vs single agent benchmark
 
     func testBenchQueuesStudioRunReportsAndKeepsNewest() throws {
-        Config.set("bench.keep", 2)
+        try Config.set("bench.keep", 2)
         XCTAssertThrowsError(try Bench.start(project: slug, task: "nope", mode: "studio", provider: nil))
         let r = try Bench.start(project: slug, task: "ui", mode: "studio", provider: nil)
         let w = r["work"].int

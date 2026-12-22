@@ -36,8 +36,7 @@ public enum Privacy {
     public static func desktopEnabled() -> Bool {
         guard Config.get("security.desktop_control.enabled").truthy else { return false }
         if let end = desktopExpires(), now() >= end {
-            Config.set("security.desktop_control.enabled", false)
-            _ = try? DB.audit("privacy.desktop_expired", ref: "after \(Config.get("privacy.session_minutes").int) minutes")
+            if (try? Config.set("security.desktop_control.enabled", false)) != nil { _ = try? DB.audit("privacy.desktop_expired", ref: "after \(Config.get("privacy.session_minutes").int) minutes") }
             return false
         }
         return true
@@ -80,11 +79,12 @@ public enum Privacy {
     }
 
     /// The owner's Stop: ends the session, switches whole-desktop control off and pauses app driving for ten minutes.
-    public static func stop(actor: String = "owner") {
-        try? Files.write(stopPath, String(now() + pause))
+    public static func stop(actor: String = "owner") throws {
         try? FileManager.default.removeItem(atPath: sessionPath)
-        if Config.get("security.desktop_control.enabled").truthy { Config.set("security.desktop_control.enabled", false) }
         _ = try? DB.audit("privacy.screen_stopped", actor: actor)
+        let paused = Result { try Files.write(stopPath, String(now() + pause)) }
+        if Config.get("security.desktop_control.enabled").truthy { try Config.set("security.desktop_control.enabled", false) }
+        try paused.get()
     }
 
     /// Lift the pause that Stop put on app driving.
@@ -107,17 +107,19 @@ public enum Privacy {
     }
 
     // ---------------------------------------------------------------- screenshots
+    /// They are in the folder of an app or of a work item (Config.artifacts). The build caches beside them hold tens of thousands of files.
     static func desktopShots() -> [String] {
-        let root = Files.join(Config.home(), "artifacts")
-        guard let e = FileManager.default.enumerator(atPath: root) else { return [] }
-        return e.compactMap { $0 as? String }.filter { let n = ($0 as NSString).lastPathComponent; return n.hasPrefix("desktop-") && n.hasSuffix(".png") }
-            .map { Files.join(root, $0) }
+        func below(_ dirs: [String]) -> [String] { dirs.flatMap { d in Files.ls(d).filter { !$0.hasPrefix("DerivedData-") }.map { Files.join(d, $0) } } }
+        let top = below([Files.join(Config.home(), "artifacts")]), apps = below(top)
+        let items = below(apps.filter { Rx("/w\\d+$").first($0) != nil })
+        return (top + apps + items).filter { let n = ($0 as NSString).lastPathComponent; return n.hasPrefix("desktop-") && n.hasSuffix(".png") }
     }
 
     /// Delete whole-desktop screenshots older than the retention setting (all of them with `all`). Returns how many were deleted.
+    /// `spare`: seconds a new one always stays. With "delete after use", an agent may only now be getting it.
     @discardableResult
-    public static func purgeScreenshots(all: Bool = false) -> Int {
-        let cutoff = now() - Double(Config.get("privacy.desktop_screenshot_keep_days").int) * 86400
+    public static func purgeScreenshots(all: Bool = false, spare: Double = 0) -> Int {
+        let cutoff = now() - max(spare, Double(Config.get("privacy.desktop_screenshot_keep_days").int) * 86400)
         let gone = desktopShots().filter { all || Files.mtime($0) < cutoff }
         gone.forEach { try? FileManager.default.removeItem(atPath: $0) }
         if all { _ = try? DB.audit("privacy.screenshots_deleted", actor: "owner", ref: "\(gone.count)") }
@@ -134,21 +136,21 @@ public enum Privacy {
     // ---------------------------------------------------------------- settings
     public static func setSessionMinutes(_ n: Int) throws {
         guard [0, 15, 60, 480].contains(n) else { throw StudioError.value("session minutes must be 15, 60, 480 or 0 (no limit)") }
-        Config.set("privacy.session_minutes", .int(n))
+        try Config.set("privacy.session_minutes", .int(n))
     }
 
     public static func setKeepDays(_ n: Int) throws {
         guard (0...365).contains(n) else { throw StudioError.value("keep days must be 0 (delete after use) to 365") }
-        Config.set("privacy.desktop_screenshot_keep_days", .int(n))
+        try Config.set("privacy.desktop_screenshot_keep_days", .int(n))
         purgeScreenshots()
     }
 
     public static func protect(_ bundleId: String, _ on: Bool) throws {
         let id = bundleId.trimmed
         guard id.contains("."), !id.contains(" "), id.count <= 200 else { throw StudioError.value("give an app bundle id such as com.example.Bank") }
-        var ids = Config.get("privacy.protected_apps").strings.filter { $0 != id }
-        if on { ids.append(id) }
-        Config.set("privacy.protected_apps", J(ids))
+        let ids = Config.get("privacy.protected_apps").strings
+        guard on || ids.contains(id) else { throw StudioError.value("\(id) is not a protected app") }
+        try Config.set("privacy.protected_apps", J(ids.filter { $0 != id } + (on ? [id] : [])))
     }
 
     /// Everything the Privacy card and `studio privacy` show.

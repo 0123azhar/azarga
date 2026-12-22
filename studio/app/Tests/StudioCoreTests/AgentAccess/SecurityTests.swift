@@ -70,15 +70,15 @@ final class SecurityTests: Base {
         XCTAssertNil(s["clients"].obj[cid])
     }
 
-    func testRemoteApprovalsCanBeTurnedOff() {
-        Config.set("security.remote.approvals", false)
+    func testRemoteApprovalsCanBeTurnedOff() throws {
+        try Config.set("security.remote.approvals", false)
         let out = mcp.call("decide", ["work": 1, "choice": J(Decide.approve)])
         XCTAssertTrue(out.hasPrefix("FAIL"), out)
     }
 
     func testDataIsOwnerOnlyAndCheckupReportsState() throws {
         _ = try DB.q("SELECT 1")
-        Config.set("security.desktop_control.enabled", true)
+        try Config.set("security.desktop_control.enabled", true)
         XCTAssertEqual(Security.mode(Config.home()) & 0o077, 0)
         XCTAssertEqual(Security.mode(Config.dbPath()) & 0o077, 0)
         XCTAssertEqual(Security.mode(Files.join(Config.home(), "config.json")) & 0o077, 0)
@@ -105,28 +105,28 @@ final class PrivacyTests: Base {
     }
 
     func testDesktopAccessIsTimeBoxed() throws {
-        Config.set("security.desktop_control.enabled", true)
+        try Config.set("security.desktop_control.enabled", true)
         XCTAssertTrue(Privacy.desktopEnabled())
         XCTAssertNotNil(Privacy.desktopExpires())
-        Config.set("security.desktop_control.enabled_at", .double(now() - 3601))
+        try Config.set("security.desktop_control.enabled_at", .double(now() - 3601))
         XCTAssertFalse(Privacy.desktopEnabled())                                   // expired after the default hour: switched off, audited
         XCTAssertFalse(Config.get("security.desktop_control.enabled").truthy)
         XCTAssertTrue(Security.events().contains { $0["event"].s == "privacy.desktop_expired" })
         try Privacy.setSessionMinutes(0)
-        Config.set("security.desktop_control.enabled", true)
+        try Config.set("security.desktop_control.enabled", true)
         XCTAssertNil(Privacy.desktopExpires())
         XCTAssertThrowsError(try Privacy.setSessionMinutes(7))
     }
 
     func testSessionStopAndProtectedApps() throws {
-        Config.set("security.desktop_control.enabled", true)
+        try Config.set("security.desktop_control.enabled", true)
         XCTAssertNil(Privacy.session())
         try Privacy.use("app", "demo")
         try Privacy.use("desktop", "demo")
         try Privacy.use("app", "demo")
         XCTAssertEqual(Privacy.session()?["mode"].s, "desktop")                    // the wider mode sticks for the session
         XCTAssertEqual(try DB.q("SELECT 1 FROM audit WHERE event='privacy.screen_session'").count, 1)
-        Privacy.stop()
+        try Privacy.stop()
         XCTAssertNil(Privacy.session())
         XCTAssertFalse(Privacy.desktopEnabled())
         XCTAssertThrowsError(try Privacy.use("app", "demo"))
@@ -149,6 +149,9 @@ final class PrivacyTests: Base {
         Privacy.used(new)
         XCTAssertTrue(Files.exists(new))
         try Privacy.setKeepDays(0)
+        XCTAssertFalse(Files.exists(new))
+        try Files.write(new, "x")
+        XCTAssertEqual(Privacy.purgeScreenshots(spare: 600), 0)                    // housekeeping leaves one that an agent is just getting
         _ = MCPServer.content("OK", new)
         XCTAssertFalse(Files.exists(new))                                          // delete after use
         XCTAssertEqual(Security.checkup().first { $0["id"].s == "screen" }?["state"].s, "ok")

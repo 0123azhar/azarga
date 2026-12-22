@@ -14,12 +14,13 @@ import Foundation
 
 extension Workflow {
     /// Allowed next steps per step ("" = finish). A step that names any other step stops the run instead of taking a wrong path.
+    /// The owner can start a run at any step: one that lacks what an earlier step makes goes back to that step.
     public static var routes: [String: Set<String>] = [
-        "research": ["decide"], "decide": ["plan", ""], "plan": ["build"], "quick_fix": ["quick_fix", "build", "qa", ""], "build": ["verify"], "verify": ["qa", "debug", "give_up"],
+        "research": ["decide"], "decide": ["plan", "", "research"], "plan": ["build"], "quick_fix": ["quick_fix", "build", "qa", ""], "build": ["verify"], "verify": ["qa", "debug", "give_up"],
         "debug": ["verify", "qa_unresolved", "give_up"], "give_up": [""], "qa": ["acceptance_gate", "debug", "qa_unresolved"],
         "acceptance_gate": ["package", "", "device", "audit", "debug", "qa_unresolved"], "device": ["acceptance_gate", "debug", "qa_unresolved"],
         "audit": ["acceptance_gate", "debug", "qa_unresolved"], "qa_unresolved": ["package", ""],
-        "package": ["gate"], "gate": ["release", ""], "release": [""],
+        "package": ["gate"], "gate": ["release", "", "package"], "release": ["", "package"],
     ]
 
     /// The step table. A test may replace a step to inject a fault.
@@ -36,6 +37,13 @@ extension Workflow {
         if let s = pl["start"].str, nodes[s] != nil { return s }      // owner asked to run from this step (e.g. a skipped one)
         if smallFix(w).ok { return "quick_fix" }
         return ["product": "research", "feature": pl["plan"].truthy ? "plan" : "build", "fix": "build", "release": "package", "qa": "qa"][w["kind"].s] ?? "plan"
+    }
+
+    /// The run ended at the decision: the research spoke against building the idea. nil when it was built, also later at the owner's wish.
+    static func advisedAgainst(_ workId: Int) throws -> String? {
+        guard let st = JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", workId)?["state"].str),
+              st["decision"]["status"].s == "stopped", st["build"].isNull else { return nil }
+        return "not built, because the review of its research advised against it (\(st["decision"]["path"].s))"
     }
 
     /// The pipeline over the current step table and routes (a test may have replaced either), checkpointed in `wf` and traced

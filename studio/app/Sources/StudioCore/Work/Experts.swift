@@ -1,8 +1,7 @@
 // Specialists, the expert router and the agent dispatcher.
 //
 // Routing here is studio-level mixture-of-experts: a deterministic gating function scores specialists and providers and
-// dispatches the best one (two for consequential or disputed decisions). It is unrelated to any model's internal
-// architecture, which is recorded separately in the `model_registry` setting and never read by the router.
+// dispatches the best one (two for consequential or disputed decisions). It is unrelated to any model's internal architecture.
 @_spi(Internal) import SwilChainCore
 import Foundation
 
@@ -89,14 +88,6 @@ public enum Experts {
     }
     static let tiers = ["cheap", "standard", "deep"]
     static let allCaps = ["mcp", "read", "web", "write"]
-    static let registrySeed = """
-    [{"provider": "anthropic", "models": "claude-haiku-5-5, claude-sonnet-5-5, claude-opus-5-5", "architecture": null,
-      "model_level_moe": "not documented by the provider", "source": "https://platform.claude.com/docs/en/about-claude/models/overview",
-      "retrieved": "2026-11-14"},
-     {"provider": "openai", "models": "gpt-5.6-luna, gpt-5.6-terra, gpt-5.6-sol", "architecture": null,
-      "model_level_moe": "not documented by the provider", "source": "https://learn.chatgpt.com/docs/pricing", "retrieved": "2026-11-14"}]
-    """
-
     public static func specialist(_ name: String) -> Specialist? { specialists.first { $0.name == name } }
 
     /// Honour pause and cancel between steps.
@@ -140,8 +131,9 @@ public enum Experts {
     }
 
     /// Choose specialist, provider and model tier. Persists inputs, choice and reason. Returns nil when no provider is eligible.
+    /// `going`: the provider that holds the interrupted session of this step. It goes on with it when it may take the step, whatever its score.
     public static func route(_ workId: Int, _ node: String, _ kind: String, risk: String = "low", needs: [String] = [], avoidProvider: String? = nil,
-                             exclude: [String] = [], secondOf: Int? = nil, tier: String? = nil, specialist: String? = nil) throws -> (JSON?, JSON) {
+                             exclude: [String] = [], secondOf: Int? = nil, tier: String? = nil, specialist: String? = nil, going: String? = nil) throws -> (JSON?, JSON) {
         guard let w = try DB.work(workId), let p = try DB.project(w["project"].str) else { throw StudioError.value("unknown work \(workId)") }
         let (specName, why) = try specialist.map { ($0, "\($0) requested by the workflow") } ?? pickSpecialist(kind, p["kind"].s, p["platforms"].strings)
         guard let s = self.specialist(specName) else { throw StudioError.value("unknown specialist \(specName)") }
@@ -217,12 +209,13 @@ public enum Experts {
                             "platforms": p["platforms"], "product_kind": p["kind"], "avoid_provider": J(avoidProvider), "exclude": J(exclude),
                             "chosen": ["provider": J(chosen.provider), "model": J(chosen.model), "effort": J(chosen.effort)], "providers": states,
                             "learned": J(predicted), "learned_support": J(learnedSupport), "learned_min_support": .int(minSupport)]
-        guard let prov = routing.chosen else {
+        guard let best = routing.chosen else {
             let rid = try DB.x("INSERT INTO routing(ts,work_id,project,node,inputs,specialist,provider,model,reason,scores,second_of,outcome) "
                 + "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", now(), workId, w["project"], node, inputs.dump(), specName, "", "",
                 "no eligible provider for \(node): " + skipped.joined(separator: "; "), "{}", secondOf, "no-provider").lastRowId
             return (nil, ["id": .int(rid), "states": states, "skipped": J(skipped)])
         }
+        let goesOn = going.map { scores[$0] != nil } ?? false, prov = goesOn ? going! : best
         // Costly only where it pays: the cheaper tier is predicted to fail and the next one clearly does better.
         var escalated = ""
         if let m = learned, tier == nil, let i = tiers.firstIndex(of: t), i < tiers.count - 1, let cur = predicted[prov],
@@ -239,6 +232,7 @@ public enum Experts {
         let (ok, n) = try stats(specName, prov)
         var reason = "\(why); \(prov)/\(model): score \(scores[prov]!) (verified \(ok)/\(n), headroom \(states[prov]["headroom"])% \(states[prov]["label"]))"
         if let a = avoidProvider { reason += prov != a ? "; independent of \(a)" : "; same provider as the author because no other was eligible" }
+        if goesOn { reason += "; goes on with its interrupted session" }
         if !skipped.isEmpty { reason += "; skipped " + skipped.joined(separator: "; ") }
         if risk == "high" { reason += "; tier \(t) for high risk" }
         if let pc = predicted[prov] { reason += "; learned P(verified) \(Int(pc * 100))% from \(learnedSupport[prov] ?? 0) same-bucket outcomes" }
@@ -325,6 +319,20 @@ public enum Experts {
             + "or `studio models limit work \(workId) <tokens>`) or work_token_budget (0 = no cap), then resume")
     }
 
+    /// Nobody can take the step, and these providers only because their sign-in has ended. Quota comes back by itself, a sign-in does not: the
+    /// wait names it first, and the owner hears of it once a day. Without a time to wait for, only the owner can get the work going.
+    private static func signIn(_ who: [String], _ until: Double?, _ skipped: [String], project: String) throws -> StudioError {
+        let ask = "\(who.joined(separator: " and ")) need\(who.count == 1 ? "s" : "") you to sign in again (in the app or CLI)"
+        guard let until else { return .blocked(ask) }
+        if try DB.one("SELECT 1 x FROM notifications WHERE subject=? AND ts>?", "Sign in again: " + who.joined(separator: ", "), now() - 86400) == nil {
+            try Notify.send(project, "Sign in again: " + who.joined(separator: ", "), Notify.body(ask,
+                recommended: "sign in; the studio tries again at its next usage refresh",
+                costOfWaiting: "its work waits for the other providers, until \(AppState.when(until))"), urgency: "blocking")
+        }
+        let others = skipped.filter { s in !who.contains { s.hasPrefix("\($0): ") } }
+        return .waitForQuota(until: until, reason: ([ask] + others).joined(separator: "; "))
+    }
+
     /// Run one typed agent task: route, run, switch provider on throttling, enforce write scope. Returns (data, route).
     public static func dispatch(_ workId: Int, _ node: String, _ kind: String, _ title: String, _ instructions: String, _ model: Model,
                                 risk: String = "low", needs: [String] = [], acceptance: [String] = [], avoidProvider: String? = nil,
@@ -337,36 +345,35 @@ public enum Experts {
             return (try model.validate(prior), ["id": nil, "provider": done["provider"], "specialist": done["role"], "reused": true])
         }
         var orphan = try DB.one("SELECT * FROM steps WHERE work_id=? AND key=? AND state IN ('running','paused') ORDER BY id DESC", workId, key)
-        var tried: [String] = [], failures = 0, tier = tier, switchWhy = "", lastFailure: String? = nil
+        var tried: [String] = [], signedOut: [String] = [], failures = 0, tier = tier, switchWhy = "", lastFailure: String? = nil
         while true {
             guard let w = try DB.work(workId), let p = try DB.project(w["project"].str) else { throw StudioError.value("unknown work \(workId)") }
             let cwd = p["workdir"].s, project = w["project"].s
             // A failed provider call can spend tokens before Studio switches provider or raises the tier.
             try checkBudget(w, workId, node, attempt, continuing: continueSession != nil)
-            var r: JSON
-            if let o = orphan, o["session_id"].truthy, Providers.names().contains(o["provider"].s) {
-                r = ["id": nil, "specialist": o["role"], "provider": o["provider"], "tier": "standard", "model": o["model"],
-                     "reason": "resume interrupted session"]
-            } else {
-                let (rr, extra) = try route(workId, node, kind, risk: risk, needs: needs, avoidProvider: avoidProvider, exclude: tried,
-                                            secondOf: secondOf, tier: tier, specialist: specialist)
-                guard let chosen = rr else {
-                    if let f = lastFailure {                    // nobody else can take it: retry the failed provider one tier up
-                        tried.removeAll { $0 == f }
-                        lastFailure = nil
-                        tier = tiers[min((tiers.firstIndex(of: tier ?? "standard") ?? 1) + 1, tiers.count - 1)]
-                        continue
-                    }
-                    let untils = extra["states"].obj.values.compactMap { $0["until"].optDbl }.filter { $0 != 0 }
-                    throw StudioError.waitForQuota(until: untils.min() ?? now() + 900,
-                                                   reason: "no eligible provider for \(node): " + extra["skipped"].strings.joined(separator: "; "))
+            // The provider that holds an interrupted session goes on with it, if the owner's choice, the reserve and the app's policy still allow it.
+            let holder = orphan.flatMap { $0["session_id"].truthy ? $0["provider"].str : nil }
+            let (rr, extra) = try route(workId, node, kind, risk: risk, needs: needs, avoidProvider: avoidProvider, exclude: tried,
+                                        secondOf: secondOf, tier: tier, specialist: specialist, going: holder)
+            guard var r = rr else {
+                if let f = lastFailure {                    // nobody else can take it: retry the failed provider one tier up
+                    tried.removeAll { $0 == f }
+                    lastFailure = nil
+                    tier = tiers[min((tiers.firstIndex(of: tier ?? "standard") ?? 1) + 1, tiers.count - 1)]
+                    continue
                 }
-                r = chosen
-                if let from = tried.last, from != chosen["provider"].s {
-                    try DB.audit("provider.switched", project: w["project"].str, work: workId, ref: "route:\(chosen["id"].int)",
-                                 ["node": J(node), "from": J(from), "to": chosen["provider"], "tier": chosen["tier"], "why": J(switchWhy)])
-                    Activity.append(workId, "⇄ \(from) \(switchWhy); switched to \(chosen["provider"].s) (\(chosen["model"].s))")
-                }
+                let until = extra["states"].obj.values.compactMap { $0["until"].optDbl }.filter { $0 != 0 }.min(), skipped = extra["skipped"].strings
+                guard signedOut.isEmpty else { throw try signIn(signedOut, until, skipped, project: w["project"].s) }
+                throw StudioError.waitForQuota(until: until ?? now() + 900, reason: "no eligible provider for \(node): " + skipped.joined(separator: "; "))
+            }
+            if let from = tried.last, from != r["provider"].s {
+                try DB.audit("provider.switched", project: w["project"].str, work: workId, ref: "route:\(r["id"].int)",
+                             ["node": J(node), "from": J(from), "to": r["provider"], "tier": r["tier"], "why": J(switchWhy)])
+                Activity.append(workId, "⇄ \(from) \(switchWhy); switched to \(r["provider"].s) (\(r["model"].s))")
+            }
+            if let o = orphan, r["provider"].str != holder {
+                try step(o["id"].int, ["state": "cancelled", "ended": now(), "summary": "cut off; the step started again"])
+                orphan = nil
             }
             guard let s = self.specialist(r["specialist"].s) else { throw StudioError.value("unknown specialist \(r["specialist"].s)") }
             let globs = write ?? writeScope(p, s.name)
@@ -395,6 +402,7 @@ public enum Experts {
             } else if resume != nil {
                 prompt = "Your previous turn was interrupted by a restart. Check the working tree, finish this task and return the result.\n\n" + prompt
                 stepId = orphan!["id"].int
+                try step(stepId, ["state": "running", "model": r["model"], "effort": r["effort"].s])
             } else {
                 stepId = try DB.x("INSERT INTO steps(work_id,project,node,role,provider,model,effort,state,started,key) VALUES(?,?,?,?,?,?,?,?,?,?)",
                                   workId, project, node, s.name, r["provider"], r["model"], r["effort"].s, "running", now(), key).lastRowId
@@ -462,10 +470,8 @@ public enum Experts {
                 try DB.audit("agent.failed", project: project, work: workId, ref: "step:\(stepId)", ["provider": J(prov), "error": J(res.error.cut(300))])
                 if res.needsAuth {
                     tried.append(prov)
+                    signedOut.append(prov)
                     switchWhy = "needs sign-in"
-                    if tried.count >= Providers.names().count {
-                        throw StudioError.blocked("\(prov) needs re-authentication (sign in again in its app or CLI)")
-                    }
                     continue
                 }
                 failures += 1
@@ -494,13 +500,5 @@ public enum Experts {
             r["session"] = ["provider": J(prov), "specialist": J(s.name), "id": J(res.sessionId), "tier": r["tier"], "model": r["model"]]
             return (data, r)
         }
-    }
-
-    public static func modelRegistry() throws -> JSON {
-        let reg = try DB.kvGet("model_registry")
-        if !reg.isNull { return reg }
-        let seed = JSON.parse(registrySeed)!
-        try DB.kvSet("model_registry", seed)
-        return seed
     }
 }

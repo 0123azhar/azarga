@@ -8,7 +8,7 @@ import XCTest
 final class SchedulerTests: Base {
     override func setUpWithError() throws {
         try super.setUpWithError()
-        Config.set("notify.channels", ["sim"])
+        try Config.set("notify.channels", ["sim"])
         for s in ["a", "b"] { _ = try Projects.new(s.uppercased(), parent: tmp, scaffold: false) }
     }
 
@@ -45,6 +45,35 @@ final class SchedulerTests: Base {
         XCTAssertEqual(try DB.kvGet("sim_outbox").arr.map { $0["subject"].s }, ["Blocked: needs you"])
     }
 
+    /// Only a button indexed an app, so its specialists searched an index without its docs and code.
+    func testAnAppIsIndexedWhenWorkOnItStarts() throws {
+        let root = try XCTUnwrap(DB.project("a"))["workdir"].s, w = try Projects.enqueue("a", "feature", "x")
+        try Files.write(Files.join(root, "docs/alarm.md"), "# Alarm\n\nThe quokka alarm rings at seven.\n")
+        checkedGit(root, "add", "-A"); checkedGit(root, "commit", "-qm", "docs")
+        var found: [String] = []
+        try sched { _ in found = try Rag.search("project:a", "quokka alarm").map { $0["source"].s } }.tick(wait: true)
+        XCTAssertEqual(found, ["docs/alarm.md"])
+        XCTAssertTrue(Files.read(Activity.path(w))?.contains("📚 indexed") == true)
+    }
+
+    /// No work is left, so no scheduler runs: the open app calls this. Before, all of it waited for the next piece of work.
+    func testHousekeepingGoesOnWithoutWork() throws {
+        let w = try Projects.enqueue("a", "feature", "x"), old = now() - 3 * 86400, dir = Config.artifacts("a", w)
+        try DB.x("UPDATE work SET state='done', updated=? WHERE id=?", old, w)
+        XCTAssertTrue(try DB.leaseAcquire("repo:a", "a scheduler that crashed", ttl: -1))
+        try Notify.send("a", "Not urgent", "x")
+        for f in ["test-ios.xcresult/Info.plist", "desktop-old.png", "desktop-new.png", "test-ios.log"] { try Files.write(Files.join(dir, f), "x") }
+        for f in ["test-ios.xcresult", "desktop-old.png", "test-ios.log"] {
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: old)], ofItemAtPath: Files.join(dir, f))
+        }
+        Diag.lastTidy = 0                                                  // it is hourly, and other tests ran a round
+        XCTAssertFalse(Scheduler.isRunning())
+        try Scheduler.housekeeping()
+        XCTAssertEqual(Files.ls(dir).sorted(), ["desktop-new.png", "test-ios.log"])
+        XCTAssertEqual(try DB.q("SELECT resource FROM leases").count, 0)
+        XCTAssertEqual(try DB.kvGet("sim_outbox").arr.map { $0["subject"].s }, ["Studio digest (1 items)"])
+    }
+
     func testDrainWaitsForQuotaInsteadOfExiting() throws {
         let w = try Projects.enqueue("a", "feature", "q")
         var calls = 0
@@ -57,6 +86,85 @@ final class SchedulerTests: Base {
         XCTAssertEqual(try s.drain(waitQuota: true), "nothing runnable")     // stayed until the wait passed, then ran it
         XCTAssertEqual(try work(w)["state"].s, "done")
         XCTAssertEqual(calls, 2)
+    }
+
+    /// A failed run is tried again a little later. The scheduler that the app starts ended before that, and nothing started another one.
+    func testDrainStaysForTheNextAttempt() throws {
+        let w = try Projects.enqueue("a", "feature", "x")
+        var calls = 0, tick = now()
+        let s = sched { _ in calls += 1; if calls == 1 { throw StudioError.runtime("the network connection was lost") } }
+        s.clock = { tick }
+        s.waitForQuotaTick = { tick += max($0, 60) }
+        XCTAssertEqual(try s.drain(waitQuota: true), "nothing runnable")
+        XCTAssertEqual(try work(w)["state"].s, "done")
+        XCTAssertEqual(calls, 2)
+    }
+
+    /// One failed round (a full disk) ended the scheduler, and left an item marked as running that nobody ran.
+    func testDrainGoesOnAfterAFailedRound() throws {
+        let w = try Projects.enqueue("a", "feature", "x"), s = sched { _ in }
+        try DB.x("CREATE TRIGGER full BEFORE INSERT ON audit WHEN NEW.event='work.started' BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END")
+        var meanwhile: [String] = []
+        s.waitForQuotaTick = { _ in
+            meanwhile.append((try? self.work(w)["state"].s) ?? "")
+            _ = try? DB.x("DROP TRIGGER full")
+        }
+        XCTAssertThrowsError(try s.drain(), "nobody waits for a better time")
+        XCTAssertEqual(try s.drain(waitQuota: true), "nothing runnable")
+        XCTAssertEqual(meanwhile, ["queued"])
+        XCTAssertEqual(try work(w)["state"].s, "done")
+    }
+
+    /// The run is over, but its outcome could not be stored: the item was "running" until somebody started the studio again.
+    func testDrainTakesUpAnItemThatLostItsRun() throws {
+        let w = try Projects.enqueue("a", "feature", "x")
+        var calls = 0
+        let s = sched { _ in
+            calls += 1
+            try DB.x(calls == 1 ? "CREATE TRIGGER full BEFORE UPDATE ON work BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END" : "SELECT 1")
+        }
+        s.waitForQuotaTick = { _ in _ = try? DB.x("DROP TRIGGER full") }
+        XCTAssertEqual(try s.drain(waitQuota: true), "nothing runnable")
+        XCTAssertEqual(try work(w)["state"].s, "done")
+        XCTAssertEqual(calls, 2)
+    }
+
+    /// The next item of one app waited until the item of another app was finished, although a slot was free.
+    func testAFreeSlotTakesTheNextItemAtOnce() throws {
+        let slow = try Projects.enqueue("a", "feature", "slow"), quick = DispatchSemaphore(value: 0)
+        for _ in 0..<2 { _ = try Projects.enqueue("b", "feature", "quick") }
+        var both = false
+        let s = sched { w in
+            if w != slow { quick.signal(); return }
+            both = quick.wait(timeout: .now() + 10) == .success && quick.wait(timeout: .now() + 10) == .success
+        }
+        XCTAssertEqual(try s.drain(), "nothing runnable")
+        XCTAssertTrue(both, "both items of b ran while the one of a did")
+        XCTAssertEqual(sched().maxParallel, 2)
+        XCTAssertEqual(Scheduler(maxParallel: 0).maxParallel, 1, "with no slot at all, work would be accepted and never run")
+    }
+
+    /// A run that takes the scheduler down did so again on every start, and cut off the work of the other apps each time.
+    func testAnItemThatIsCutOffAgainAndAgainFails() throws {
+        let w = try Projects.enqueue("a", "feature", "x"), s = sched { _ in }, limit = Config.get("max_attempts").int
+        func cutOff() throws -> JSON {
+            try DB.workSet(w, ["state": "running"])
+            XCTAssertEqual(try s.recover(), [w])
+            return try work(w)
+        }
+        for step in ["plan", "build"] {                                    // two restarts of the Mac, with progress in between
+            try Workflow.save(w, step, ["work_id": .int(w), "project": "a"])
+            let r = try cutOff()
+            XCTAssertEqual(r["state"].s, "queued", step); XCTAssertEqual(r["attempts"].int, 0, step); XCTAssertEqual(r["not_before"].dbl, 0, step)
+        }
+        for n in 1..<limit {
+            let r = try cutOff()
+            XCTAssertEqual(r["state"].s, "queued"); XCTAssertEqual(r["attempts"].int, n)
+            XCTAssertGreaterThan(r["not_before"].dbl, now(), "the other apps go first")
+        }
+        XCTAssertEqual(try cutOff()["state"].s, "failed")
+        XCTAssertTrue(try DB.one("SELECT symptoms FROM failures WHERE work_id=?", w)?["symptoms"].s.contains("the step build") == true)
+        XCTAssertEqual(try DB.kvGet("sim_outbox").arr.map { $0["subject"].s }, ["Work failed"])
     }
 
     func testBlockedProjectDoesNotStopOthers() throws {
@@ -135,7 +243,7 @@ final class SchedulerWorkflowTests: WorkflowBase {
     func testLeaseIsRenewedWhileWorkRuns() throws {
         _ = try Projects.new("Longrun", parent: tmp, scaffold: false)
         let id = try Projects.enqueue("longrun", "fix", "slow")
-        Config.set("lease_ttl_s", 0.6)
+        try Config.set("lease_ttl_s", 0.6)
         let renewed = DispatchSemaphore(value: 0)
         var heldLate = false
         let s = Scheduler(maxParallel: 1) { _ in
@@ -168,6 +276,21 @@ final class SchedulerWorkflowTests: WorkflowBase {
         let s = Scheduler(maxParallel: 1) { _ in }
         XCTAssertEqual(try s.tick(wait: true), [id])
         XCTAssertEqual(try DB.q("SELECT work_id FROM failures WHERE state='open'").map { $0["work_id"].int }, [other])
+    }
+
+    /// They stayed open for ever: 22 records of one cancelled item, in the triage and in every later release manifest.
+    func testAFinishedBuildClosesTheRecordsOfItemsGivenUpBefore() throws {
+        _ = try Projects.new("Heal", parent: tmp, scaffold: false)
+        let given = try Projects.enqueue("heal", "fix", "given up"), waiting = try Projects.enqueue("heal", "fix", "waits for the owner")
+        for w in [given, waiting] { try Scheduler.recordFailure("heal", w, "device", "no proof", next: "") }
+        try DB.workSet(given, ["state": "cancelled"])
+        try DB.workSet(waiting, ["state": "blocked"])
+        func open() throws -> [Int] { try DB.q("SELECT work_id FROM failures WHERE state='open' ORDER BY id").map { $0["work_id"].int } }
+        func finish(_ kind: String) throws { _ = try Projects.enqueue("heal", kind, "next"); try Scheduler(maxParallel: 1) { _ in }.tick(wait: true) }
+        try finish("qa")
+        XCTAssertEqual(try open(), [given, waiting])                                  // a check alone changes nothing in the app
+        try finish("fix")
+        XCTAssertEqual(try open(), [waiting])
     }
 
     func testCancelledWhileRunningStaysCancelled() throws {

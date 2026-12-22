@@ -29,7 +29,7 @@ final class DispatchTests: Base {
 
     func testFailingProviderSwitchesAndIsAudited() throws {
         try fresh("codex_sub", 40)
-        Config.set("call_retry.attempts", 0)
+        try Config.set("call_retry.attempts", 0)
         try DB.kvSet("sim", ["claude": ["fail_times": 1, "fail_msg": "boom"], "codex": ["used_pct": 40]])
         let (_, r) = try Experts.dispatch(w, "plan", "plan", "Plan", "do it", Base.R, write: ["docs/**"])
         XCTAssertEqual(r["provider"].s, "codex")
@@ -37,8 +37,57 @@ final class DispatchTests: Base {
         XCTAssertTrue(ev["data"].s.contains("\"from\":\"claude\""), ev["data"].s)
     }
 
+    /// A step that a restart had cut off went on with its old provider, although the owner had chosen another one since then, or only the part
+    /// of its quota was left that is kept for the owner.
+    func testACutOffStepGoesOnOnlyWhereItStillMayRun() throws {
+        var round = 0
+        func goOn() throws -> (provider: String, session: String, old: String) {
+            round += 1
+            let id = try DB.x("INSERT INTO steps(work_id,project,node,role,provider,model,effort,state,started,key,session_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                              w, "demo", "plan", "product_planning", "codex", "m", "", "running", now(), "plan:\(round)", "held").lastRowId
+            let (_, r) = try Experts.dispatch(w, "plan", "plan", "Plan", "do it", Base.R, attempt: round, write: ["docs/**"])
+            return (r["provider"].s, r["session"]["id"].s, try DB.one("SELECT state FROM steps WHERE id=?", id)!["state"].s)
+        }
+        try fresh("codex_sub", 40)                                            // claude has more room: a new step would go there
+        XCTAssertTrue(try goOn() == ("codex", "held", "done"))
+        try DB.workSet(w, ["payload": #"{"provider":"claude"}"#])
+        let chosen = try goOn()
+        XCTAssertEqual([chosen.provider, chosen.old], ["claude", "cancelled"])
+        try DB.workSet(w, ["payload": "{}"])
+        try fresh("codex_sub", 97)
+        let reserve = try goOn()
+        XCTAssertEqual([reserve.provider, reserve.old], ["claude", "cancelled"])
+        XCTAssertNotEqual(reserve.session, "held")
+    }
+
+    /// Codex needed a new sign-in and Claude was out of quota for days: the item only said that it waits for quota.
+    func testAMissingSignInIsNamedBeforeTheQuota() throws {
+        let bin = Files.join(tmp, "codex")
+        try Files.write(bin, "#!/bin/sh\necho '{\"type\":\"error\",\"message\":\"unexpected status 401 Unauthorized\"}'\nexit 1\n")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin)
+        try Config.set("notify.channels", ["sim"])
+        try Config.set("providers.codex.sim", false)
+        try Config.set("providers.codex.bin", J(bin))
+        let reset = now() + 5 * 86400
+        try Quota.markThrottled("claude", reset, "weekly limit")
+        for _ in 0..<2 {                                                      // each usage refresh lets the item try again
+            XCTAssertThrowsError(try Experts.dispatch(w, "plan", "plan", "Plan", "do it", Base.R)) { e in
+                guard case StudioError.waitForQuota(let until, let why) = e else { return XCTFail("\(e)") }
+                XCTAssertEqual(until, reset, accuracy: 1)
+                XCTAssertTrue(why.hasPrefix("codex needs you to sign in again (in the app or CLI); claude: "), why)
+                XCTAssertFalse(why.contains("already tried"), why)
+            }
+        }
+        XCTAssertEqual(try DB.kvGet("sim_outbox").arr.map { $0["subject"].s }, ["Sign in again: codex"], "told once")
+        try Config.set("providers.claude.enabled", false)                         // nobody whose quota could come back
+        XCTAssertThrowsError(try Experts.dispatch(w, "plan", "plan", "Plan", "do it", Base.R)) { e in
+            guard case StudioError.blocked(let why) = e else { return XCTFail("\(e)") }
+            XCTAssertEqual(why, "codex needs you to sign in again (in the app or CLI)")
+        }
+    }
+
     func testPaidInvalidAnswerExhaustsBudgetBeforeTierRetry() throws {
-        Config.set("work_token_budget", 150)
+        try Config.set("work_token_budget", 150)
         let invalid: JSON = ["data": ["plan": ["summary": []]]]
         try DB.kvSet("sim", ["claude": invalid, "codex": invalid])
 
@@ -52,7 +101,7 @@ final class DispatchTests: Base {
         XCTAssertEqual(try DB.q("SELECT state FROM steps WHERE work_id=? ORDER BY id", w).map { $0["state"].s }, ["failed"])
 
         try DB.kvSet("sim", [:])
-        Config.set("work_token_budget", 300)
+        try Config.set("work_token_budget", 300)
         _ = try dispatch()
         XCTAssertTrue(try dispatch()["reused"].truthy)
         XCTAssertEqual(try DB.q("SELECT state FROM steps WHERE work_id=? ORDER BY id", w).map { $0["state"].s }, ["failed", "done"])

@@ -31,7 +31,10 @@ public enum Sync {
         guard let p = try DB.project(slug) else { throw StudioError.value("unknown app \(slug)") }
         let repo = Files.resolve(p["repo"].s), w = p["workdir"].s, br = branch(p)
         guard !p["repo"].s.isEmpty, Files.exists(Files.join(repo, ".git")) else { throw StudioError.value("\(slug) has no git folder of its own") }
-        if (repo == Files.resolve(w)) == shared { return (false, "\(slug) already uses \(shared ? "the shared folder" : "a separate studio copy")", []) }
+        if (repo == Files.resolve(w)) == shared {
+            if try !shared && AppFolder.mend(p) { return (true, "the studio's copy at \(w) was gone; made it again on \(br)", []) }
+            return (false, "\(slug) already uses \(shared ? "the shared folder" : "a separate studio copy")", [])
+        }
         let holder = "sync:\(ProcessInfo.processInfo.processIdentifier)"
         guard try DB.leaseAcquire("repo:\(slug)", holder) else { throw StudioError.value("work is running on \(slug); switch after it finishes (or pause it)") }
         defer { _ = try? DB.leaseRelease("repo:\(slug)", holder) }

@@ -150,14 +150,14 @@ final class RestoreTests: Base {
         try "1".write(toFile: Files.join(repo, "a.txt"), atomically: true, encoding: .utf8)
         checkedGit(repo, "add", "."); checkedGit(repo, "commit", "-qm", "a")
         try DB.kvSet("marker", "saved")
-        Config.set("work_token_budget", 111)
+        try Config.set("work_token_budget", 111)
         try DB.audit("before.point")
         let name = try Restore.save(repo: repo, withApp: false)["name"].s
         for batch in 0..<30 {
             try DB.tx { for i in 0..<100 { try DB.kvSet("later.\(batch).\(i)", J(String(repeating: "x", count: 200))) } }
         }
         try DB.kvSet("marker", "changed")
-        Config.set("work_token_budget", 222)
+        try Config.set("work_token_budget", 222)
         return name
     }
 
@@ -384,6 +384,20 @@ final class RestoreTests: Base {
         XCTAssertFalse(r.ok)
         XCTAssertTrue(r.out.contains("has no studio data"), r.text)
         XCTAssertEqual(Files.ls(studio), [])
+    }
+
+    /// Every command and the window said only "schema: file is not a database". The answer names the way back, which has to work on such a file.
+    func testADamagedDatabaseSaysHowToPutACopyBack() throws {
+        let name = try changedSincePoint(), (studio, run) = try recovery()
+        setenv("GAME_STUDIO_HOME", (studio as NSString).deletingLastPathComponent, 1)       // Base puts it back
+        try Files.write(Files.join(studio, "studio.db"), String(repeating: "not a database. ", count: 500))
+        XCTAssertThrowsError(try DB.kvGet("marker")) { XCTAssertTrue("\($0)".contains("studio.db is damaged") && "\($0)".contains("backups/restore_app.sh list"), "\($0)") }
+        let found = try Diag.triage()                                                       // the window showed "0 problems"
+        XCTAssertEqual(found.map(\.level), [0])
+        XCTAssertTrue(found[0].title.contains("backups/restore_app.sh list"), found[0].title)
+        let r = run(name, "--data")
+        XCTAssertTrue(r.ok, r.text)
+        XCTAssertEqual(try DB.kvGet("marker"), "saved")
     }
 
     func testRecoveryScriptKeepsRowsACrashLeftInTheLog() throws {

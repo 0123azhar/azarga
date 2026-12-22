@@ -1,4 +1,4 @@
-// Security posture: owner-only data files, the checkup shown on the app's Security page and by `studio security`,
+// Security posture: owner-only data files, the checkup shown on the app's Privacy & Security page and by `studio security`,
 // and the recent security events from the audit chain.
 @_spi(Internal) import SwilChainCore
 import Foundation

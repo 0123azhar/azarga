@@ -11,6 +11,9 @@
 // and a file that changed afterwards is the owner's. A run that was cut off left no such commit: all that changed since its start counts
 // as the agents'. So does what an owner edits while an agent works, because nothing tells the two apart. What the studio undoes is
 // therefore kept as well (refs/studio-undone/<slug>/<time>, the newest `keepUndone`).
+//
+// A cancelled item never goes on: `dropCancelled` undoes what its agents had not finished. The edits of one that may still go on stay in
+// the folder. When another item starts there first, they get a commit that says whose they are.
 @_spi(Internal) import SwilChainCore
 import Foundation
 
@@ -53,10 +56,41 @@ enum OwnerEdits {
     }
 
     private static func save(_ p: JSON, _ work: Int, _ tree: String) throws -> String {
-        let cwd = p["workdir"].s, found = Git.differ(cwd, "HEAD", tree).count
-        let start = try Git.snapshot(cwd, "chore: uncommitted changes found before studio work #\(work) (\(files(found)))", tree)
+        let cwd = p["workdir"].s, found = Git.differ(cwd, "HEAD", tree), whose = try leftBy(p, except: work, found, tree)
+        let start = try Git.snapshot(cwd, "chore: uncommitted changes found before studio work #\(work) (\(files(found.count))\(whose))", tree)
         try Git.check(cwd, "update-ref", ref(p, "start", work), start)
         return start
+    }
+
+    /// The app's items that have stopped half-way: the files that each started from and, unless its run was cut off, those it left (as git trees).
+    private static func halfway(_ p: JSON, _ cwd: String) throws -> [(work: Int, start: String, left: String?)] {
+        let rows = Git.run(cwd, "for-each-ref", "--format=%(refname) %(tree)", refs(p, "start"), refs(p, "left")).lines.map { $0.components(separatedBy: " ") }
+        let trees = Dictionary(rows.filter { $0.count == 2 }.map { ($0[0], $0[1]) }) { $1 }
+        return try Set(trees.keys.compactMap { Int(($0 as NSString).lastPathComponent.prefix { $0 != "-" }) }).sorted().compactMap { work in
+            guard let start = trees[try ref(p, "start", work)] else { return nil }
+            return (work, start, trees[try ref(p, "left", work)])
+        }
+    }
+
+    /// Which of the files found are what the agents of other items left unfinished: "; 2 left by unfinished work #7", or "".
+    private static func leftBy(_ p: JSON, except work: Int, _ found: [String], _ tree: String) throws -> String {
+        let cwd = p["workdir"].s
+        return try found.isEmpty ? "" : halfway(p, cwd).map { other in
+            guard other.work != work, let left = other.left, left != other.start else { return "" }
+            let theirs = Set(Git.differ(cwd, other.start, left)).subtracting(Git.differ(cwd, left, tree)).intersection(found).count
+            return theirs == 0 ? "" : "; \(theirs) left by unfinished work #\(other.work)"
+        }.joined()
+    }
+
+    /// Undo what the agents of the app's cancelled items had changed and not finished: the next item would build on it. The caller holds the
+    /// app's lease. A folder that cannot be saved now, such as one with a merge in it, is left as it is until the next time.
+    static func dropCancelled(_ p: JSON) throws {
+        guard let cwd = checkout(p) else { return }
+        for (work, _, _) in try halfway(p, cwd) where try DB.work(work)?["state"].s == "cancelled" {
+            try begin(p, work: work)                                                              // what has changed since its last run is the owner's
+            try undo(p, changed(p, work: work), work: work)
+            for kind in ["start", "left"] { Git.run(cwd, "update-ref", "-d", try ref(p, kind, work)) }
+        }
     }
 
     /// Whether the item stopped half-way in an earlier run.

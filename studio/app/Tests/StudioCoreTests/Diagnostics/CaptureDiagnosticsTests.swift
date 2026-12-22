@@ -33,7 +33,6 @@ final class CaptureDiagnosticsTests: Base {
         let metas = Captures.list(w)
         XCTAssertEqual(metas.map { [$0["step"].int, $0["work"].int] }, [[step, w]])
         XCTAssertEqual([metas[0]["provider"].s, metas[0]["node"].s], ["claude", "plan"])
-        XCTAssertEqual(Captures.capturedSteps(w), [step])
         XCTAssertTrue(Captures.active().isEmpty)
 
         // reopened from disk, SwilChain's query explains the decision on this path
@@ -92,6 +91,13 @@ final class CaptureDiagnosticsTests: Base {
         let cmd = Captures.testCommand(exported)                         // what Diagnostics copies beside the fixture
         XCTAssertTrue(Files.exists(Files.join(cmd.dir, "Package.swift")) && cmd.dir.hasSuffix("studio/app"), cmd.dir)
         XCTAssertTrue(cmd.command.contains("SWILCHAIN_CAPTURE='\(exported)'") && cmd.command.contains("--filter CaptureDiagnosticsTests/testExportedBuildLogCapture"), cmd.command)
+    }
+
+    /// `finish` releases a run that may not have started yet: a gate it opened early would let A fail before B finished.
+    func testReleaseEndsOnlyTheHold() {
+        let f = BuildLogFixture(holdSecondAttempt: true)
+        f.release()
+        XCTAssertEqual([f.hold, f.aEntered, f.bEntered, f.bDone].map(\.opened), [true, false, false, false])
     }
 
     func testCopiedCommandRunsWithAndWithoutASiblingSwilChain() throws {

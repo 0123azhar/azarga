@@ -104,9 +104,6 @@ public enum Captures {
             .filter { Files.exists($0["path"].s) }.sorted { $0["saved"].dbl > $1["saved"].dbl }
     }
 
-    /// Steps of a work item that have a capture, for marking the waterfall's agent spans (span ref `step:<id>`).
-    public static func capturedSteps(_ work: Int) -> Set<Int> { Set(list(work).map { $0["step"].int }) }
-
     /// Reads a saved artifact (any file in SwilChain's capture JSON or JSONL format).
     public static func load(_ path: String) throws -> CaptureArtifact {
         let data = try Data(contentsOf: URL(fileURLWithPath: path))

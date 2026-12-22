@@ -108,9 +108,10 @@ public enum UIDrive {
         }
         try Files.write(sessionPath(project), s.dump())
         Thread.sleep(forTimeInterval: 3)
-        if !alive(project) { return ["result": "fail", "summary": "the app exited right after launch (crash on launch?)"] }
-        let where_ = platform == "macos" ? "this Mac" : "Simulator \(s["device"].s)"
-        try Apple.record(project, workId, "ui", "launch", where_, "pass", "launched for UI testing on \(where_)")
+        let where_ = platform == "macos" ? "this Mac" : "Simulator \(s["device"].s)", up = alive(project)
+        let what = up ? "launched for UI testing on \(where_)" : "the app exited right after launch (crash on launch?)"
+        try Apple.record(project, workId, "ui", "launch", where_, up ? "pass" : "fail", what)
+        if !up { return ["result": "fail", "summary": J(what)] }
         return ["result": "pass", "summary": J("launched on \(where_)" + (trusted() ? "" : ". Warning: \(needAX)"))]
     }
 

@@ -56,7 +56,10 @@ struct VSCodeExtensionSheet: View {
                 }))
                 Toggle("Update the extension automatically when Studio ships a newer one", isOn: Binding(get: { autoUpdate }, set: { on in
                     autoUpdate = on
-                    Config.set("vscode.auto_update", .bool(on))
+                    store.act({
+                        try Config.set("vscode.auto_update", .bool(on))
+                        return ["ok": true, "message": J("VS Code extension updates are \(on ? "automatic" : "manual") now")]
+                    }) { r in if !r["ok"].truthy { autoUpdate = !on } }
                 }))
                 Text("The studio checks the extension every few minutes while it runs and tells you when a window needs a reload.")
                     .font(.caption).foregroundStyle(Theme.muted)

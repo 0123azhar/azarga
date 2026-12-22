@@ -31,7 +31,7 @@ final class RagTests: Base {
         XCTAssertTrue(try Rag.ingestText("project:a", "keys/AuthKey.p8", "x", "requirements").hasPrefix("excluded"))
         _ = try Rag.ingestText("project:a", "docs/leak.md", "zebracorn sk-abcdefghijklmnopqrstuvwx", "requirements")
         XCTAssertEqual(try Rag.search("project:a", "zebracorn"), [])
-        Config.set("rag.employer_terms", ["Initech"])
+        try Config.set("rag.employer_terms", ["Initech"])
         XCTAssertEqual(try Rag.ingestText("project:a", "docs/w.md", "Initech roadmap", "requirements"), "excluded: employer material")
     }
 
@@ -42,6 +42,32 @@ final class RagTests: Base {
         checkedGit(root, "add", "-A"); checkedGit(root, "commit", "-qm", "docs")
         _ = try Rag.ingestProject("umlaut")
         XCTAssertEqual(try Rag.search("project:umlaut", "Zaubertrank Quokka").first?["source"].s.precomposedStringWithCanonicalMapping, "docs/Übersicht – Ziele.md")
+    }
+
+    // Re-indexing deleted every lesson of an app (they are in its scope, but in none of its files), and the whole index of an app whose disk
+    // was not connected.
+    func testReindexingKeepsTheLessonsAndAnAppThatCannotBeRead() throws {
+        let root = try Projects.new("Quokka", parent: tmp, scaffold: false)["workdir"].s
+        try Files.write(Files.join(root, "docs/alarm.md"), "# Alarm\n\nIt rings at seven.\n")
+        try Files.write(Files.join(root, "docs/snooze.md"), "# Snooze\n\nNine minutes.\n")
+        checkedGit(root, "add", "-A"); checkedGit(root, "commit", "-qm", "docs")
+        _ = try Rag.ingestText("project:quokka", "lesson:work-1-1", "Cause: the wrong time zone", "lesson", title: "lesson", ttlDays: 9)
+        func indexed() throws -> Set<String> { Set(try DB.q("SELECT source FROM rag_docs WHERE scope='project:quokka'").map { $0["source"].s }) }
+        _ = try Rag.refresh()
+        XCTAssertTrue(try indexed().isSuperset(of: ["docs/alarm.md", "docs/snooze.md", "lesson:work-1-1"]))
+        checkedGit(root, "rm", "-q", "docs/snooze.md")
+        _ = try Rag.refresh("project:quokka")
+        XCTAssertFalse(try indexed().contains("docs/snooze.md"))
+        XCTAssertTrue(try indexed().contains("lesson:work-1-1"))
+        let before = try indexed()
+        try FileManager.default.moveItem(atPath: root, toPath: root + "-away")
+        let r = CLI.main(["rag", "--scope", "project:quokka"])
+        XCTAssertEqual(r.code, 1)
+        XCTAssertTrue(r.out.contains("the files of 1 app cannot be read") && r.out.contains("project:quokka: The folder \(root) does not exist any more."), r.out)
+        XCTAssertEqual(try indexed(), before)
+        XCTAssertThrowsError(try Rag.refresh("project:typo"))
+        try DB.x("UPDATE projects SET state='deleted'")
+        XCTAssertNil(try Rag.refresh().obj["project:quokka"])
     }
 
     // The loader for approved sites was wired and shown on the Components page, but nothing called it: the shared sources stayed empty.

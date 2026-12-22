@@ -11,7 +11,10 @@ public enum Diag {
     // MARK: redaction
 
     /// Key names that hold a secret (JSON keys, key/value rows, environment): DB.secretKey plus HMAC keys, cookies and credentials.
-    static let secretName = Rx("(token|secret|password|passwd|api[_-]?key|authorization|private[_-]?key|hmac|cookie|credential|(^|[_-])code$)", ci: true)
+    static let secretName = Rx("(\(secretWords)|(^|[_-])code$)", ci: true)
+    /// The same names as they stand in a JSON text: only a text with one of them is parsed to find what to hide.
+    static let secretInJSON = Rx("(\(secretWords)|[\"_-]code\")", ci: true)
+    private static let secretWords = "token|secret|password|passwd|api[_-]?key|authorization|private[_-]?key|hmac|cookie|credential"
     static let pem = Rx("-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----")
     static let approvalCode = Rx("(?<=approve )[A-Z0-9]{4}-?[A-Z0-9]{4}\\b")
     static let ansi = Rx("\u{1b}\\[[0-9;?]*[A-Za-z]")
@@ -33,7 +36,7 @@ public enum Diag {
 
     /// One text cell: JSON that may hold a secret-named key is cleaned structurally, anything else scrubbed as text.
     static func cell(_ s: String) -> String {
-        if let f = s.first, f == "{" || f == "[", secretName.test(s), let j = JSON.parse(s) {
+        if let f = s.first, f == "{" || f == "[", secretInJSON.test(s), let j = JSON.parse(s) {
             let c = clean(j)
             if c != j { return c.dump() }
         }
@@ -93,17 +96,22 @@ public enum Diag {
         private(set) var shadowed: Set<String> = []
 
         /// Every table with `key` and `value` columns gets a same-named temp view (temp resolves first) whose `value` is
-        /// `<redacted>` where the key names a secret, so no alias, function or join over it can return the secret.
+        /// `<redacted>` where the key names a secret, and redacted inside elsewhere (a sign-in code within the state of remote
+        /// access), so no alias, function or join over it can return the secret.
         private func shadowSecrets() throws {
             sqlite3_create_function_v2(h, "studio_secret_key", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nil, { c, _, v in
                 let k = sqlite3_value_text(v![0]).map { String(cString: $0) } ?? ""
                 sqlite3_result_int(c, Diag.secretName.test(k) ? 1 : 0)
             }, nil, nil, nil)
+            sqlite3_create_function_v2(h, "studio_clean", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nil, { c, _, v in
+                guard sqlite3_value_type(v![0]) == SQLITE_TEXT, let t = sqlite3_value_text(v![0]) else { return sqlite3_result_value(c, v![0]) }
+                sqlite3_result_text(c, Diag.cell(String(cString: t)), -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))    // -1: SQLite copies it
+            }, nil, nil, nil)
             for t in try rows("SELECT name FROM main.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").rows.map({ $0[0].s }) {
                 let q = { (n: String) in "\"" + n.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
                 let cols = try rows("PRAGMA main.table_info(\(q(t)))").rows.map { $0[1].s }
                 guard cols.contains("key"), cols.contains("value") else { continue }
-                let sel = cols.map { $0 == "value" ? "CASE WHEN studio_secret_key(key) THEN '<redacted>' ELSE value END AS value" : q($0) }
+                let sel = cols.map { $0 == "value" ? "CASE WHEN studio_secret_key(key) THEN '<redacted>' ELSE studio_clean(value) END AS value" : q($0) }
                 guard sqlite3_exec(h, "CREATE TEMP VIEW \(q(t)) AS SELECT \(sel.joined(separator: ", ")) FROM main.\(q(t))", nil, nil, nil) == SQLITE_OK else {
                     throw StudioError.runtime("sql: cannot guard \(t): \(String(cString: sqlite3_errmsg(h)))")
                 }
@@ -309,7 +317,11 @@ public enum Diag {
 
     /// What looks wrong now, worst first, each with where to dig: in a bundle (`bundle`) its files and `sqlite3 studio.db`, live this tool's actions.
     public static func triage(bundle: Bool = false) throws -> [Finding] {
-        let db = try Handle(Config.dbPath()), t = now(), day = 86400.0
+        let db: Handle
+        do { db = try Handle(Config.dbPath()) } catch {
+            return [Finding(level: 0, title: DB.damage("\(error)") ?? "The studio database cannot be read: \(error)")]
+        }
+        let t = now(), day = 86400.0
         func q(_ sql: String, _ args: JSONable?...) -> [JSON] { db.objects(sql, args) }
         func sql(_ s: String) -> String { bundle ? "sqlite3 studio.db \"\(s)\"" : "sql: \(s)" }
         func work(_ id: Int) -> String { bundle ? "works/\(id)/ (trace.txt, diagnose.json, activity.log)" : "trace \(id); diagnose \(id)" }
@@ -317,6 +329,7 @@ public enum Diag {
         func ids(_ rows: [JSON], _ k: String = "id") -> [Int] { rows.map { $0[k].int } }
         func list(_ v: [Int]) -> String { v.map(String.init).joined(separator: ",") }
         var f: [Finding] = []
+        if let damage = Config.damage() { f.append(Finding(level: 0, title: damage)) }
 
         // scheduler, pause, runnable work nobody starts
         let sched = Scheduler.isRunning(), paused = (JSON.parse(q("SELECT value FROM kv WHERE key='paused_all'").first?["value"].str) ?? .null).truthy
@@ -342,7 +355,7 @@ public enum Diag {
         var blocked: [String] = [], free: [String] = []
         for p in Providers.names() {
             let s = (try? Quota.providerState(p)) ?? [:]
-            if s["eligible"].truthy { free.append(p) } else { blocked.append("\(p): \(s["reason"].s)" + (s["until"].isNull ? "" : " until \(fmtTime(s["until"].dbl, "EEE HH:mm"))")) }
+            if s["eligible"].truthy { free.append(p) } else { blocked.append("\(p): \(s["reason"].s)" + (s["until"].isNull ? "" : " until \(AppState.when(s["until"].dbl))")) }
         }
         if free.isEmpty && !blocked.isEmpty {
             f.append(Finding(level: waiting > 0 ? 0 : 1, title: "No provider can start work now", detail: blocked, dig: sql("SELECT pool, win, used_pct, resets_at, label, source, ts FROM quota ORDER BY id DESC LIMIT 10")))
@@ -406,7 +419,7 @@ public enum Diag {
             if l["expires"].dbl <= t {
                 f.append(Finding(level: 1, title: "Expired lease \(l["resource"].s) (\(l["holder"].s)) still recorded; the next scheduling round clears it"))
             } else if !l["wid"].isNull && l["state"].s != "running" {
-                f.append(Finding(level: 0, title: "Lease \(l["resource"].s) held by work #\(l["wid"].int), which is \(l["state"].s), until \(fmtTime(l["expires"].dbl, "EEE HH:mm")): the app's other work cannot start",
+                f.append(Finding(level: 0, title: "Lease \(l["resource"].s) held by work #\(l["wid"].int), which is \(l["state"].s), until \(AppState.when(l["expires"].dbl)): the app's other work cannot start",
                                  dig: sql("SELECT * FROM leases"), works: [l["wid"].int]))
             }
         }
@@ -427,7 +440,8 @@ public enum Diag {
                              detail: ext.prefix(3).map { "\($0["action"].s) \($0["state"].s) after \($0["attempts"].int) attempt(s), \(ago($0["updated"].dbl))" },
                              dig: sql("SELECT * FROM external_actions WHERE state IN ('ambiguous','attempting')")))
         }
-        let open2 = q("SELECT id, work_id, check_name, symptoms FROM failures WHERE state='open' ORDER BY id DESC")
+        let open2 = q("SELECT id, work_id, check_name, symptoms FROM failures WHERE state='open' "
+            + "AND project NOT IN (SELECT slug FROM projects WHERE state='deleted') ORDER BY id DESC")
         if !open2.isEmpty {
             f.append(Finding(level: 1, title: "\(open2.count) open failure record(s)",
                              detail: open2.prefix(3).map { "#\($0["id"].int) work #\($0["work_id"].int) \($0["check_name"].s): \(flat(scrub($0["symptoms"].s), 140))" },
@@ -759,7 +773,7 @@ public enum Diag {
             let dir = Files.join(art, app), items = Files.ls(dir).map { Files.join(dir, $0) }
             add("\(app): build caches", items.filter { ($0 as NSString).lastPathComponent.hasPrefix("DerivedData-") }, "Xcode build caches; the next build recreates them (slower once)")
             add("\(app): test results and logs", items.filter { !($0 as NSString).lastPathComponent.hasPrefix("DerivedData-") },
-                "build and test logs and test result bundles (bundles are kept for unfinished work and 2 days after it ends)")
+                "build and test logs and test result bundles (an item keeps its newest 3 bundles until 2 days after it ends)")
         }
         add("Debug bundles", [RunDump.dir()], "studio dump bundles and trace exports (the newest 10 bundles are kept)")
         add("Restore points", [Files.join(gs, "backups")], "app and database copies (the newest 5 automatic points are kept)")
@@ -773,11 +787,11 @@ public enum Diag {
         return ["free_gb": J(freeBytes(gs) >> 30), "rows": .array(rows.sorted { $0["mb"].int > $1["mb"].int })]
     }
 
-    private static var lastTidy = 0.0
+    static var lastTidy = 0.0
     private static let tidyLock = NSLock()
 
-    /// Retention for test result bundles (.xcresult, 50-80 MB each, read only during their own run): unfinished work keeps its
-    /// newest 3, finished work keeps them 2 days. Logs stay. Hourly from the scheduler; `force` runs it now. Returns bytes freed.
+    /// Retention for test result bundles (.xcresult, 50-80 MB each, read only during their own run): an item keeps its newest 3 until 2 days
+    /// after it ended or its app was deleted. Logs stay. At most hourly (Scheduler.housekeeping); `force` runs it now. Returns bytes freed.
     @discardableResult
     public static func tidyArtifacts(force: Bool = false) -> Int {
         tidyLock.lock()
@@ -786,15 +800,15 @@ public enum Diag {
         tidyLock.unlock()
         guard due else { return 0 }
         let art = Files.join(Config.home(), "artifacts"), t = now()
-        let finished = Set(((try? DB.q("SELECT id FROM work WHERE state IN ('done','failed','cancelled')")) ?? []).map { $0["id"].int })
+        let over = Set(((try? DB.q("SELECT w.id FROM work w LEFT JOIN projects p ON p.slug=w.project WHERE w.updated<? "
+            + "AND (w.state IN ('done','failed','cancelled') OR p.state='deleted')", t - 2 * 86400)) ?? []).map { $0["id"].int })
         var freed = 0
         for app in Files.ls(art) {
             for w in Files.ls(Files.join(art, app)) where w.hasPrefix("w") {
                 guard let id = Int(w.dropFirst()) else { continue }
                 let dir = Files.join(art, app, w)
                 let results = Files.ls(dir).filter { $0.hasSuffix(".xcresult") }.map { Files.join(dir, $0) }.sorted { Files.mtime($0) > Files.mtime($1) }
-                let old = finished.contains(id) ? results.filter { t - Files.mtime($0) > 2 * 86400 } : Array(results.dropFirst(3))
-                for r in old {
+                for r in results.dropFirst(over.contains(id) ? 0 : 3) {
                     let n = du(r)
                     if (try? FileManager.default.removeItem(atPath: r)) != nil { freed += n }
                 }
@@ -833,8 +847,10 @@ public enum Diag {
         func pageOf(_ all: [String]) -> [String] { Array(all.dropFirst(off).prefix(page)) }
         func more(_ total: Int) -> String { total > off + page ? "; offset \(off + page) for more" : "" }
         func work() throws -> Int {
-            guard a["work"].int > 0 else { throw StudioError.value("work is required (a work id)") }
-            return a["work"].int
+            let id = a["work"].int
+            guard id > 0 else { throw StudioError.value("work is required (a work id)") }
+            guard try DB.work(id) != nil else { throw StudioError.value("no work #\(id)") }
+            return id
         }
         func file() throws -> (String, [String]) {
             let p = try logPath(a["file"].s)

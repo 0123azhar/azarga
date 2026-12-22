@@ -10,6 +10,10 @@ struct ContentView: View {
     @EnvironmentObject var store: Store
     @State private var page: Page = .home
     @AppStorage("runSettingsShown") private var settings = true
+    @State private var width: CGFloat = 1440
+    /// A narrow window keeps its room for the page: with Run settings beside it, titles and buttons were cut.
+    private var settingsFit: Bool { width >= Self.settingsWidth }
+    private static let settingsWidth: CGFloat = 1180
     @State private var columns = NavigationSplitViewVisibility.all
     @State private var scope = Scope()
     @State private var focus: String?
@@ -25,7 +29,7 @@ struct ContentView: View {
         } detail: {
             detail(s, app)
                 .navigationTitle(app?["name"].s ?? page.title)
-                .inspector(isPresented: $settings) {
+                .inspector(isPresented: Binding(get: { settings && settingsFit }, set: { settings = $0 })) {
                     RunSettings(page: $page).inspectorColumnWidth(min: 220, ideal: 270, max: 480)
                 }
                 .toolbar { toolbar(s) }
@@ -33,7 +37,8 @@ struct ContentView: View {
         .foregroundStyle(Theme.text)
         .preferredColorScheme(.dark)
         .tint(Theme.accent)
-        .frame(minWidth: 760, minHeight: 560)
+        .frame(minWidth: 900, minHeight: 560)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .onChange(of: s["apps"].arr.count) {          // the selected app was removed: fall back to Home
             if case .app = page, app == nil { page = .home }
         }
@@ -43,17 +48,7 @@ struct ContentView: View {
 
     func detail(_ s: JSON, _ app: JSON?) -> some View {
         VStack(spacing: 0) {
-            if !store.message.isEmpty {
-                HStack {
-                    Image(systemName: "info.circle").foregroundStyle(Theme.accent)
-                    Text(store.message).textSelection(.enabled)
-                    Spacer()
-                    Button { store.message = "" } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
-                }
-                .font(.callout).foregroundStyle(Theme.text)
-                .padding(10).glass(RoundedRectangle(cornerRadius: 14, style: .continuous), tint: Theme.accent.opacity(0.25))
-                .padding(.horizontal, 20).padding(.vertical, 8)
-            }
+            NoticeBar()
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if !s["error"].s.isEmpty { Text(s["error"].s).foregroundStyle(Theme.bad) }
@@ -99,7 +94,7 @@ struct ContentView: View {
             MasterPause(store: store, toolbar: true)
             Button { store.act { ["ok": true, "message": J(try AppState.start())] } } label: { Label("Start studio", systemImage: "play.fill") }
                 .buttonStyle(.borderedProminent).tint(Theme.prominent)
-                .disabled(s["paused_all"].truthy || s["running"].truthy || s["queued"].int == 0)
+                .disabled(!s["can_start"].truthy)
                 .help("Runs queued work now. \(s["queued"].int) item(s) queued.")
             Button {
                 store.act {
@@ -116,7 +111,8 @@ struct ContentView: View {
             Toggle(isOn: $originsShown) { Label("Origins", systemImage: "square.stack.3d.up") }
                 .help(originsShown ? "Hide where each part comes from (Studio, SwilChain, plugin, outside tool)" : "Show where each part comes from (Studio, SwilChain, plugin, outside tool)")
             Button { settings.toggle() } label: { Label("Run settings", systemImage: "sidebar.trailing") }
-                .help(settings ? "Hide Run settings" : "Show Run settings")
+                .disabled(!settingsFit)
+                .help(!settingsFit ? "Make the window wider to see Run settings beside the page" : settings ? "Hide Run settings" : "Show Run settings")
         }
     }
 }
@@ -191,7 +187,7 @@ struct MasterPause: View {
     var body: some View {
         let paused = store.state["paused_all"].truthy
         Button {
-            store.act { AppState.change(paused ? "Resumed" : "Everything is paused") { try Projects.pauseAll(!paused) } }
+            store.act { try AppState.pauseAll(!paused) }
         } label: {
             Label(paused ? "Resume everything" : "Pause everything", systemImage: paused ? "play.circle.fill" : "pause.circle.fill")
         }
@@ -205,5 +201,24 @@ private struct PauseStyle: ViewModifier {
     let toolbar: Bool, paused: Bool
     @ViewBuilder func body(content: Content) -> some View {
         if toolbar { content.labelStyle(.titleAndIcon).foregroundStyle(paused ? Theme.warn : Theme.text) } else { content.buttonStyle(Pill(primary: paused)) }
+    }
+}
+
+/// The answer of the last action, in every window that has actions of its own.
+struct NoticeBar: View {
+    @EnvironmentObject var store: Store
+    var body: some View {
+        if !store.message.isEmpty {
+            HStack {
+                Image(systemName: store.failed ? "exclamationmark.triangle" : "info.circle").foregroundStyle(store.failed ? Theme.bad : Theme.accent)
+                    .accessibilityLabel(store.failed ? "Failed" : "Done")
+                Text(store.message).textSelection(.enabled)
+                Spacer()
+                Button { store.say("") } label: { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close this notice")
+            }
+            .font(.callout).foregroundStyle(Theme.text)
+            .padding(10).glass(RoundedRectangle(cornerRadius: 14, style: .continuous), tint: (store.failed ? Theme.bad : Theme.accent).opacity(0.25))
+            .padding(.horizontal, 20).padding(.vertical, 8)
+        }
     }
 }

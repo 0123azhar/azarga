@@ -9,7 +9,7 @@ final class RunDumpTests: WorkflowBase {
     func testBundleTriagesSnapshotsAndRedacts() throws {
         let w = try Projects.enqueue(slug, "fix", "Crash on launch", payload: ["instructions": "Fix the crash"])
         try Files.write(Activity.path(w), "raw line \u{1b}[31mred\u{1b}[0m\n-----BEGIN RSA PRIVATE KEY-----\nMIIsecretbody\n-----END RSA PRIVATE KEY-----\n")
-        Config.set("notify.ntfy.token", "tk_supersecret")
+        try Config.set("notify.ntfy.token", "tk_supersecret")
         try DB.kvSet("approval_hmac_key", "deadbeefcafe")
         try DB.x("INSERT INTO notifications(ts,channel,urgency,project,subject,body) VALUES(?,?,?,?,?,?)",
                  now(), "sim", "normal", slug, "Approve", "Approve on the Mac: studio approve ABCD-EFGH")
@@ -131,7 +131,7 @@ final class RunDumpTests: WorkflowBase {
         XCTAssertTrue(OwnerMCP().call("studio_diagnostics", ["action": "sql", "query": "SELECT 1"]).hasPrefix("OK"), "local apps are not limited")
         XCTAssertEqual(try DB.one("SELECT COUNT(*) n FROM audit WHERE event='remote.diagnostics_blocked'")?["n"].int, 2)
         XCTAssertEqual(Security.checkup(verifyAudit: false).first { $0["id"].s == "remote_diagnostics" }?["state"].s, "ok")
-        Config.set("security.remote.diagnostics", true)
+        try Config.set("security.remote.diagnostics", true)
         XCTAssertTrue(remote.call("studio_diagnostics", ["action": "sql", "query": "SELECT 1"]).hasPrefix("OK"))
         XCTAssertEqual(Security.checkup(verifyAudit: false).first { $0["id"].s == "remote_diagnostics" }?["state"].s, "warn")
     }
@@ -156,8 +156,8 @@ final class RunDumpTests: WorkflowBase {
         XCTAssertThrowsError(try Diag.logLines("work:\(w)", filter: "("))
         XCTAssertEqual(try Diag.table("SELECT 'a' AS x, NULL AS y").rows, [["a", "NULL"]])
 
-        // retention: finished work keeps its test results 2 days, unfinished work its newest 3; build caches only on request
-        let art = Config.artifacts(slug), old = Files.join(Config.artifacts(slug, w), "test-macos-1.xcresult")
+        // retention: an item keeps its newest 3 test results until 2 days after it ended or its app was deleted; build caches only on request
+        let art = Config.artifacts(slug), dir = Config.artifacts(slug, w), results = { Files.ls(dir).filter { $0.hasSuffix(".xcresult") } }
         for i in 1...5 {
             let r = Files.join(Config.artifacts(slug, w), "test-macos-\(i).xcresult")
             try Files.write(Files.join(r, "Info.plist"), "x")
@@ -165,11 +165,21 @@ final class RunDumpTests: WorkflowBase {
         }
         try Files.write(Files.join(art, "DerivedData-macos", "x"), "cache")
         Diag.tidyArtifacts(force: true)
-        XCTAssertEqual(Files.ls(Config.artifacts(slug, w)).filter { $0.hasSuffix(".xcresult") }, ["test-macos-3.xcresult", "test-macos-4.xcresult", "test-macos-5.xcresult"])
+        XCTAssertEqual(results(), ["test-macos-3.xcresult", "test-macos-4.xcresult", "test-macos-5.xcresult"])
         try DB.workSet(w, ["state": "done"])
         Diag.tidyArtifacts(force: true)
-        XCTAssertFalse(Files.ls(Config.artifacts(slug, w)).contains { $0.hasSuffix(".xcresult") })
-        XCTAssertFalse(Files.exists(old))
+        XCTAssertEqual(results().count, 3, "it has only just ended")
+        try DB.x("UPDATE work SET state='blocked', updated=? WHERE id=?", now() - 3 * 86400, w)
+        Diag.tidyArtifacts(force: true)
+        XCTAssertEqual(results().count, 3, "it still waits for the owner")
+        try DB.x("UPDATE projects SET state='deleted' WHERE slug=?", slug)
+        Diag.tidyArtifacts(force: true)
+        XCTAssertEqual(results(), [])
+        try DB.x("UPDATE projects SET state='active' WHERE slug=?", slug)
+        try Files.write(Files.join(Config.artifacts(slug, w), "test-macos-6.xcresult", "Info.plist"), "x")
+        try DB.x("UPDATE work SET state='done' WHERE id=?", w)
+        Diag.tidyArtifacts(force: true)
+        XCTAssertEqual(results(), [])
         XCTAssertTrue(Diag.disk(xcode: false)["rows"].arr.contains { $0["name"].s == "\(slug): build caches" })
         _ = try Diag.clearBuildCaches()
         XCTAssertFalse(Files.exists(Files.join(art, "DerivedData-macos")))

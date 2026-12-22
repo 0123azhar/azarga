@@ -23,7 +23,7 @@ struct NewAppSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Add app").font(.title2.weight(.semibold))
-            Picker("", selection: $mode) {
+            Picker("What to add", selection: $mode) {
                 Text("Create new").tag("new")
                 Text("Use existing repo").tag("existing")
             }.pickerStyle(.segmented).labelsHidden()
@@ -99,8 +99,8 @@ struct NewAppSheet: View {
                 busy = false
                 if let e = r["error"].str {
                     error = e
-                    if (try? DB.project(slug)) != nil { store.message = e; store.refresh(); opened(slug); dismiss() }
-                } else { store.message = "Created \(r["name"].s)"; store.refresh(); opened(r["slug"].s); dismiss() }
+                    if (try? DB.project(slug)) != nil { store.say(e, failed: true); store.refresh(); opened(slug); dismiss() }
+                } else { store.say("Created \(r["name"].s)"); store.refresh(); opened(r["slug"].s); dismiss() }
             }
         }
         .keyboardShortcut(.defaultAction).disabled(Projects.slugify(name).isEmpty || plats.isEmpty || busy)
@@ -113,7 +113,7 @@ struct NewAppSheet: View {
             store.fetch({ try Projects.adopt(r, n, kind: k, platforms: pl, base: b) }) { result in
                 busy = false
                 if let e = result["error"].str { error = e; runCheck() }
-                else { store.message = "Added \(result["name"].s)"; store.refresh(); opened(result["slug"].s); dismiss() }
+                else { store.say("Added \(result["name"].s)"); store.refresh(); opened(result["slug"].s); dismiss() }
             }
         }
         .keyboardShortcut(.defaultAction)

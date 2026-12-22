@@ -1,7 +1,8 @@
 // An app's folder that the studio cannot use: moved, on a disk that is not connected, or not readable for this app.
 // The studio stores absolute paths, so no work on the app can run until the folder is back or the studio knows its new place.
 // `trouble` says what is wrong, `find` looks for the folder, and `move` takes its new place: the app keeps its history and queue, the
-// studio's own copy (a git worktree) is connected again. `resume` queues work again that only waited for the folder.
+// studio's own copy (a git worktree) is connected again. `resume` queues work again that only waited for the folder. `mend` makes the
+// studio's own copy again when only that is gone.
 @_spi(Internal) import SwilChainCore
 import Foundation
 
@@ -145,6 +146,17 @@ public enum AppFolder {
         let copy = p["workdir"].s, git = Files.join(copy, ".git")
         if copy.isEmpty || Files.resolve(copy) == Files.resolve(old) { return false }
         return Files.exists(copy) ? Files.exists(git) && !Files.isDir(git) : copy.hasSuffix("/worktrees/\(p["slug"].s)")
+    }
+
+    /// The studio's own copy of the app is gone (deleted, or older studio data was put back that still names it): make it again from the
+    /// studio's branch. Without it no agent can start, and the error names the agent's program. Returns whether it had to.
+    static func mend(_ p: JSON) throws -> Bool {
+        guard isOwnCopy(p, path(p)), !Files.isDir(p["workdir"].s) else { return false }
+        do { try connect(p) } catch {
+            throw StudioError.blocked("the studio's own copy of the app at \(p["workdir"].s) is gone and cannot be made again: \(error)")
+        }
+        try DB.audit("project.copy_made", project: p["slug"].str, ["workdir": p["workdir"]])
+        return true
     }
 
     /// An agent's session belongs to the folder it ran in: Claude finds it only from there, and every agent remembers the old paths.

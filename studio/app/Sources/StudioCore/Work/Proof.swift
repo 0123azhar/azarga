@@ -255,11 +255,18 @@ public enum Proof {
         l["verification"] = st["verification"]
         l["device_run"] = st["device_run"]
         l["audit"] = st["audit"]
+        // A small fix without criteria of its own ends with the studio's checks. No QA looks at it, so none is missing.
+        if st["pipeline"].s == "small", Workflow.requestedCriteria(w).isEmpty, l["checks_pass"].truthy {
+            l["proven"] = true
+            l["small_fix"] = true
+            l["items"] = .array(st["verify"]["results"].arr.map { ["id": "check", "criterion": $0["target"], "needs": ["automated"], "status": "proven", "proof": ["automated": $0["summary"]]] })
+        }
         return l
     }
 
     public static func headline(_ workId: Int, _ l: JSON) -> String {
-        "work \(workId) at \(l["candidate"].s.cut(10)): " + (l["proven"].truthy ? "proven" : l["failed"].arr.isEmpty ? "proof missing" : "proof failed")
+        "work \(workId) at \(l["candidate"].s.cut(10)): " + (l["small_fix"].truthy ? "proven by the studio's checks; a small fix without acceptance criteria gets no QA"
+            : l["proven"].truthy ? "proven" : l["failed"].arr.isEmpty ? "proof missing" : "proof failed")
     }
 
     /// One line per criterion, then the device run and the audit when there were any.

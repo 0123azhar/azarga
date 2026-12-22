@@ -80,8 +80,8 @@ public enum ASC {
         }
         try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: keyDir())
         try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dst)
-        Config.set("apple.asc", ["key_id": J(id), "issuer_id": J(issuer), "key_path": J(dst)])
-        if let t = team, !t.isEmpty { Config.set("apple.team_id", J(t)) }
+        try Config.set("apple.asc", ["key_id": J(id), "issuer_id": J(issuer), "key_path": J(dst)])
+        if let t = team, !t.isEmpty { try Config.set("apple.team_id", J(t)) }
         let teamId = Apple.teamId()
         try Files.write(envPath(), "ASC_KEY_ID=\(id)\nASC_ISSUER_ID=\(issuer)\nASC_KEY_PATH=\(dst)\n" + (teamId.isEmpty ? "" : "APPLE_TEAM_ID=\(teamId)\n"))
         try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: envPath())
@@ -92,7 +92,7 @@ public enum ASC {
 
     /// Forget the sign-in. The key file stays in ~/.appstoreconnect/private_keys; revoke it in App Store Connect to disable it.
     public static func disconnect() throws {
-        Config.set("apple.asc", ["key_id": "", "issuer_id": "", "key_path": ""])
+        try Config.set("apple.asc", ["key_id": "", "issuer_id": "", "key_path": ""])
         try? FileManager.default.removeItem(atPath: envPath())
         try DB.audit("security.apple.disconnected", [:])
     }

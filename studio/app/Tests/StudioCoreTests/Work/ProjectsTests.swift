@@ -102,6 +102,29 @@ final class ProjectsTests: Base {
         }
         XCTAssertEqual(try Projects.status("q")["projects"][0]["counts"], ["cancelled": 1])
         XCTAssertThrowsError(try Projects.enqueue("nope", "x", "y"))
+        // a typing error in the kind was accepted, and ran as some other kind of work
+        XCTAssertThrowsError(try Projects.enqueue("q", "faeture", "y")) { XCTAssertEqual("\($0)", "kind must be product, feature, fix, qa or release, not faeture") }
+    }
+
+    /// A step that was cut off, by cancelling its app or by a crash, stayed marked as running: the app could never be deleted.
+    func testAnAppWithAStepThatWasCutOffCanBeDeleted() throws {
+        for (slug, cancelled) in [("one", true), ("two", false)] {
+            _ = try Projects.new(slug, parent: tmp, scaffold: false)
+            let w = try Projects.enqueue(slug, "feature", "x")
+            let step = try DB.x("INSERT INTO steps(work_id,project,node,state,started,key) VALUES(?,?,'build','running',?,'build:0')", w, slug, now()).lastRowId
+            try DB.workSet(w, ["state": "running"])
+            if cancelled {
+                XCTAssertEqual(CLI.main(["cancel", "--project", slug]).out, "OK: project \(slug) cancelled\n")
+                XCTAssertEqual(try DB.one("SELECT state FROM steps WHERE id=?", step)!["state"].s, "cancelled")
+            }
+            let s = Scheduler(maxParallel: 1) { _ in }
+            try s.lock(); defer { s.unlock() }                                                  // the studio works on, for another app
+            try Projects.setProjectState(slug, "paused")
+            if !cancelled { XCTAssertThrowsError(try Projects.delete(slug), "an agent may still be at work"); try s.recover() }
+            XCTAssertTrue(try Projects.delete(slug)["ok"].truthy, slug)
+        }
+        XCTAssertEqual(CLI.main(["resume", "--project", "nope"]).out, "FAIL: unknown project nope\n")
+        XCTAssertThrowsError(try Projects.setProjectState("nope", "paused")) { XCTAssertEqual("\($0)", "unknown app nope") }
     }
 
     func testDeactivateReactivateAndSafeDeleteKeepRepositoryAndHistory() throws {
@@ -117,6 +140,9 @@ final class ProjectsTests: Base {
         XCTAssertNotNil(try DB.work(wid))
         XCTAssertEqual(try DB.project("retired-app")?["state"].s, "deleted")
         XCTAssertFalse(try AppState.apps().contains { $0["slug"].s == "retired-app" })
+        XCTAssertEqual(CLI.main(["status"]).out, "OK: 0 projects\n")                            // "the app disappears from the studio"
+        XCTAssertTrue(CLI.main(["status", "--project", "retired-app"]).out.contains("retired-app [deleted]"))
+        XCTAssertThrowsError(try Projects.enqueue("retired-app", "fix", "would never run"))
     }
 }
 

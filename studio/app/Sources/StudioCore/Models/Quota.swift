@@ -26,6 +26,8 @@ public enum Quota {
                         "check": "platform.openai.com > Usage"]),
     ]
     static let windows = [300: "five_hour", 10080: "seven_day"]
+    /// Older readings of a window go when a new one comes: the open app stores one every five minutes.
+    static let keepDays = 7.0
 
     public static var pools: [(String, JSON)] {
         lock.lock()
@@ -46,6 +48,7 @@ public enum Quota {
         let prev = try latest(pool)[win]
         try DB.x("INSERT INTO quota(ts,pool,win,used_pct,resets_at,label,source,plan,detail) VALUES(?,?,?,?,?,?,?,?,?)",
                  now(), pool, win, usedPct, resetsAt, label, source, plan, detail.dump())
+        try DB.x("DELETE FROM quota WHERE pool=? AND win=? AND ts<?", pool, win, now() - keepDays * 86400)
         if label == "provider-reported", let prev = prev, prev["label"].s == "provider-reported", prev["resets_at"].dbl != 0,
            let ra = resetsAt, ra != 0, abs(prev["resets_at"].dbl - ra) < 120, usedPct > prev["used_pct"].dbl {
             let tokens = try localTokens(self.pool(pool)?["provider"].str, since: prev["ts"].dbl)
@@ -57,6 +60,37 @@ public enum Quota {
                 }
             }
         }
+    }
+
+    /// The provider's complete answer names these windows. One that it has not named for half an hour (`quota_stale_s`) is gone, as after a
+    /// change of plan. Its last reading would stay on the Usage page and go on deciding whether work may start.
+    static func reported(_ pool: String, _ wins: [String]) throws {
+        guard !wins.isEmpty else { return }
+        try DB.x("DELETE FROM quota WHERE pool=? AND ts<? AND win NOT IN (\(wins.map { _ in "?" }.joined(separator: ",")))",
+                 args: [pool, now() - Config.get("quota_stale_s").dbl] + wins)
+    }
+
+    /// How long a window lasts, in seconds; nil when its name does not say. Codex's other windows are named by their minutes ("43200m").
+    static func length(_ win: String) -> Double? {
+        let minutes = windows.first { win.hasPrefix($0.value) }?.key ?? (win.hasSuffix("m") ? Int(win.dropLast()) : nil)
+        return minutes.map { Double($0) * 60 }
+    }
+
+    /// A window in plain words: "5-hour limit", "weekly limit", "30-day limit".
+    public static func windowName(_ win: String) -> String {
+        if let known = ["five_hour": "5-hour limit", "seven_day": "weekly limit", "-": ""][win] { return known }
+        guard win.hasSuffix("m"), let seconds = length(win) else { return win.replacingOccurrences(of: "_", with: " ") }
+        let (n, unit) = seconds >= 86400 ? (seconds / 86400, "day") : seconds >= 3600 ? (seconds / 3600, "hour") : (seconds / 60, "minute")
+        return "\(Int(n.rounded()))-\(unit) limit"
+    }
+
+    /// The part of a window that is kept for the owner, in %. The setting names two windows. One that is named by its minutes gets the weekly
+    /// part when it lasts a day or longer, else the five-hour part: a plan with a single limit for 30 days would otherwise have none.
+    static func reserve(_ win: String) -> Double {
+        let set = Config.get("reserve")
+        if let own = set[win].optDbl { return own }
+        guard win.hasSuffix("m"), let seconds = length(win) else { return 0 }
+        return set[seconds < 86400 ? "five_hour" : "seven_day"].dbl
     }
 
     public static func latest(_ pool: String) throws -> [String: JSON] {
@@ -80,8 +114,13 @@ public enum Quota {
         let factor = try DB.kvGet("quota_factor")["\(row["pool"].s):\(row["win"].s)"].optDbl
         let provider = pool(row["pool"].s)?["provider"].str
         let usable = factor != nil && factor != 0 && provider != nil
-        if row["resets_at"].dbl != 0, row["resets_at"].dbl <= t {
-            used = usable ? min(100.0, Double(try localTokens(provider, since: row["resets_at"].dbl)) / 1000 * factor!) : 0.0
+        let lasts = length(row["win"].s) ?? .infinity
+        // A number that the owner typed in may come without a reset time: it cannot hold for longer than its window lasts.
+        let ended = (row["resets_at"].dbl != 0 ? row["resets_at"].dbl : row["ts"].dbl + lasts) <= t
+        if ended {
+            // At most one window's worth: without a newer reading, all tokens since a reset long past would count until nothing may start.
+            let since = max(row["resets_at"].dbl, t - lasts)
+            used = usable ? min(100.0, Double(try localTokens(provider, since: since)) / 1000 * factor!) : 0.0
             label = "estimated"
             note = "window reset since the last reading"
         } else if t - row["ts"].dbl > staleS {
@@ -94,7 +133,8 @@ public enum Quota {
                 label = "stale"
             }
         }
-        return ["used_pct": .double(round1(used)), "label": J(label), "note": J(note), "resets_at": row["resets_at"], "age_s": J(t - row["ts"].dbl)]
+        return ["used_pct": .double(round1(used)), "label": J(label), "note": J(note), "resets_at": ended ? .null : row["resets_at"],
+                "age_s": J(t - row["ts"].dbl)]
     }
 
     // ---------------------------------------------------------------- readers
@@ -144,15 +184,18 @@ public enum Quota {
         var snap = rl["rateLimits"]
         guard snap.truthy else { return nil }
         let plan = firstNonEmpty(snap["planType"].s, acct["account"]["planType"].s)
+        var named: [String] = []
         for key in ["primary", "secondary"] {
             let w = snap[key]
             guard w.truthy else { continue }
             let mins = w["windowDurationMins"].int
-            try record("codex_sub", windows[mins] ?? "\(mins)m", w["usedPercent"].dbl, w["resetsAt"].optDbl, "provider-reported",
+            named.append(windows[mins] ?? "\(mins)m")
+            try record("codex_sub", named.last!, w["usedPercent"].dbl, w["resetsAt"].optDbl, "provider-reported",
                        "codex app-server account/rateLimits/read", plan: plan,
                        detail: ["reached": snap["rateLimitReachedType"], "credits": snap["credits"]["hasCredits"],
                                 "reset_credits": rl["rateLimitResetCredits"]["availableCount"]])
         }
+        try reported("codex_sub", named)
         if snap["rateLimitReachedType"].truthy || rl["ordinaryUsageAllowed"] == .bool(false) {
             let wins = [snap["primary"], snap["secondary"]].filter { $0.truthy }
             let full = wins.filter { $0["usedPercent"].dbl >= 100 }
@@ -258,9 +301,9 @@ public enum Quota {
         guard ["claude", "codex"].contains(p), ["once", "always", "never", "ask", "later"].contains(choice) else {
             throw StudioError.value("provider must be claude or codex; choice once|always|never|ask|later")
         }
+        if ["always", "never", "ask"].contains(choice) { try Config.set("usage_fallback.\(p)", J(choice)) }     // first: not saved, it is asked again
         try clearAsk(p)
         try DB.audit("quota.fallback", actor: "owner", ["provider": J(p), "choice": J(choice)])
-        if ["always", "never", "ask"].contains(choice) { Config.set("usage_fallback.\(p)", J(choice)) }
         if choice == "later" {
             try DB.kvChange("usage_ask_snooze") { $0[p] = .double(now() + Config.get("usage_ask_snooze_s").dbl) }
         }
@@ -298,6 +341,7 @@ public enum Quota {
         guard self.pool(pool) != nil else {
             throw StudioError.value("unknown pool \(pool); known: \(pools.map { $0.0 }.joined(separator: ", "))")
         }
+        guard try length(win) != nil || latest(pool)[win] != nil else { throw StudioError.value("unknown window \(win); use five_hour or seven_day") }
         // a stored inf or 1e300 (`quota-set`, the owner tools) would trap every later status read in Int(…)
         guard (0...100).contains(usedPct) else { throw StudioError.value("used_pct must be between 0 and 100") }
         guard resetsAt.map((0...4e9).contains) ?? true else { throw StudioError.value("resets_at must be a time in seconds since 1970") }
@@ -323,15 +367,16 @@ public enum Quota {
         }
         let until = try throttledUntil(provider)
         if until > now() { return ["eligible": false, "reason": "throttled", "until": .double(until), "headroom": 0, "label": "provider-reported"] }
-        let rows = try latest(cfg["pool"].s), reserve = Config.get("reserve")
+        let rows = try latest(cfg["pool"].s)
         var head = 100.0, labels = Set<String>()
         for (win, r) in rows.sorted(by: { $0.key < $1.key }) {
             let e = try effective(r)
             labels.insert(e["label"].s)
-            let res = reserve[win].dbl, h = 100 - e["used_pct"].dbl - res
+            let kept = reserve(win), h = 100 - e["used_pct"].dbl - kept
             if h <= 0 {
-                return ["eligible": false, "reason": "\(win) window is inside the \(reserve[win].isNull ? "0" : reserve[win].description)% reserve (\(e["used_pct"])% used, \(e["label"]))",
-                        "until": e["resets_at"], "headroom": 0, "label": e["label"]]
+                func pct(_ v: Double) -> String { String(format: "%g%%", v) }
+                let why = kept > 0 ? "is inside the \(pct(kept)) reserve (\(pct(e["used_pct"].dbl)) used" : "is used up (\(pct(e["used_pct"].dbl))"
+                return ["eligible": false, "reason": "\(windowName(win)) \(why), \(e["label"]))", "until": e["resets_at"], "headroom": 0, "label": e["label"]]
             }
             head = min(head, h)
         }
@@ -365,7 +410,7 @@ public enum Quota {
     public static func waitText(_ w: JSON) -> String {
         guard w["state"].s == "waiting_quota" else { return "" }
         let nb = w["not_before"].dbl
-        let when = nb > now() ? "until \(fmtTime(nb, "EEE HH:mm"))" : "re-checking now"
+        let when = nb > now() ? "until \(AppState.when(nb))" : "re-checking now"
         return "\(when): \(firstNonEmpty(w["blocker"].s, "no provider has quota").cut(240))"
     }
 

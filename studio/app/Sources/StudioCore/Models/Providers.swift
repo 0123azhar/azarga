@@ -53,8 +53,8 @@ public enum Providers {
             let ok = r.ok && Rx("logged in", ci: true).test(r.text)
             return ["authenticated": J(ok), "message": J(ok ? "Signed in to ChatGPT / Codex." : "Codex is not signed in. Complete `codex login` first.")]
         default:
-            // Gemini has no non-interactive auth-status command; its interactive login command is the authority.
-            return ["authenticated": true, "message": "Authentication is verified by the provider login command."]
+            // Gemini has no command that tells: it is taken as signed in, and `checked` says that nobody looked.
+            return ["authenticated": true, "checked": false, "message": "Gemini has no command that says whether it is signed in."]
         }
     }
 

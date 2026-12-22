@@ -91,7 +91,7 @@ struct SetupSheet: View {
                                 .padding(.horizontal, 8).padding(.vertical, 5).background(RoundedRectangle(cornerRadius: 6).fill(Theme.raised))
                             Button {
                                 NSPasteboard.general.clearContents(); NSPasteboard.general.setString(i["fix"].s, forType: .string)
-                                store.message = "Copied. Paste it into Terminal and press Return."
+                                store.say("Copied. Paste it into Terminal and press Return.")
                             } label: { Label("Copy", systemImage: "doc.on.doc") }.buttonStyle(.borderless)
                         }
                     }

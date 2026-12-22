@@ -32,13 +32,18 @@ final class RemoteTests: Base {
         Dictionary(uniqueKeysWithValues: (URLComponents(string: r.headers["Location"] ?? "")?.queryItems ?? []).map { ($0.name, $0.value ?? "") })
     }
 
+    /// Register an app and open its sign-in page: the app's id, the page and the sign-in's id.
+    func openSignIn(_ name: String = "ChatGPT", verifier: String = "v-0123456789-abcdefghij-0123456789-abcdefghij") -> (String, Remote.Response, String) {
+        let cid = j(call("POST", "/register", json: ["client_name": J(name), "redirect_uris": [J(redirect)]]))["client_id"].s
+        let challenge = Remote.b64url(Data(SHA256.hash(data: Data(verifier.utf8))))
+        let page = call("GET", "/authorize", query: ["response_type": "code", "client_id": cid, "redirect_uri": redirect,
+                                                     "code_challenge": challenge, "code_challenge_method": "S256", "state": "xyz"])
+        return (cid, page, String(String(decoding: page.body, as: UTF8.self).components(separatedBy: "name=login value=\"")[1].prefix { $0 != "\"" }))
+    }
+
     /// Register, open the sign-in page, enter `code` (nil = the right one). Returns the redirect.
     func signIn(_ code: String? = nil, verifier: String = "v-0123456789-abcdefghij-0123456789-abcdefghij") -> (String, Remote.Response, String) {
-        let cid = j(call("POST", "/register", json: ["client_name": "ChatGPT", "redirect_uris": [J(redirect)]]))["client_id"].s
-        let challenge = Remote.b64url(Data(SHA256.hash(data: Data(verifier.utf8))))
-        let page = String(decoding: call("GET", "/authorize", query: ["response_type": "code", "client_id": cid, "redirect_uri": redirect,
-                                                                      "code_challenge": challenge, "code_challenge_method": "S256", "state": "xyz"]).body, as: UTF8.self)
-        let login = String(page.components(separatedBy: "name=login value=\"")[1].prefix { $0 != "\"" })
+        let (cid, _, login) = openSignIn(verifier: verifier)
         return (cid, call("POST", "/authorize", form: ["login": login, "code": code ?? shown.last!, "decision": "allow"]), login)
     }
 
@@ -149,6 +154,20 @@ final class RemoteTests: Base {
     }
 
     /// After a crash or a restart of the Mac the stored number can belong to another program, which `studio remote stop` then ended.
+    /// The window starts remote access in the background. It said "Off", and why was only printed there.
+    func testWhyRemoteAccessStoppedIsKept() throws {
+        XCTAssertEqual(try Remote.status()["ended"].s, "")
+        XCTAssertThrowsError(try Remote.run(tunnel: "mine", log: { _ in }))        // refused before anything starts, with or without cloudflared
+        let why = try Remote.status()["ended"].s
+        XCTAssertTrue(["a named tunnel needs both --tunnel and --hostname", "cloudflared is not installed: run `brew install cloudflared`"].contains(why), why)
+        XCTAssertTrue(CLI.main(["remote", "status"]).out.contains("it stopped: \(why)"))
+        let said = LastLine()
+        said.read("2026-12-23T03:00:00Z INF Starting tunnel\n")
+        XCTAssertEqual(said.text, "")
+        said.read("2026-12-23T03:00:01Z ERR Couldn't start tunnel error=\"no route to host\"\n2026-12-23T03:00:02Z INF Shutting down\n")
+        XCTAssertEqual(said.text, "Couldn't start tunnel error=\"no route to host\"")
+    }
+
     func testRemoteStopLeavesAnotherProgramWithTheSameNumberAlone() throws {
         let other = Process()
         other.executableURL = URL(fileURLWithPath: "/bin/sleep"); other.arguments = ["30"]
@@ -212,7 +231,49 @@ final class RemoteTests: Base {
         XCTAssertEqual(try Remote.status()["pending"].arr.count, 0)
     }
 
+    /// The right code was accepted and the browser stayed on the page: it holds the redirect that answers a form to the page's form-action.
+    func testTheSignInPageLetsTheBrowserReturnToTheApp() {
+        func formAction(_ r: Remote.Response) -> String? { r.headers["Content-Security-Policy"]?.components(separatedBy: "; ").first { $0.hasPrefix("form-action") } }
+        let (_, page, login) = openSignIn(), wrong = call("POST", "/authorize", form: ["login": login, "code": "999999x", "decision": "allow"])
+        for r in [page, wrong] { XCTAssertEqual(formAction(r), "form-action 'self' https: http://localhost:* http://127.0.0.1:*") }
+        XCTAssertEqual([page.status, wrong.status], [200, 403])
+        XCTAssertEqual(formAction(call("GET", "/")), "form-action 'self'")
+    }
+
+    /// A signed-in app read the code of the next sign-in from the state, and signed that app in with it.
+    func testACodeThatLetsAnAppInIsShownOnTheMacOnly() throws {
+        let auth = bearer()
+        _ = openSignIn("Second app")
+        let codes = [shown.last!, try ChatBot.newPairing()]
+        XCTAssertEqual([try Remote.status()["pending"][0]["code"].s, ChatBot.status()["pair_code"].s], codes)        // the Mac shows both
+        let state = call("GET", "/api/v1/state", headers: auth)
+        XCTAssertEqual(j(state)["remote"]["pending"][0]["client"].s, "Second app")
+        try Config.set("security.remote.diagnostics", true)
+        func sql(_ value: String) -> String { mcp.call("studio_diagnostics", ["action": "sql", "query": J("SELECT \(value) FROM kv WHERE key IN ('remote','chat.telegram')")]) }
+        let answers = [String(decoding: state.body, as: UTF8.self), sql("value"), sql("json_extract(value,'$.pending')"), sql("json_extract(value,'$.pair')"),
+                       sql("substr(value, instr(value,'code')+6, 20)")]
+        for a in answers { for c in codes { XCTAssertFalse(a.contains("\"\(c)\""), a.cut(2_000)) } }
+        XCTAssertTrue(answers.dropFirst().allSatisfy { $0.hasPrefix("OK") }, "\(answers.dropFirst())")
+    }
+
     // ---------------------------------------------------------------- A2A
+
+    /// A message in plain words ran as the studio's own agent: it read the database and the logs that the owner keeps on the Mac, and with
+    /// "Work directly" on it wrote into the app's repository.
+    func testAnA2AAgentHasTheLimitsOfARemoteApp() throws {
+        try StudioAgent.setDirect(true)
+        let a2a = StudioAgent.spec("x", session: nil, effort: nil, channel: "a2a"), app = StudioAgent.spec("x", session: nil, effort: nil, channel: "app")
+        XCTAssertEqual([a2a.role, app.role], ["a2a", "chat"])
+        XCTAssertEqual([a2a, app].map { $0.system.contains("Direct mode is on") }, [false, true])
+        func look(_ actor: String, _ action: String) -> String { OwnerMCP(actor: actor).call("studio_diagnostics", ["action": J(action), "query": "SELECT id FROM work"]) }
+        for actor in ["remote", "agent:\(a2a.role)@claude"] {
+            XCTAssertFalse(OwnerMCP(actor: actor).toolNames.contains("app_do"), actor)
+            for action in ["sql", "logs"] { XCTAssertTrue(look(actor, action).hasPrefix("FAIL: database queries and logs stay on the Mac"), look(actor, action)) }
+        }
+        XCTAssertTrue(look("agent:\(app.role)@claude", "sql").hasPrefix("OK"))
+        try Config.set("security.remote.diagnostics", true)
+        XCTAssertTrue(look("agent:a2a@claude", "sql").hasPrefix("OK"))
+    }
 
     func bearer() -> [String: String] {
         let verifier = "v-0123456789-abcdefghij-0123456789-abcdefghij"

@@ -69,7 +69,7 @@ public enum Guide {
                   + "so you can decide whether the role pipeline earns its cost. Results keep the newest 50 runs (bench.keep).",
               commands: ["bench"]),
         .init(id: "search", area: "Knowledge", title: "Knowledge search", page: "knowledge",
-              what: "Each app's docs, code, failures and test evidence are indexed for the specialists. Keyword search always runs; with the embedding "
+              what: "Each app's docs, code, failures and test evidence are indexed for the specialists when work on it starts. Keyword search always runs; with the embedding "
                   + "model installed, meaning (cosine similarity) is fused with it. Settings rag.semantic and rag.min_similarity control it. "
                   + "studio rag --add URL adds a page of an approved site (rag.approved_domains, such as developer.apple.com) for every app; it expires after rag.web_ttl_days.",
               commands: ["rag"]),
@@ -249,10 +249,10 @@ public enum Knowledge {
                 "min_similarity": .double(Config.get("rag.min_similarity").dbl), "index": .array(rows), "prefs": .array((try? Prefs.list()) ?? [])]
     }
 
-    public static func setSemantic(_ on: Bool) { Config.set("rag.semantic", .bool(on)) }
+    public static func setSemantic(_ on: Bool) throws { try Config.set("rag.semantic", .bool(on)) }
 
     public static func setMinSimilarity(_ v: Double) throws {
         guard v >= 0, v <= 1 else { throw StudioError.value("the similarity cut-off is between 0 and 1") }
-        Config.set("rag.min_similarity", .double((v * 100).rounded() / 100))
+        try Config.set("rag.min_similarity", .double((v * 100).rounded() / 100))
     }
 }

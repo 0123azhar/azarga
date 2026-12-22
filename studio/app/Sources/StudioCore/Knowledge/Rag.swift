@@ -47,12 +47,16 @@ public enum Rag {
     @discardableResult
     public static func embedPending(limit: Int = 200_000) throws -> Int { try Wiring.rag.embedPending(limit: limit) }
 
-    /// Index a product repo's tracked docs and code, plus its failures and test evidence from the studio database.
+    /// Index a product repo's tracked docs and code, plus its failures and test evidence from the studio database. Every work item starts with
+    /// this, so its specialists look up the app as it is. Only what changed is indexed again.
     public static func ingestProject(_ slug: String) throws -> JSON {
         guard let p = try DB.project(slug) else { throw StudioError.value("unknown project \(slug)") }
-        let scope = "project:\(slug)", root = p["workdir"].s, rev = Git.head(root)
+        let scope = "project:\(slug)", root = p["workdir"].s, files = Git.names(root, "ls-files")
+        // An app whose files cannot be read now (its disk is not connected, macOS refuses it) keeps the index it has.
+        guard !files.isEmpty else { return ["skipped": J(AppFolder.trouble(p)?.why ?? "\(root) has no files in git.")] }
+        let rev = Git.head(root)
         var seen = Set<String>(), counts: [String: Int] = [:]
-        for rel in Git.names(root, "ls-files") {
+        for rel in files {
             let f = Files.join(root, rel)
             guard let kind = classify(rel), Files.exists(f), !Files.isDir(f), Files.size(f) <= maxFile, let text = Files.read(f) else { continue }
             let r = try ingestText(scope, rel, text, kind, title: rel, revision: rev)
@@ -73,7 +77,8 @@ public enum Rag {
             seen.insert(src)
         }
         var removed = 0
-        for d in try DB.q("SELECT id, source FROM rag_docs WHERE scope=?", scope) where !seen.contains(d["source"].s) {   // invalidate what no longer exists
+        // Remove what no longer exists. The app's lessons are in the same scope, but come from fixed failures (`Lessons`), not from its files.
+        for d in try DB.q("SELECT id, source FROM rag_docs WHERE scope=? AND kind<>'lesson'", scope) where !seen.contains(d["source"].s) {
             try dropChunks(d["id"].int)
             try DB.x("DELETE FROM rag_docs WHERE id=?", d["id"])
             removed += 1
@@ -91,16 +96,17 @@ public enum Rag {
         }
     }
 
-    /// Re-index project scopes and mark expired web sources stale. Returns counts per scope.
+    /// Re-index project scopes and mark expired web sources stale. Returns counts per scope, or why an app was `skipped`.
     public static func refresh(_ scope: String? = nil) throws -> JSON {
         var out: JSON = [:]
-        for p in try DB.q("SELECT slug FROM projects") where scope == nil || scope == "project:\(p["slug"].s)" {
+        for p in try DB.q("SELECT slug FROM projects WHERE state<>'deleted'") where scope == nil || scope == "project:\(p["slug"].s)" {
             out["project:\(p["slug"].s)"] = try ingestProject(p["slug"].s)
         }
         if scope == nil || scope == "shared" {
             out["shared"] = ["marked_stale": .int(try Wiring.rag.markExpired(scope: "shared"))]
         }
         if scope == nil || scope == Guide.scope { out[Guide.scope] = try Guide.sync(force: scope != nil)["counts"] }
+        if let scope = scope, out[scope].isNull { throw StudioError.value("no scope \(scope) (shared, studio or project:<slug>)") }
         if let e = Embed.current { out["semantic"] = ["model": J(e.id), "embedded": .int(try embedPending())] }
         return out
     }

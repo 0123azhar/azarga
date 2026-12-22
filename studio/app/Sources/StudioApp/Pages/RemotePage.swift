@@ -12,7 +12,7 @@ struct RemotePage: View {
         let r = store.state["remote"], on = r["running"].truthy, url = r["mcp_url"].s
         VStack(alignment: .leading, spacing: 16) {
             Text("Remote access").font(.system(size: 26, weight: .medium))
-            Text("Let ChatGPT (or any chat app that takes a remote MCP connector) run the studio from anywhere: status, queue work, platforms and model settings. Signing in needs a code that only this Mac shows. Whether remote apps may approve releases is set on the Security page.")
+            Text("Let ChatGPT (or any chat app that takes a remote MCP connector) run the studio from anywhere: status, queue work, platforms and model settings. Signing in needs a code that only this Mac shows. Whether remote apps may approve releases is set on the Privacy & Security page.")
                 .foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
 
             ForEach(Array(r["pending"].arr.enumerated()), id: \.offset) { _, p in
@@ -39,11 +39,15 @@ struct RemotePage: View {
                         }
                         .buttonStyle(Pill(primary: !on))
                     }
+                    if !on, !r["ended"].s.isEmpty {
+                        Label("It stopped: \(r["ended"].s)", systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(Theme.warn)
+                            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    }
                     if !url.isEmpty {
                         HStack {
                             Text(url).font(.system(.callout, design: .monospaced)).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
                             Spacer()
-                            Button { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(url, forType: .string); store.message = "Connector URL copied" }
+                            Button { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(url, forType: .string); store.say("Connector URL copied") }
                                 label: { Label("Copy", systemImage: "doc.on.doc") }.buttonStyle(Pill())
                         }
                         .padding(10).background(RoundedRectangle(cornerRadius: 12).fill(Theme.raised))

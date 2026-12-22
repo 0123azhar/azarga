@@ -190,7 +190,8 @@ public enum Workflow {
     static func decide(_ s: inout JSON) throws -> String? {
         try stage(s, "decide", "second expert reviews the research")
         let (_, p) = try ctx(s), wid = s["work_id"].int, res = s["research"].arr
-        let first = res[0], recs = res.map { $0["data"]["recommendation"].s }
+        guard let first = res.first else { return "research" }    // "Run this step" on an item that skipped it
+        let recs = res.map { $0["data"]["recommendation"].s }
         let (op, r) = try Experts.dispatch(wid, "decide", "review", "Second opinion on the research",
                                            "Independently review these research reports and say whether to build:\n" + JSON.array(res.map { $0["data"] }).dump().cut(12000),
                                            Schemas.opinion, avoidProvider: first["provider"].str, secondOf: first["route"].optInt, specialist: "product_planning")
@@ -775,11 +776,12 @@ public enum Workflow {
             try Scheduler.recordFailure(p["slug"].s, wid, "QA \(f["severity"].s): \(f["title"].s)", f["detail"].s,
                                         attempts: J(["debug rounds: \(s["debug_round"].int)"]).dump(), verification: "independent QA", next: "owner check or decision")
         })).sorted()
-        try Notify.send(p["slug"].str, "QA findings need you", Notify.body(
-            "\(ids.count) QA finding(s) on '\(w["title"].s)' could not be fixed by the debug loop.", evidence: ids.map { "failure \($0)" },
-            recommended: "review them in the Studio app or with `studio status`; device and store checks need you",
-            costOfWaiting: "the release package lists them as unresolved; nothing ships without your approval"), urgency: "normal")
         if ["product", "release"].contains(w["kind"].s) {
+            // Only here, where the run goes on. Other kinds stop, and the owner hears that they are blocked at once.
+            try Notify.send(p["slug"].str, "QA findings need you", Notify.body(
+                "\(ids.count) QA finding(s) on '\(w["title"].s)' could not be fixed by the debug loop.", evidence: ids.map { "failure \($0)" },
+                recommended: "review them in the Studio app or with `studio status`; device and store checks need you",
+                costOfWaiting: "the release package lists them as unresolved; nothing ships without your approval"), urgency: "normal")
             s["qa"]["unresolved"] = J(ids)
             return "package"
         }
@@ -805,6 +807,7 @@ public enum Workflow {
 
     static func gate(_ s: inout JSON) throws -> String? {
         try stage(s, "gate", "owner approval")
+        guard s["package"].truthy else { return "package" }
         let (_, p) = try ctx(s), wid = s["work_id"].int
         if try Release.policy(p["slug"].s)["mode"].s == "prepare" {
             s["approval"] = ["state": "not-requested", "reason": "policy is prepare-only"]
@@ -831,6 +834,7 @@ public enum Workflow {
 
     static func releaseNode(_ s: inout JSON) throws -> String? {
         try stage(s, "release", "upload")
+        guard s["package"].truthy else { return "package" }
         let (_, p) = try ctx(s)
         guard let m = JSON.parse(Files.read(s["package"]["manifest"].s)) else { throw StudioError.runtime("release manifest is missing") }
         var svc: ReleaseService?
@@ -870,18 +874,20 @@ public enum Workflow {
         return true
     }
 
-    /// Point work `workId`'s run at step `key`, keeping its state. The step runs fresh: a cached QA verdict for this commit and a
-    /// finished block are cleared, the round counter moves on so cached step results are not reused, and QA's round cap restarts.
+    /// Point work `workId`'s run at step `key`, keeping its state. This step and all that follow run fresh: earlier results of its steps are
+    /// kept under a key of their own, a finished block and QA's verdict on this commit are cleared, and QA's round cap restarts.
     static func rerun(_ workId: Int, from key: String) throws {
         guard var st = JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", workId)?["state"].str) else {
             guard let w = try DB.work(workId) else { throw StudioError.value("unknown work \(workId)") }
             return try save(workId, key, ["work_id": .int(workId), "project": w["project"]])
         }
+        try DB.x("UPDATE steps SET key=key||'.'||id, state=CASE state WHEN 'done' THEN state ELSE 'cancelled' END WHERE work_id=? AND state IN ('done','running','paused')", workId)
         st["blocked"] = .null
         st["debug_changed"] = .null
         st["qa_fix_round"] = .null
         st["qa_runs"] = .null
-        if ["qa", "acceptance_gate", "device", "audit"].contains(key) { st["qa"]["commit"] = .null; st["reopened"] = true }
+        if !["verify", "debug"].contains(key) { st["qa"]["commit"] = .null }      // the same code after those two: its verdict stands
+        if ["qa", "acceptance_gate", "device", "audit"].contains(key) { st["reopened"] = true }
         if st["device_run"]["result"].s != "pass" { st["device_run"] = .null }
         st["debug_round"] = .int(st["debug_round"].int + 1)
         try save(workId, key, st)
@@ -914,7 +920,7 @@ public enum Workflow {
         let candidate = pend["candidate"].s
         let checks = pend["checks"].strings, ids = pend["ids"].strings
         let failing = Set(failed.map { $0.uppercased() })
-        if !failing.isEmpty, failing.isDisjoint(with: ids) { throw StudioError.value("work #\(workId) has no check named \(failed.joined(separator: ", "))") }
+        if !failing.isSubset(of: ids) { throw StudioError.value("work #\(workId) has no check named \(failing.subtracting(ids).sorted().joined(separator: ", "))") }
         let extra = note.trimmed.isEmpty ? "" : " (owner: \(note.trimmed.cut(300)))"
         var bad: [String] = []
         if !ids.isEmpty, ids.count == checks.count {

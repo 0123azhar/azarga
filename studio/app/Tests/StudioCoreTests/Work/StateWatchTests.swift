@@ -19,7 +19,7 @@ final class StateWatchTests: Base {
         elsewhere { try DB.kvSet("news", 1) }
         XCTAssertTrue(watch.due(at: start + 10), "the database changed")
         XCTAssertFalse(watch.due(at: start + 15))
-        Config.set("lessons.k", 5)
+        try Config.set("lessons.k", 5)
         XCTAssertTrue(watch.due(at: start + 20), "a setting changed")
         XCTAssertFalse(watch.due(at: start + 25))
         Presence.mark("Claude Code")

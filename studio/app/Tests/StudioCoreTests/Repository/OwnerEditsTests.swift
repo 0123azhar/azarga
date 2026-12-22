@@ -13,7 +13,7 @@ final class OwnerEditsTests: WorkflowBase {
     /// An app made with `studio new` is worked on in the owner's own folder. They have changed a file, added one and deleted one.
     override func setUpWithError() throws {
         try super.setUpWithError()
-        Config.set("notify.channels", ["sim"])
+        try Config.set("notify.channels", ["sim"])
         try Files.write(Files.join(repo, "NOTES.md"), "old\n")
         try Files.write(Files.join(repo, "gone.txt"), "x\n")
         checkedGit(repo, "add", "-A"); checkedGit(repo, "commit", "-qm", "owner: notes")
@@ -85,7 +85,7 @@ final class OwnerEditsTests: WorkflowBase {
 
     // With edits of the owner's in the folder, a fix that changed nothing looked like a change: it was checked, committed and done.
     func testAFixThatChangesNothingIsNotTakenForAChange() throws {
-        Config.set("small_fix.enabled", true)
+        try Config.set("small_fix.enabled", true)
         let nothing: JSON = ["data": ["quick_fix": ["files_changed": []]]]
         try DB.kvSet("sim", ["claude": nothing, "codex": nothing])
         let w = try Projects.enqueue(slug, "fix", "Timer label wrong")
@@ -284,6 +284,47 @@ final class OwnerEditsTests: WorkflowBase {
         try DB.workSet(w, ["state": "paused"])
         XCTAssertEqual(try Scheduler(maxParallel: 1) { [self] _ in XCTAssertEqual(Git.changed(repo), []) }.tick(wait: true), [other])
         XCTAssertTrue(subjects()[0].hasPrefix("chore(studio): keep uncommitted changes"), "\(subjects())")
+    }
+
+    // A cancelled item's failing fix stayed in the folder, and the app's next item committed it as the owner's and built on it.
+    func testCancellingUndoesWhatTheAgentsHadNotFinished() throws {
+        let before = Set(Git.changed(repo))
+        // cancelled while its agent runs
+        let w1 = try Projects.enqueue(slug, "feature", "One")
+        try run { [self] in
+            try Files.write(Files.join(repo, "App/Half.swift"), "agent\n"); try Files.write(Files.join(repo, "NOTES.md"), "agent\n")
+            XCTAssertEqual(try Projects.setWorkState(w1, "cancel"), "cancelled")
+            XCTAssertNotNil(file("App/Half.swift"), "not under a running agent")
+            throw StudioError.cancelled
+        }
+        assertOwnersFilesStand()
+        XCTAssertEqual(Set(Git.changed(repo)), before)
+        let log = Files.read(Activity.path(w1)) ?? "", kept = try XCTUnwrap(Rx("still in commit ([0-9a-f]+)").first(log)?[1], log)
+        XCTAssertEqual(Git.run(repo, "show", "\(kept):App/Half.swift"), "agent")
+        // cancelled after it had stopped half-way; the owner has gone on writing since
+        let w2 = try Projects.enqueue(slug, "feature", "Two")
+        try run { [self] in try Files.write(Files.join(repo, "App/Half.swift"), "agent\n"); throw noQuota }
+        try Files.write(Files.join(repo, "App/Mine.swift"), "let mine = 2\n")
+        XCTAssertTrue(try DB.leaseAcquire("repo:\(slug)", "sync:1"))                                              // something else is at work in the folder
+        try Projects.setWorkState(w2, "cancel")
+        XCTAssertNotNil(file("App/Half.swift"))
+        try DB.leaseRelease("repo:\(slug)", "sync:1")
+        let w3 = try Projects.enqueue(slug, "feature", "Three")                                                    // then the next item does it
+        XCTAssertEqual(try Scheduler(maxParallel: 1) { [self] _ in XCTAssertNil(file("App/Half.swift")) }.tick(wait: true), [w3])
+        XCTAssertEqual(file("App/Mine.swift"), "let mine = 2\n")
+        XCTAssertEqual(Set(Git.changed(repo)), before)
+        XCTAssertFalse(Git.run(repo, "for-each-ref", "--format=%(refname:lstrip=3)", "refs/studio-left", "refs/studio-start").lines.contains { !$0.hasPrefix("\(w3)-") })
+    }
+
+    // Those of an item that may still go on stay, but the commit called them the owner's.
+    func testTheCommitSaysWhoseUnfinishedEditsItHolds() throws {
+        let w1 = try Projects.enqueue(slug, "feature", "One")
+        try run { [self] in try Files.write(Files.join(repo, "App/Half.swift"), "agent\n"); throw noQuota }
+        try DB.workSet(w1, ["state": "paused"])
+        let w2 = try Projects.enqueue(slug, "feature", "Two")
+        try Scheduler(maxParallel: 1).drain()
+        XCTAssertEqual(try DB.work(w2)!["state"].s, "done")
+        XCTAssertTrue(subjects().contains("chore: uncommitted changes found before studio work #\(w2) (4 files; 1 left by unfinished work #\(w1))"), "\(subjects())")
     }
 
     func testTheSavedStatesAreBounded() throws {

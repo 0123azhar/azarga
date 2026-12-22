@@ -90,7 +90,7 @@ public enum DB {
     /// Run on every new connection: owner-only data folder, the schema, columns added later, and the adaptive label migration.
     static func prepare(_ c: SQLiteConnection) throws {
         if c.path == Config.dbPath() { Security.hardenHome() }                                     // owner-only data folder and database
-        guard c.exec(schema) else { throw StudioError.runtime("schema: \(c.errorMessage)") }
+        guard c.exec(schema) else { throw StudioError.runtime(damage(c.errorMessage) ?? "schema: \(c.errorMessage)") }
         c.exec("ALTER TABLE steps ADD COLUMN effort TEXT DEFAULT ''")                              // added later; fails harmlessly once present
         c.exec("ALTER TABLE decision_predictions ADD COLUMN route_id INTEGER")                     // adaptive-v1: link delayed route labels
         // Earlier versions attached the chosen route's result to every shadow candidate.
@@ -98,6 +98,13 @@ public enum DB {
             c.exec("ROLLBACK")
             throw StudioError.runtime("adaptive label migration failed")
         }
+    }
+
+    /// What to do when SQLite says that the file itself is broken, else nil. The studio cannot put a copy back into it; the script can.
+    static func damage(_ why: String) -> String? {
+        guard why.contains("not a database") || why.contains("malformed") else { return nil }
+        let script = Files.join(Config.gsHome(), "backups", "restore_app.sh")
+        return "studio.db is damaged (\(why)). To put a saved copy back, quit Game Studio and run in Terminal: \(script) list, then again with NAME --data instead of list"
     }
 
     static func bind(_ st: OpaquePointer?, _ args: [JSONable?], from: Int32 = 1) { SQLiteDatabase.bind(st, args, from: from) }

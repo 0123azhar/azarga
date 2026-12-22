@@ -20,6 +20,83 @@ final class AppStateTests: Base {
         try super.tearDownWithError()
     }
 
+    /// Work from five weeks ago showed as "Wed 10:38", and a reset in 30 days as "Fri 02:30": both read as this week.
+    func testATimeInAnotherWeekSaysItsDate() throws {
+        let noon = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 23, hour: 12))).timeIntervalSince1970, day = 86400.0
+        XCTAssertEqual([-3600, -2 * day, 2 * day, -35 * day, 30 * day, -400 * day].map { AppState.when(noon + $0, at: noon) },
+                       ["11:00", "Mon 12:00", "Fri 12:00", "18 Nov 12:00", "22 Jan 12:00", "18 Nov 2025"])
+        XCTAssertEqual(AppState.when(0), "")
+        XCTAssertEqual(AppState.when(nil), "")
+    }
+
+    /// A crash or a restart of the Mac leaves work marked as running. "Start studio" had nothing to start, and its button was disabled.
+    func testStartTakesUpWorkThatWasCutOff() throws {
+        for state in ["running", "waiting_quota"] {
+            try DB.workSet(w, ["state": state, "not_before": now() + 3600])
+            let s = try AppState.state()
+            XCTAssertTrue(s["can_start"].truthy, state)
+            XCTAssertEqual(s["queued"].int, state == "running" ? 1 : 0)
+            XCTAssertFalse(s["apps"].dump().contains("working on it now"), "nobody is")
+            XCTAssertEqual(try AppState.start(), "The studio has started working.", state)
+        }
+        XCTAssertEqual(started, 2)
+        try DB.workSet(w, ["state": "done"])
+        XCTAssertFalse(try AppState.state()["can_start"].truthy)
+        XCTAssertTrue(try AppState.start().hasPrefix("Nothing to start"))
+    }
+
+    /// Everything paused ends the scheduler. Resuming everything, or one app, left its work queued with nobody to run it.
+    func testResumingStartsTheStudioAgain() throws {
+        let slug = try XCTUnwrap(DB.work(w))["project"].s
+        XCTAssertEqual(try AppState.pauseAll(true)["message"].s, "Everything is paused.")
+        XCTAssertFalse(try AppState.state()["can_start"].truthy)
+        XCTAssertEqual(started, 0)
+        XCTAssertEqual(try AppState.pauseAll(false)["message"].s, "Resumed. The studio has started working.")
+        XCTAssertEqual(started, 1)
+        XCTAssertTrue(try AppState.setApp(slug, active: false)["message"].s.hasPrefix("Deactivated"))
+        XCTAssertEqual(started, 1)
+        XCTAssertTrue(OwnerMCP().call("set_app_state", ["app": J(slug), "state": "active"]).contains("The studio has started working."))
+        XCTAssertEqual(started, 2)
+        XCTAssertThrowsError(try AppState.setApp("nope", active: true)) { XCTAssertEqual("\($0)", "unknown app nope") }
+    }
+
+    /// "The studio has started working." was said while everything was paused, and for an app that is deactivated. Nobody worked on it.
+    func testQueuedWorkSaysWhatItWaitsFor() throws {
+        func queue() -> String { AppState.enqueue("demo", "fix", "Louder alarm")["message"].s.components(separatedBy: ". ").dropFirst().joined(separator: ". ") }
+        func state() throws -> String { try AppState.apps()[0]["now"].s }
+        try project("other")
+        _ = try AppState.pauseAll(true)
+        XCTAssertEqual(queue(), "Everything is paused: work starts after Resume everything.")
+        XCTAssertTrue(try state().contains("is queued until you press Resume everything"))
+        XCTAssertEqual(started, 0)
+        _ = try AppState.pauseAll(false)
+        _ = try AppState.setApp("demo", active: false)
+        XCTAssertEqual(queue(), "Demo is deactivated: its work starts after you reactivate it.")
+        XCTAssertTrue(try state().contains("is queued until you reactivate the app"))
+        started = 0
+        _ = try AppState.setApp("demo", active: true)
+        XCTAssertEqual(queue(), "The studio has started working.")
+        XCTAssertEqual(started, 2)
+        // the window offers "Remove" for the owner's own work that never started, which it reads from the row
+        let row = try XCTUnwrap(try AppState.apps()[0]["work"].arr.first)
+        XCTAssertEqual([row["title"], row["by"], row["attempts"]], ["Louder alarm", "owner", 0])
+    }
+
+    /// A paused step said "now" and pulsed. A cancelled item said "stuck … Needs your decision", and there was nothing to decide.
+    func testAStepSaysNowOnlyWhileItRuns() throws {
+        for (state, step, word) in [("running", "cur", "now"), ("queued", "cur", "next"), ("waiting_quota", "cur", "waiting"), ("paused", "cur", "paused"),
+                                    ("blocked", "cur stuck", "stuck"), ("failed", "cur stuck", "stuck"), ("waiting_approval", "cur stuck", "needs you"),
+                                    ("cancelled", "cancelled", "cancelled")] {
+            try DB.workSet(w, ["state": J(state), "stage": "build"])
+            let item = try XCTUnwrap(DB.work(w)), build = try XCTUnwrap(AppState.pipeline(item).first { $0["label"].s == "Build" })
+            XCTAssertEqual([build["state"].s, build["word"].s], [step, word], state)
+            XCTAssertEqual(AppState.fixLoop(item)["word"].s, "not run", state)
+            try DB.workSet(w, ["stage": "debug"])
+            let fix = AppState.fixLoop(try XCTUnwrap(DB.work(w)))
+            XCTAssertEqual([fix["state"].s, fix["word"].s], [step, word], "fixing, \(state)")
+        }
+    }
+
     func testQuotaWaitStartsStudioAndDiagnoses() throws {
         try DB.workSet(w, ["state": "waiting_quota", "blocker": "codex 81% used, inside the 20% reserve", "not_before": now() + 3600])
         var d = try AppState.diagnose(w)
@@ -38,7 +115,7 @@ final class AppStateTests: Base {
         for p in ["claude", "codex"] { try Quota.markThrottled(p, now() + 3600, "test") }
         try DB.workSet(w, ["state": "waiting_quota", "blocker": "throttled", "not_before": now() + 3600])
         XCTAssertEqual(try Quota.releaseIfFree(), 0)
-        Config.set("providers.gemini", ["bin": "", "pool": "gemini", "billing": "subscription", "adapter": "gemini"])
+        try Config.set("providers.gemini", ["bin": "", "pool": "gemini", "billing": "subscription", "adapter": "gemini"])
         XCTAssertTrue(try AppState.diagnose(w)["verdict"].strings.joined().contains("But gemini can start now"))
         XCTAssertEqual(try Quota.releaseIfFree(), 1)
         // It has no reading, so it always seems to have room. Work that it may not take waits again: starting it at every usage
@@ -100,6 +177,12 @@ final class AppStateTests: Base {
         XCTAssertEqual(pl["iOS (iPhone)"]!["state"].s, "pass"); XCTAssertEqual(pl["iOS (iPhone)"]!["summary"].s, "All 4 checks pass")
         XCTAssertEqual(pl["macOS"]!["state"].s, "partial")                         // latest test run passed; launch not done yet
         XCTAssertEqual(pl["macOS"]!["steps"].arr.map { $0["result"].s }, ["pass", "pass", "none"])
+        // The check asked for evidence that nothing recorded: no Mac app could pass it, however often it was launched and checked again.
+        try Apple.record("demo", w, "ui", "launch", "this Mac", "pass", "launched for UI testing on this Mac")
+        func mac() throws -> String { try AppState.platforms(XCTUnwrap(DB.project("demo"))).last?["summary"].s ?? "" }
+        XCTAssertEqual(try mac(), "All 3 checks pass")
+        try Apple.record("demo", w, "real-device", "runtime", "macOS (this Mac)", "fail", "exited within 20s on this Mac")   // the proof gate's run
+        XCTAssertEqual(try mac(), "1 of 3 checks failing")
         let ipad = pl["iPadOS (iPad)"]!
         XCTAssertEqual(ipad["state"].s, "fail")
         XCTAssertEqual(ipad["steps"].arr.map { $0["result"].s }, ["pass", "pass", "none", "fail"])

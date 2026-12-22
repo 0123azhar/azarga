@@ -20,8 +20,8 @@ studio adopt <repo> "<Name>" --kind app|game        # the studio works in a work
 
 What each kind runs:
 - **product:** market research → second opinion → plan → build → verify → independent QA → package → approval gate.
-- **feature:** plan → build → verify → QA.
-- **fix:** build → verify → QA.
+- **feature:** build → verify → QA. With `"plan": true` in the payload it starts with a plan.
+- **fix:** build → verify → QA. A small, low-risk one takes the quick path: one agent and the studio's checks, and QA only when you gave acceptance criteria.
 - **qa:** QA only.
 - **release:** package → approval gate.
 
@@ -36,7 +36,7 @@ studio folder P --moved PATH         # you moved the app's folder; `studio docto
 studio chat P claude|codex           # the project's dev chat: `claude --resume <id>` or `codex resume <id>` (run in the printed folder)
 ```
 
-Routing (provider, model and effort per tier and specialist) and the quota reserves: `studio models` and `studio usage`; see studio/README.md.
+`studio models` changes the routing (provider, model and effort per tier and specialist); see studio/README.md. To change a quota reserve, ask the Studio agent: "keep 30% of the weekly window for me" (owner tool `set_quota_reserve`).
 
 For one work item's actual spend, run `studio diag cost N` (or `studio_diagnostics` action `cost`). It reports fresh/cached/output tokens and provider-reported dollars by node, provider/model and round. `studio diag triage` includes the seven-day tool failure rate and real failure reasons; the target is below 10%. QA has a separate 400k-fresh-token default cap (`node_token_budget.qa`) so repeated QA stops with the unresolved finding instead of exhausting the 1.5M item cap.
 
@@ -70,12 +70,13 @@ Repeat both modes for `device` and `feature`. Run queued Studio items with `stud
 
 | Situation | What to do |
 |---|---|
-| Item `blocked` (device locked, re-authentication, QA findings that need you) | Read the blocker in `studio status`, fix the cause, then `studio resume --work N` (also after pausing a blocked item: resume starts a fresh check). For device steps: unlock the device, then `studio device-check P [--device "<name>"]` (one attempt per device, never looped) |
+| Item `blocked` (device locked, QA findings that need you) | Read the blocker in `studio status`, fix the cause, then `studio resume --work N` (also after pausing a blocked item: resume starts a fresh check). For device steps: unlock the device, then `studio device-check P [--device "<name>"]` (one attempt per device, never looped) |
 | Item blocked for any reason (token budget, failure) but you already tested it on the device | `studio decide` (or the Mac app / owner tool `decide`) offers **Works / Still fails / Fails ACn** whenever a criterion lacks owner or real-device evidence. If your answer completes the proof the work closes at the zero-token gate (no device run or model audit); a failure goes to the debug loop. |
 | Item `blocked` because a merge or rebase is not finished in the app's folder | Finish or abort it there, then `studio resume --work N` |
 | The studio undid an agent's changes and you want them, or an edit you made meanwhile | The item's activity log (`studio diag log work:N`) names the commit; `git -C <folder> restore --source=<commit> -- <file>` brings a file back. The newest 20 per app are kept |
-| Item `waiting_quota` | Nothing to do: it starts again at the window's reset. Or switch providers by changing the routing rules |
-| Item `failed` after 3 attempts | Its failure record is in `studio status` and the database (`failures` table). Fix the cause and queue a new `fix` or `qa` item |
+| Item `waiting_quota` | Nothing to do: it starts again when a provider has room. Or switch providers by changing the routing rules |
+| A provider's sign-in ended | The other provider takes over. While that one has no quota left, the item waits and the studio asks you once a day to sign in again. Without another provider the item is `blocked`: sign in again, then `studio resume --work N` |
+| Item `failed` after 3 attempts | `studio status` shows the reason, the `failures` table of the database the whole record. Fix the cause, then `studio resume --work N` |
 | The studio process died | Start `studio serve` again; the work resumes from its checkpoint and reuses finished agent steps |
 | Pause or cancel | `studio pause|resume|cancel --work N`, `--project P`, or `pause --all` |
 | Integrity check | `studio audit-verify` (hash-chained audit log) |
