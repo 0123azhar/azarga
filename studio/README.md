@@ -192,6 +192,7 @@ The installed-model reference test is opt-in. Set `STUDIO_TEST_EMBED_MODEL` to a
 - **New SwilChain release:** commit and tag it in the SwilChain repository (plain semver, e.g. `0.2.0`), push it yourself, set `exact:` in `app/Package.swift`, run `swift package resolve` in `studio/app` (rewrites `Package.resolved`), then `check.sh pinned`, and commit both files.
 - **Offline:** builds use the SwiftPM cache (`~/Library/Caches/org.swift.swiftpm`). Run one online build or `swift package resolve` in `studio/app` after each pin change; after that, fresh worktrees and the studio's own builds work offline. Without the cache the build stops with "cannot get the pinned SwilChain".
 - **Credentials:** SwilChain is a public repository, so SwiftPM fetches it with git and needs no GitHub account or credential helper. Never put a token in the URL, `Package.swift` or `Package.resolved`.
+- **Warnings:** `check.sh local` and `check.sh pinned` fail on a warning in Studio's own code (`STUDIO_STRICT=1`, read by `app/Package.swift`). Other builds only show warnings, so a newer Xcode can still build and install the app.
 - An app built with `SWILCHAIN_PATH` shows `+ local SwilChain` after its commit; `Contents/Resources/swilchain` names the SwilChain it contains.
 
 ### Run capture

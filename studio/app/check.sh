@@ -14,6 +14,7 @@ resolved_unchanged() {
   if ! cmp -s Package.resolved "$HOME_DIR/Package.resolved"; then cp "$HOME_DIR/Package.resolved" Package.resolved; fail "$1 changed Package.resolved (restored)"; fi
 }
 cp Package.resolved "$HOME_DIR/Package.resolved"
+export STUDIO_STRICT=1                           # a warning in Studio's own code fails the check (Package.swift)
 
 case "$MODE" in
   local)
