@@ -4,6 +4,55 @@ import AppKit
 import StudioCore
 import SwiftUI
 
+/// The app's folder moved, its disk is not connected, or macOS does not let this app read it: says so and takes the folder's new place.
+struct FolderTroubleCard: View {
+    let slug: String, trouble: JSON
+    @EnvironmentObject var store: Store
+    @State private var moving = false
+    var body: some View {
+        let kind = trouble["kind"].s, found = trouble["found"].strings
+        Card(title: "The studio cannot use this app's folder") {
+            Label(trouble["why"].s, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.warn)
+                .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            Text((!found.isEmpty ? "The folder below holds this app's commits."
+                  : kind == "gone" ? "If you moved or renamed it, choose where it is now." : trouble["fix"].s)
+                 + " The app's history and queued work stay; work that waits for the folder continues by itself.")
+                .font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+            ForEach(found, id: \.self) { folder in
+                HStack(spacing: 8) {
+                    Button { move(folder) } label: { Label("Use this folder", systemImage: "checkmark.circle") }.buttonStyle(Pill(primary: true)).disabled(moving)
+                    Text(folder).font(.system(.callout, design: .monospaced)).foregroundStyle(Theme.muted).textSelection(.enabled)
+                        .lineLimit(1).truncationMode(.middle).help(folder)
+                }
+            }
+            HStack(spacing: 8) {
+                if kind == "denied", let settings = URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_FilesAndFolders") {
+                    Button { NSWorkspace.shared.open(settings) } label: { Label("Open System Settings", systemImage: "gear") }.buttonStyle(Pill(primary: true))
+                }
+                Button { choose() } label: { Label(found.isEmpty ? "Choose the folder…" : "Choose another folder…", systemImage: "folder") }
+                    .buttonStyle(Pill(primary: found.isEmpty && kind == "gone")).disabled(moving)
+                Button { store.act { AppState.refreshGit() } } label: { Label("Check again", systemImage: "arrow.clockwise") }.buttonStyle(Pill())
+                Spacer()
+            }
+        }
+    }
+
+    private func choose() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose the folder that holds this app's repository now."
+        panel.prompt = "Use this folder"
+        if panel.runModal() == .OK, let url = panel.url { move(url.path) }
+    }
+
+    private func move(_ folder: String) {
+        moving = true
+        store.act({ AppState.moveFolder(slug, to: folder) }, done: { _ in moving = false })
+    }
+}
+
 /// Switch an app between the shared folder (studio works in the owner's checkout) and a separate studio copy (worktree + branch).
 struct FolderModeCard: View {
     let slug: String, separate: Bool, s: JSON

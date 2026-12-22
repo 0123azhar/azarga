@@ -41,7 +41,8 @@ public enum Guide {
                   + "Learned stages (needs classifier, routing model and shadow-only adaptive telemetry) only add caution. Settings proof.*, learn.* and adaptive.*.",
               commands: ["proof"], tools: ["work_proof"]),
         .init(id: "folders", area: "Apps and work", title: "Folder mode and sync", page: "app",
-              what: "Choose whether the studio works in your own folder and branch or in a private worktree, and move changes between the two.",
+              what: "Choose whether the studio works in your own folder and branch or in a private worktree, and move changes between the two. "
+                  + "If you moved an app's folder, its page says so and takes the new place (`studio folder APP --moved PATH`); history and queue stay.",
               commands: ["folder", "sync", "workspace", "chat"], tools: ["set_folder_mode", "sync_app"]),
         .init(id: "restore", area: "Apps and work", title: "Restore points", page: "restore",
               what: "Save the state of an app's code and data, and go back to it later.",

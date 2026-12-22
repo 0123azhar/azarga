@@ -32,6 +32,7 @@ studio status [--project P]          # work, stages, blockers, pending approvals
 studio usage [--refresh]             # Claude and Codex usage by window, labelled provider-reported / estimated / manual / stale / unavailable
 studio quota-set codex_sub seven_day 84   # enter a number you read in an app yourself
 studio workspace P                   # writes the VS Code workspace and prints `code -n …`
+studio folder P --moved PATH         # you moved the app's folder; `studio doctor` says when a folder is missing and where it may be now
 studio chat P claude|codex           # the project's dev chat: `claude --resume <id>` or `codex resume <id>` (run in the printed folder)
 ```
 

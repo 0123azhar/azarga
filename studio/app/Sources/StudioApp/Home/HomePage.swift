@@ -180,7 +180,11 @@ struct HomePage: View {
                     ForEach(Array(apps.enumerated()), id: \.offset) { _, a in
                         Button { page = .app(a["slug"].s) } label: {
                             Card(title: a["name"].s) {
-                                HStack { Chip(text: a["kind"].s); if a["state"].s != "active" { Chip(text: a["state"].s, color: Theme.warn) } }
+                                HStack {
+                                    Chip(text: a["kind"].s)
+                                    if a["state"].s != "active" { Chip(text: a["state"].s, color: Theme.warn) }
+                                    if !a["trouble"].isNull { Chip(text: "folder not available", color: Theme.warn) }
+                                }
                                 Text(a["now"].s).font(.callout).foregroundStyle(Theme.muted).lineLimit(3).multilineTextAlignment(.leading)
                                 Pipeline(stages: a["pipeline"].arr)
                             }

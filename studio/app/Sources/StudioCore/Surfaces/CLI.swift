@@ -104,6 +104,16 @@ public enum CLI {
         o.set(false, "give --project, --work or --all")
     }
 
+    static func folder(_ a: Args, _ o: inout Out) throws {
+        if let to = a["moved"] {
+            let (what, lines) = try AppFolder.move(a.pos[0], to: to)
+            return o.set(true, what, lines)
+        }
+        guard a.has("shared") != a.has("separate") else { return o.set(false, "pass --shared, --separate or --moved PATH") }
+        let (changed, what, lines) = try Sync.setShared(a.pos[0], a.has("shared"))
+        o.set(changed || what.contains("already"), what, lines)
+    }
+
     static func board(_ a: Args, _ o: inout Out) throws {
         if let f = a["forget"] { guard let id = Int(f) else { throw StudioError.value("--forget needs a note id") }; try Board.forget(id); o.set(true, "board note \(id) forgotten", []); return }
         var work: Int? = nil
@@ -413,6 +423,10 @@ public enum CLI {
             rows.append("agent tools: \(builtIns.isEmpty ? "Studio files, terminal and web" : "provider built-ins kept for \(builtIns.joined(separator: ", "))"); terminal sandbox: "
                         + "\(Seatbelt.available ? "on" : "OFF"), network \(Config.get("terminal.network").truthy ? "allowed" : "blocked")")
             rows.append("home: \(Config.home())")
+            for (slug, line, active) in try AppFolder.report() {
+                rows.append("app \(slug): \(line)")
+                ok = ok && !active
+            }
             rows += Setup.missingLines()
             o.set(ok, "doctor (no provider calls)", rows)
         },
@@ -514,11 +528,9 @@ public enum CLI {
         Command(name: "components", usage: "[<id> --on|--off [--yes]]",
                 help: "list the component switches, or turn one on or off (--yes to turn off a risky one, like the terminal sandbox)",
                 pos: 0...1) { a, o in try components(a, &o) },
-        Command(name: "folder", usage: "<app> --shared|--separate",
-                help: "where the studio works: your own folder and branch (shared) or a private worktree on studio/<app> (separate)", pos: 1...1) { a, o in
-            guard a.has("shared") != a.has("separate") else { return o.set(false, "pass --shared or --separate") }
-            let (c, what, lines) = try Sync.setShared(a.pos[0], a.has("shared")); o.set(c || what.contains("already"), what, lines)
-        },
+        Command(name: "folder", usage: "<app> --shared|--separate|--moved PATH",
+                help: "where the studio works: your own folder and branch (shared) or a private worktree on studio/<app> (separate); --moved: the app's folder is now at PATH",
+                pos: 1...1) { a, o in try folder(a, &o) },
         Command(name: "sync", usage: "<app> [--status|--reset|--undo|--combine]",
                 help: "bring the studio branch up to date with the owner's base branch (backup kept; merge aborts on conflict)", pos: 1...1) { a, o in
             if a.has("status") { let s = try Sync.status(a.pos[0]); return o.set(true, "sync status", [s.dump()]) }

@@ -405,13 +405,13 @@
     "usage": "[<id> --on|--off [--yes]]"
   },
   {
-    "help": "where the studio works: your own folder and branch (shared) or a private worktree on studio/<app> (separate)",
+    "help": "where the studio works: your own folder and branch (shared) or a private worktree on studio/<app> (separate); --moved: the app's folder is now at PATH",
     "name": "folder",
     "pos": [
       1,
       1
     ],
-    "usage": "<app> --shared|--separate"
+    "usage": "<app> --shared|--separate|--moved PATH"
   },
   {
     "help": "bring the studio branch up to date with the owner's base branch (backup kept; merge aborts on conflict)",

@@ -106,6 +106,7 @@ final class Store: ObservableObject {
     func refresh() {
         Quota.autoRefresh()
         worker.run { [weak self] in
+            try? AppState.resumeFolders()             // a disk that was connected again
             let s = (try? AppState.state()) ?? ["error": "The studio database could not be read."]
             DispatchQueue.main.async {
                 self?.state = s
