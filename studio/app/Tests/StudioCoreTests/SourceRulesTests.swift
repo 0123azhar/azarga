@@ -1,11 +1,14 @@
 // Rules the compiler cannot check, read from the sources. Stored state: the app, the CLI, the remote server, the phone service and
 // the scheduler are separate processes on one studio.db, so a value computed from the stored one is written with DB.kvChange or inside
 // DB.tx. Reading it, changing the copy and writing that back undoes what another process stored in between: a revoked app was signed in
-// again, a throttled provider was started again.
+// again, a throttled provider was started again. Layout: the app was once a single file of 4,500 lines, and StudioCore one folder of
+// 70 files.
 import Foundation
 import XCTest
 
 enum SourceRules {
+    static let maxLines = 1000
+
     /// Functions that read a key and then write it with no transaction, and why another process cannot lose anything by it.
     static let reviewed = [
         "popup: \"popup_seen\"": "at worst the owner sees one reminder again",
@@ -71,6 +74,14 @@ final class SourceRulesTests: XCTestCase {
         XCTAssertEqual(found.filter { v in !SourceRules.reviewed.keys.contains { v.hasSuffix(" " + $0) } }, [],
                        "use DB.kvChange, or add the function to SourceRules.reviewed with the reason")
         for known in SourceRules.reviewed.keys.sorted() { XCTAssertTrue(found.contains { $0.hasSuffix(" " + known) }, "\(known) is no longer needed") }
+    }
+
+    func testSourcesAreSmallFilesInFeatureFolders() throws {
+        for (path, text) in try sources() {
+            let lines = text.components(separatedBy: "\n").count - 1
+            XCTAssertLessThanOrEqual(lines, SourceRules.maxLines, "\(path): split it by feature")
+            XCTAssertTrue(path.hasPrefix("studio/") || path.components(separatedBy: "/").count > 2, "\(path): move it into the folder of its feature")
+        }
     }
 
     // The checker itself, on code with known answers.

@@ -1,6 +1,6 @@
 # Studio decision loop
 
-Source of truth: `Workflow.nodes` in `studio/app/Sources/StudioCore/Workflow.swift`. Each step returns the next step's name, or nil to stop. Update this file whenever a transition or limit changes.
+Source of truth: `Workflow.nodes` in `studio/app/Sources/StudioCore/Work/Workflow.swift`. Each step returns the next step's name, or nil to stop. Update this file whenever a transition or limit changes.
 
 ```mermaid
 flowchart TD

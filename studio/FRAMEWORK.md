@@ -17,7 +17,7 @@ This file is a developer document. It is not a manual, so it never goes into `do
    constants are allowed.
 3. **Facades keep call sites unchanged.** Today's static names in StudioCore (`DB`, `Spans`, `Rag`, `Embed`, `Seatbelt`, `AgentWeb`,
    `Providers`, `Workflow`, `A2A`, `Remote`) become thin facades over one default instance each. That instance is built in
-   `StudioCore/Wiring.swift`, the composition root and the only place where framework objects meet `Config` and `DB`. Test hooks stay on the
+   `StudioCore/Composition/Wiring.swift`, the composition root and the only place where framework objects meet `Config` and `DB`. Test hooks stay on the
    facades with their current names and types, for example `Embed.override`, `Providers.streamer`, `AgentWeb.fetcher`, `A2A.waitCap` and
    `Workflow.nodes`.
 4. **Inject providers, not snapshots, wherever a value is read on every call today.** Examples are the DB path (tests switch
@@ -42,7 +42,7 @@ This file is a developer document. It is not a manual, so it never goes into `do
   audit event names (`mcp.call`, `rag.excluded`, …) and every error and FAIL text.
 - **One step per session.** Create `fw/NN-name` from the previous completed step's tip. Use main when it contains that tip.
   Local stacked branches carry the migration between chats. PRs and merges remain the owner's call.
-- **`@_exported import`.** `StudioCore/Exports.swift` re-exports every SwilChain target, so `import StudioCore` (in `studio`, `StudioApp`
+- **`@_exported import`.** `StudioCore/Composition/Exports.swift` re-exports every SwilChain target, so `import StudioCore` (in `studio`, `StudioApp`
   and the tests) keeps seeing every public symbol.
 - **`@_spi(Internal) public`** for internals shared across modules (since step 14, `package` access cannot cross into Studio's package).
   Each file that uses them imports with `@_spi(Internal) import SwilChain<X>`; SPI is per file and stays out of the public API and DocC. Preserve existing assertions and goldens across target moves.
@@ -379,7 +379,7 @@ public final class MCPToolServer {
 **Wiring pattern** (StudioCore). This is the facade for `Spans`; every other facade follows the same pattern:
 
 ```swift
-enum Wiring {   // StudioCore/Wiring.swift: the only place framework objects meet Config and DB
+enum Wiring {   // StudioCore/Composition/Wiring.swift: the only place framework objects meet Config and DB
     static let store = SQLiteDatabase(path: { Config.dbPath() }, prepare: DB.prepare)
     static let tracer = SQLiteTracer(db: store)
 }

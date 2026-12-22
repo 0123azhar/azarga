@@ -278,9 +278,7 @@ final class ProofTests: WorkflowBase {
     }
 
     func testTemplateProbeIsTheOneTheStudioInstalls() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-        let file = root.appendingPathComponent("plugins/game-studio/templates/swift/App/StudioProbe.swift").path
+        let file = FrameworkBoundaryTests.root.appendingPathComponent("../../plugins/game-studio/templates/swift/App/StudioProbe.swift").path
         XCTAssertEqual(try String(contentsOfFile: file, encoding: .utf8), Proof.probeSource)
     }
 

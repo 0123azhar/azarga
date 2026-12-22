@@ -117,9 +117,8 @@ public enum Captures {
     /// The regression test for an exported build-log capture: its working directory (studio/app of the checkout this build came
     /// from) and a copyable command. SWILCHAIN_PATH is this process's, else the sibling checkout check.sh would use.
     public static func testCommand(_ file: String) -> (dir: String, command: String) {
-        let source = sourceFile
-        let sources = ((source as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent
-        let dir = (sources as NSString).deletingLastPathComponent, repo = ((dir as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent
+        let dir = sourceFile.components(separatedBy: "/Sources/StudioCore/")[0]             // studio/app, wherever this file is below it
+        let repo = ((dir as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent
         let sibling = ["swilchain", "swilchain-public"].map { Files.join((repo as NSString).deletingLastPathComponent, $0) }.first { Files.exists(Files.join($0, "Package.swift")) }
         let sw = ProcessInfo.processInfo.environment["SWILCHAIN_PATH"] ?? sibling ?? "<swilchain checkout>"
         func q(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
