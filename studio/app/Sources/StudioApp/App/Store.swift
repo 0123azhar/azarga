@@ -19,7 +19,7 @@ final class Store: ObservableObject {
     @Published var newApp = false
     @Published var vscodeSheet = false
     @Published var loaded = false
-    private let worker = DatabaseWorker()
+    private let worker = DatabaseWorker(), watch = StateWatch()
     private var timer: Timer?
 
     init() {
@@ -27,7 +27,7 @@ final class Store: ObservableObject {
         worker.start()
         refresh()
         worker.run { _ = try? Guide.sync() }      // the guide index follows the installed version from the first second
-        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.refresh() }
+        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.refresh(byTimer: true) }
         refreshDevice()
         deviceTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.refreshDevice() }
         refreshTriage()
@@ -80,11 +80,17 @@ final class Store: ObservableObject {
         }
     }
 
-    func refresh() {
+    /// Show the state as it is now. A round of the timer reads it only when there can be news.
+    func refresh(byTimer: Bool = false) {
         Quota.autoRefresh()
-        worker.run("refresh") { [weak self] in
+        worker.run(byTimer ? "timer" : "refresh") { [weak self] in
+            if byTimer, self?.watch.due() != true { return }
             try? AppState.resumeFolders()             // a disk that was connected again
-            let s = (try? AppState.state()) ?? ["error": "The studio database could not be read."]
+            let s: JSON
+            do { s = try AppState.state() } catch {
+                s = ["error": "The studio database could not be read."]
+                self?.watch.failed()
+            }
             DispatchQueue.main.async {
                 self?.state = s
                 self?.loaded = true
