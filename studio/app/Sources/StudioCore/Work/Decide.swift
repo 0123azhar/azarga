@@ -373,6 +373,8 @@ public enum AppState {
                 nowText = "\(open ? "Now" : "Last"): #\(c["id"].int) “\(c["title"].s.cut(90))” is \(stateWords[st] ?? st)"
                     + (c["blocker"].truthy && st != "done" ? " (\(c["blocker"].s.cut(160)))" : "") + "."
             }
+            let trouble = folderTrouble(p)
+            if !trouble.isNull { nowText = trouble["why"].s + " " + trouble["fix"].s }
             let fams = Set(p["platforms"].strings.map(Projects.family))
             // Work belongs to the OS it was queued for; work for all OSes counts on every platform.
             let plats = try platforms(p).map { pl -> JSON in
@@ -387,7 +389,7 @@ public enum AppState {
                 return pl
             }
             out.append(["slug": p["slug"], "name": p["name"], "kind": p["kind"], "state": p["state"], "now": J(nowText),
-                        "repo": p["repo"], "adopted": .bool(Sync.adopted(p)),
+                        "repo": p["repo"], "adopted": .bool(Sync.adopted(p)), "trouble": trouble,
                         "choices": .array(Projects.apple.map { ["family": J($0), "name": J(platformNames[$0]!), "on": .bool(fams.contains($0))] }),
                         "building": J(plats.isEmpty ? "No platforms set" : "Building for: " + plats.map { $0["name"].s }.joined(separator: ", ")),
                         "pipeline": .array(cur.map(pipeline) ?? []), "platforms": .array(plats), "repos": repos(p), "sync": { var y = syncInfo(p); y["in_progress"] = .bool(work.contains { !["done", "cancelled"].contains($0["state"].s) }); return y }(), "git_checked": J(gitCheckedAt()),
@@ -410,13 +412,16 @@ public enum AppState {
     }
 
     public static func state() throws -> JSON {
-        let remote = try Remote.status()
+        let remote = try Remote.status(), apps = try apps()
         let dec = try Decide.items(), ids = Set(dec.map { $0["work"]["id"].int })
+        let told = Set(dec.map { $0["work"] }.filter { $0["blocker"].s.hasPrefix(AppFolder.blocker) }.map { $0["project"].s })
+        let lost = apps.filter { $0["state"].s == "active" && !$0["trouble"].isNull && !told.contains($0["slug"].s) }
+            .map { J("\($0["name"].s): \($0["now"].s)") }
         return ["running": .bool(Scheduler.isRunning()), "status": J(try Decide.statusLine()), "queued": .int(try Decide.queued()),
                 "paused_all": .bool(try DB.kvGet("paused_all").truthy),
                 "decisions": .array(dec.map { ["work": $0["work"]["id"], "text": $0["text"], "options": $0["options"]] }),
-                "waits": .array(try Notify.waiting().filter { !ids.contains(Int($0["key"].s.split(separator: ":").first ?? "") ?? -1) }.map { $0["line"] }),
-                "apps": .array(try apps()),
+                "waits": .array(lost + (try Notify.waiting()).filter { !ids.contains(Int($0["key"].s.split(separator: ":").first ?? "") ?? -1) }.map { $0["line"] }),
+                "apps": .array(apps),
                 "models": Models.state(), "remote": remote, "links": OwnerMCP.links(remote: remote), "unknown_clients": J(Connections.unmatched()), "setup": Setup.report(), "chat": ChatBot.status(),
                 "usage": .array(try Quota.grouped { r in
                     ["pool": r["pool"], "win": r["win"], "used": J(r["used_pct"].isNull ? "?" : "\(Int(r["used_pct"].dbl.rounded()))%"),
@@ -457,9 +462,36 @@ public enum AppState {
         return j
     }
 
+    /// An app whose folder the studio cannot use: {kind, why, fix, found: folders that hold its repository now}; null while it can.
+    private static var troubleCache: [String: (Date, JSON)] = [:]
+    static func folderTrouble(_ p: JSON) -> JSON {
+        guard let t = AppFolder.trouble(p) else { return .null }
+        let slug = p["slug"].s
+        repoLock.lock(); defer { repoLock.unlock() }
+        if let (at, j) = troubleCache[slug], Date().timeIntervalSince(at) < gitTTL, j["why"].s == t.why { return j }
+        let found = t.kind == .denied ? [] : (try? AppFolder.find(p)) ?? []
+        let j: JSON = ["kind": J(t.kind.rawValue), "why": J(t.why), "fix": J(t.fix), "found": J(found)]
+        troubleCache[slug] = (Date(), j)
+        return j
+    }
+
+    /// Continue the work that waited for its app's folder once that folder is back; the window asks on every refresh.
+    public static func resumeFolders() throws {
+        if try !AppFolder.resume().isEmpty { _ = try Decide.maybeStart() }
+    }
+
+    /// The owner's answer to where an app's folder is now (see AppFolder.move).
+    public static func moveFolder(_ slug: String, to folder: String) -> JSON {
+        defer { _ = refreshGit() }
+        do {
+            let (what, lines) = try AppFolder.move(slug, to: folder)
+            return ["ok": true, "message": J(([what] + lines).map { $0.prefix(1).uppercased() + $0.dropFirst() + "." }.joined(separator: " ") + (try Decide.maybeStart()))]
+        } catch { return ["ok": false, "message": J("The folder was not changed: \(error).")] }
+    }
+
     /// Git status is read only on demand (Refresh button, a sync action, first view); never on the poll timer.
     public static func refreshGit() -> JSON {
-        repoLock.lock(); syncCache = [:]; repoCache = [:]; repoLock.unlock()
+        repoLock.lock(); syncCache = [:]; repoCache = [:]; troubleCache = [:]; repoLock.unlock()
         return ["ok": true, "message": "Folder and sync status refreshed."]
     }
     static func gitCheckedAt() -> String {

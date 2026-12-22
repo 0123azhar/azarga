@@ -107,6 +107,11 @@ public final class Scheduler {
         defer { stop.signal() }
         do {
             do {
+                // Without this check the item would fail again and again with whatever error came first, and use up its attempts.
+                if let p = try DB.project(project), let trouble = AppFolder.trouble(p) {
+                    try DB.workSet(workId, ["next_action": trouble.fix + " The work then continues by itself."])
+                    throw StudioError.blocked("\(AppFolder.blocker) \(trouble.why)")
+                }
                 if let p = try? DB.project(project), Restore.isSelf(p["repo"].s) {   // the studio improving itself: guard rail first
                     _ = try? Restore.save(repo: p["repo"].s, note: "before work #\(workId)", auto: true)
                 }
@@ -137,6 +142,7 @@ public final class Scheduler {
                 let recommendation = gate
                     ? (quick.isEmpty ? "test the reported behavior on the physical device, then answer Works or Still fails in the Studio app"
                                      : quick + " Answer in the Studio app or with `studio decide`.")
+                    : why.hasPrefix(AppFolder.blocker) ? quick
                     : pend != nil
                     ? "if you tested it on the device, answer Works or Still fails for \(list.joined(separator: " ")) in the Studio app or with `studio decide` "
                       + "(owner proof that completes the evidence finishes the work); otherwise resolve it and choose “try again”"
@@ -205,6 +211,7 @@ public final class Scheduler {
     public func tick(wait: Bool = false) throws -> [Int] {
         for lease in try DB.leasesExpire() { try DB.audit("lease.expired", ref: lease["resource"].str, ["holder": lease["holder"]]) }
         try Approvals.expire()
+        try AppFolder.resume()
         try Notify.flush()
         try Notify.popup()
         if !Config.get("providers.claude.sim").truthy { Quota.autoRefresh(); VSCodeBridge.monitor() }

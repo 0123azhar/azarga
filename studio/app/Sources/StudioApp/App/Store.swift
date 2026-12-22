@@ -1,31 +1,8 @@
-// Background database worker and the observable store the views read from. Data and actions come from StudioCore.AppState.
+// The observable store the views read from. Data and actions come from StudioCore.AppState, on one background thread (DatabaseWorker).
 @_spi(Internal) import SwilChainCore
 import Combine
 import Foundation
 import StudioCore
-
-/// One background thread for all database work, so the window never blocks and one SQLite connection is reused.
-final class Worker: Thread {
-    private let cond = NSCondition()
-    private var jobs: [() -> Void] = []
-
-    func run(_ job: @escaping () -> Void) {
-        cond.lock()
-        jobs.append(job)
-        cond.signal()
-        cond.unlock()
-    }
-
-    override func main() {
-        while true {
-            cond.lock()
-            while jobs.isEmpty { cond.wait() }
-            let job = jobs.removeFirst()
-            cond.unlock()
-            autoreleasepool { job() }   // this thread never exits: without a pool every Pipe/Process a job makes leaks its file handles
-        }
-    }
-}
 
 final class Store: ObservableObject {
     @Published var state: JSON = [:]
@@ -42,7 +19,7 @@ final class Store: ObservableObject {
     @Published var newApp = false
     @Published var vscodeSheet = false
     @Published var loaded = false
-    private let worker = Worker()
+    private let worker = DatabaseWorker()
     private var timer: Timer?
 
     init() {
@@ -61,7 +38,7 @@ final class Store: ObservableObject {
     @Published var problems = 0
     private var triageTimer: Timer?
     func refreshTriage(_ done: (([JSON]) -> Void)? = nil) {
-        worker.run { [weak self] in
+        worker.run(done == nil ? "triage" : "") { [weak self] in
             let f = (try? Diag.triage()) ?? []
             let json = f.map(\.json), n = f.filter { $0.level == 0 }.count
             DispatchQueue.main.async { self?.problems = n; done?(json) }
@@ -105,7 +82,8 @@ final class Store: ObservableObject {
 
     func refresh() {
         Quota.autoRefresh()
-        worker.run { [weak self] in
+        worker.run("refresh") { [weak self] in
+            try? AppState.resumeFolders()             // a disk that was connected again
             let s = (try? AppState.state()) ?? ["error": "The studio database could not be read."]
             DispatchQueue.main.async {
                 self?.state = s

@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 INSTALL=0; PACKAGE=0; ARCH=""
 for a in "$@"; do case "$a" in --install) INSTALL=1;; --package) PACKAGE=1; ARCH="--arch arm64 --arch x86_64";; *) echo "FAIL: unknown option $a"; exit 1;; esac; done
-GS_HOME="${GAME_STUDIO_HOME:-$HOME/.game-studio}"
+GS_HOME="${GAME_STUDIO_HOME:-$HOME/.game-studio}"; REPO="$(cd ../.. && pwd)"
 SCRATCH="$(mktemp -d)"; trap 'rm -rf "$SCRATCH"' EXIT
 # SwilChain comes pinned from Package.resolved (github.com/0123azhar/swilchain-public); the build never rewrites the pin.
 # SWILCHAIN_PATH=<checkout> builds against a local checkout instead (see Package.swift); such a build is marked in the app.
@@ -42,7 +42,11 @@ APP="dist/Game Studio.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/StudioApp" "$BIN/studio" "$APP/Contents/MacOS/"
-cat > "$APP/Contents/Info.plist" <<'PLIST'
+cp AppIcon.icns "$APP/Contents/Resources/"        # drawn by icon.swift
+VERSION="$(plutil -extract version raw -o - "$REPO/plugins/game-studio/.claude-plugin/plugin.json")"; BUILD="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
+# macOS shows these reasons when it asks whether the app may read a disk or folder, or control another app.
+FOLDERS="The apps that Game Studio builds and tests can be here. It reads and changes only the folders of apps you added."
+cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -51,17 +55,25 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>local.game-studio.app</string>
 <key>CFBundleExecutable</key><string>StudioApp</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.0</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
+<key>CFBundleShortVersionString</key><string>$VERSION</string>
+<key>CFBundleVersion</key><string>$BUILD</string>
+<key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSRemovableVolumesUsageDescription</key><string>$FOLDERS</string>
+<key>NSNetworkVolumesUsageDescription</key><string>$FOLDERS</string>
+<key>NSDocumentsFolderUsageDescription</key><string>$FOLDERS</string>
+<key>NSDesktopFolderUsageDescription</key><string>$FOLDERS</string>
+<key>NSDownloadsFolderUsageDescription</key><string>$FOLDERS</string>
+<key>NSAppleEventsUsageDescription</key><string>Game Studio asks for your decisions in dialogs, opens commands in Terminal, and sends the notifications you turned on through Messages.</string>
 </dict></plist>
 PLIST
 # Bundle the embedding model for semantic search when embed_model.sh has prepared one (it is not in git); without it search is keyword-only.
 if [ -f "$GS_HOME/models/embed/info.json" ]; then cp -R "$GS_HOME/models/embed" "$APP/Contents/Resources/embed"; else echo "note: no embedding model (run ./embed_model.sh for semantic search)"; fi
 # The app carries what it needs from this repo (scaffolding scripts and templates, manuals, VS Code extension source, model
 # installer) in the repo's own layout, so it works on a Mac that has no checkout. Config.toolkit() falls back to this copy.
-REPO="$(cd ../.. && pwd)"; TK="$APP/Contents/Resources/toolkit"
+TK="$APP/Contents/Resources/toolkit"
 mkdir -p "$TK/plugins" "$TK/studio/app" "$TK/docs"
 rsync -a --exclude tests --exclude __pycache__ --exclude .DS_Store "$REPO/plugins/game-studio" "$TK/plugins/"
 rsync -a --exclude '*.vsix' --exclude .gitignore --exclude .DS_Store "$REPO/studio/vscode-mcp" "$TK/studio/"
@@ -101,14 +113,24 @@ if [ "$INSTALL" = 1 ]; then
   GAME_STUDIO_HOME="$SCRATCH/gshome" "$APP/Contents/MacOS/studio" help >/dev/null 2>&1 || { echo "FAIL: the new build does not start; the installed app was left as it is"; exit 1; }
   DEST="$HOME/Applications/Game Studio.app"; NEW="$HOME/Applications/.Game Studio.new.app"; PREV="$GS_HOME/backups/previous-app"
   mkdir -p "$HOME/Applications" "$GS_HOME/backups"
-  rm -rf "$NEW"; cp -R "$APP" "$NEW"
-  # Keep the app being replaced, and a recovery script that needs no working app: backups/restore_app.sh previous
-  if [ -d "$DEST" ]; then rm -rf "$PREV"; mkdir -p "$PREV"; mv "$DEST" "$PREV/"; fi
-  mv "$NEW" "$DEST"
+  rm -rf "$NEW" "$PREV.new"; cp -R "$APP" "$NEW"
+  # Keep the app being replaced with the data it leaves, and a recovery script that needs no working app:
+  # backups/restore_app.sh previous [--data]
+  if [ -d "$DEST" ]; then
+    mkdir -p "$PREV.new"; DATA="$GS_HOME/studio"
+    if [ -f "$DATA/studio.db" ]; then
+      (cd "$PREV.new" && umask 077 && /usr/bin/sqlite3 "$DATA/studio.db" "VACUUM INTO 'studio.db'" && { [ ! -f "$DATA/config.json" ] || cp "$DATA/config.json" .; }) \
+        || { rm -rf "$NEW" "$PREV.new"; echo "FAIL: could not copy the studio's data (is the disk full?); the installed app was left as it is"; exit 1; }
+    fi
+    # From here on restore_app.sh finds the replaced app, also when the install is cut off between the two renames.
+    rm -rf "$PREV"; mv "$PREV.new" "$PREV"; mv "$DEST" "$PREV/"
+    mv "$NEW" "$DEST" || { mv "$PREV/Game Studio.app" "$DEST"; echo "FAIL: could not put the new app in place; the installed app was put back"; exit 1; }
+  else mv "$NEW" "$DEST"; fi
   cp restore_app.sh "$GS_HOME/backups/restore_app.sh" && chmod +x "$GS_HOME/backups/restore_app.sh"
   UNPUSHED="$(git rev-list --count '@{upstream}..HEAD' 2>/dev/null || echo 0)"
   [ "$UNPUSHED" != 0 ] && echo "WARN: $UNPUSHED commits are not pushed; this disk holds the only copy"
-  echo "OK: installed $DEST (previous app kept in $PREV)"
+  pgrep -x StudioApp >/dev/null && echo "note: Game Studio is open; quit it and open it again to use this version"
+  echo "OK: installed $DEST, version $VERSION ($BUILD)$([ -d "$PREV" ] && echo "; the previous app and its data are in $PREV")"
 else
   echo "OK: built $(pwd)/$APP"
 fi

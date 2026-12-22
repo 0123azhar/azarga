@@ -2,7 +2,6 @@
 	"recommendations": [
 		"swiftlang.swift-vscode",              // build, Testing view, debugger, code intelligence
 		"ms-python.python",                    // toolkit tests in the Testing view
-		"github.vscode-pull-request-github",   // review and merge pull requests
-		"github.vscode-github-actions"         // checks for the workflow files
+		"github.vscode-pull-request-github"    // review and merge pull requests
 	]
 }

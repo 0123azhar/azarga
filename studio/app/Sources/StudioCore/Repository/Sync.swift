@@ -54,12 +54,7 @@ public enum Sync {
             to = repo
         } else {
             to = Files.join(Config.home(), "worktrees", slug)
-            if !Files.exists(to) {
-                try Files.mkdir((to as NSString).deletingLastPathComponent)
-                _ = Sh.run(["git", "-C", repo, "worktree", "prune"])
-                if Git.run(repo, "branch", "--list", br).isEmpty { try Git.check(repo, "worktree", "add", "-b", br, to, base(p)) }
-                else { try Git.check(repo, "worktree", "add", to, br) }
-            }
+            if !Files.exists(to) { try addCopy(p, at: to) }
             let mine = Git.changed(repo).count
             if mine > 0 { lines.append("your \(mine) uncommitted files stay in \(repo); the studio starts from the last commit on \(base(p))") }
         }
@@ -68,6 +63,15 @@ public enum Sync {
         try DB.audit("project.folder", project: slug, ["shared": .bool(shared), "from": J(w), "to": J(to)])
         return (true, shared ? "the studio now works directly in \(repo), on the branch checked out there"
                              : "the studio now works in its own copy at \(to) on \(br)", lines)
+    }
+
+    /// Make the studio's private worktree of an app at `to`, on its studio branch: the existing one, else a new one from the base branch.
+    static func addCopy(_ p: JSON, at to: String) throws {
+        let repo = Files.resolve(p["repo"].s), br = branch(p)
+        try Files.mkdir((to as NSString).deletingLastPathComponent)
+        _ = Sh.run(["git", "-C", repo, "worktree", "prune"])
+        if Git.run(repo, "branch", "--list", br).isEmpty { try Git.check(repo, "worktree", "add", "-b", br, to, base(p)) }
+        else { try Git.check(repo, "worktree", "add", to, br) }
     }
 
     /// The branch to follow: policy `base`, else main, else master, else the owner's checked-out branch.

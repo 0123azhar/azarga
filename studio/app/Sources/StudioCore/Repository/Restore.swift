@@ -74,6 +74,16 @@ public enum Restore {
             .sorted { $0["at"].dbl == $1["at"].dbl ? $0["name"].s > $1["name"].s : $0["at"].dbl > $1["at"].dbl }
     }
 
+    /// The points of a repository that moved name its new place, so they can still be restored (restore_app.sh reads the same file).
+    /// They are the points whose commit is tagged in it; one that names another folder that is still there belongs to that one.
+    static func moved(from old: String, to new: String) {
+        for var m in list() where !Files.isDir(m["repo"].s) || Files.resolve(m["repo"].s) == Files.resolve(old) {
+            guard Git.run(new, "rev-parse", "-q", "--verify", "refs/tags/" + m["tag"].s) == m["commit"].s else { continue }
+            m["repo"] = J(new)
+            _ = try? Files.write(Files.join(dir(), m["name"].s, "meta.json"), m.dump(indent: 1))
+        }
+    }
+
     static func prune(_ repo: String) {
         for m in list().filter({ $0["auto"].truthy && $0["repo"].s == repo }).dropFirst(keepAuto) {
             _ = Git.run(repo, "tag", "-d", m["tag"].s)

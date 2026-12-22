@@ -31,7 +31,8 @@ case "$MODE" in
     fi
     [ -n "$SW" ] && [ -f "$SW/Package.swift" ] || fail "no SwilChain checkout at ${SW:-../swilchain-public or ../swilchain} (clone github.com/0123azhar/swilchain-public beside the repo)"
     SW="$(cd "$SW" && pwd)"
-    (cd "$SW" && swift test) > "$LOG" 2>&1 || fail "SwilChain tests in $SW"
+    # The flags of SwilChain's own check, so that neither compiles the other's build again.
+    (cd "$SW" && swift test -Xswiftc -warnings-as-errors) > "$LOG" 2>&1 || fail "SwilChain tests in $SW"
     echo "$(basename "$SW") ($(git -C "$SW" rev-parse --short HEAD)$([ -n "$(git -C "$SW" status --porcelain)" ] && echo ' + uncommitted changes')): $(tests)"
     SWILCHAIN_PATH="$SW" GAME_STUDIO_HOME="$HOME_DIR/gshome" swift test > "$LOG" 2>&1 || { resolved_unchanged "local test"; fail "Studio tests against $SW"; }
     resolved_unchanged "local test"
@@ -54,8 +55,7 @@ case "$MODE" in
     mkdir -p "$HOME"
     python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null || fail "toolkit: needs Python 3.11 or later; python3 is $(python3 --version 2>&1)"
     step() { "$@" >> "$LOG" 2>&1 || fail "toolkit step: $*"; }
-    while IFS= read -r -d '' script; do step bash -n "$script"; done < <(find plugins/game-studio -type f -name '*.sh' -print0)
-    step bash -n studio/app/build_app.sh studio/app/check.sh studio/app/restore_app.sh studio/app/embed_model.sh studio/app/capture_live.sh
+    while IFS= read -r -d '' script; do step bash -n "$script"; done < <(find plugins/game-studio studio/app -name .build -prune -o -type f -name '*.sh' -print0)
     step python3 -m unittest discover -s plugins/game-studio/tests
     step python3 plugins/game-studio/scripts/new_project.py "$HOME_DIR/demo" --name Demo
     (cd "$HOME_DIR/demo" && step .game/gs brief && step .game/gs tools) || exit 1

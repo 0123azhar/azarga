@@ -66,7 +66,7 @@ struct AppPage: View {
     @State private var confirmDelete = false
     @State private var workOS = ""
     var body: some View {
-        let slug = app["slug"].s, models = store.state["models"]
+        let slug = app["slug"].s, models = store.state["models"], trouble = app["trouble"]
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
                 Chip(text: app["kind"].s)
@@ -83,7 +83,7 @@ struct AppPage: View {
                         }
                     })
                 } label: { Label(rebuilding ? "Rebuilding…" : "Rebuild & relaunch", systemImage: rebuilding ? "hourglass" : "arrow.clockwise.circle") }
-                    .buttonStyle(Pill(primary: true)).disabled(rebuilding)
+                    .buttonStyle(Pill(primary: true)).disabled(rebuilding || !trouble.isNull)
                     .help("Close the running preview, build the latest code, and launch it again.")
                 Button(action: tune) { Label("Tune specialists", systemImage: "person.2.badge.gearshape") }.buttonStyle(Pill())
                 if app["state"].s == "paused" {
@@ -102,7 +102,8 @@ struct AppPage: View {
                       systemImage: built["current"].truthy ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(built["current"].truthy ? Theme.good : Theme.warn).textSelection(.enabled)
             }
-            Text(app["now"].s).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+            if trouble.isNull { Text(app["now"].s).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true) }
+            else { FolderTroubleCard(slug: slug, trouble: trouble) }
             if !app["pipeline"].arr.isEmpty { Pipeline(stages: app["pipeline"].arr) }
 
             Card(title: "Platforms", component: "apple") {
@@ -143,7 +144,7 @@ struct AppPage: View {
                 }
             }
 
-            Card {
+            if trouble.isNull { Card {
                 DisclosureGroup(isExpanded: $showGit) {
                     VStack(alignment: .leading, spacing: 14) {
                     Card(title: app["sync"]["adopted"].truthy ? "Where to work" : "App folder") {
@@ -182,7 +183,7 @@ struct AppPage: View {
                         }
                     }
                 }
-            }
+            } }
         }
         .alert("Delete \(app["name"].s) from the studio?", isPresented: $confirmDelete) {
             Button("Cancel", role: .cancel) {}
