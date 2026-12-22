@@ -31,6 +31,16 @@ extension Color {
     }
 }
 
+extension View {
+    /// A click that VoiceOver can do too, for a view that can also be dragged, which a Button cannot.
+    func pressable(selected: Bool, _ action: @escaping () -> Void) -> some View {
+        onTapGesture(perform: action)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction(.default, action)
+    }
+}
+
 /// A card. `component` (a Components id) tags it with where it comes from: its origin colour on the border and a tag in the corner.
 struct Card<Content: View>: View {
     var title = ""
@@ -80,6 +90,23 @@ struct Choice: View {
         }
         .labelsHidden()
         .fixedSize()
+    }
+}
+
+/// A text field that grows with its text. Its prompt is a text of its own, because the system's is nearly invisible on glass.
+struct PromptField: View {
+    let prompt: String
+    @Binding var text: String
+    @State private var composing = false                    // an input method shows letters that are not in `text` yet (´ before é)
+    var body: some View {
+        TextField("", text: $text, axis: .vertical).textFieldStyle(.plain).lineLimit(1...6).font(.body).foregroundStyle(Theme.text)
+            .overlay(alignment: .topLeading) {
+                if text.isEmpty && !composing {
+                    Text(prompt).font(.body).foregroundStyle(Theme.text.opacity(0.75)).allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSText.didChangeNotification)) { composing = ($0.object as? NSTextView)?.hasMarkedText() == true }
+            .accessibilityLabel(prompt)
     }
 }
 

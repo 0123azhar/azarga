@@ -115,7 +115,7 @@ struct LessonsCard: View {
                             Text(verbatim: l["text"].s).font(.callout).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                         }
                         Spacer()
-                        Button("Forget") { let id = l["id"].int; store.act { AppState.change("lesson \(id) forgotten") { try Lessons.forget(id) } }; load() }
+                        Button("Forget") { let id = l["id"].int; store.act({ AppState.change("lesson \(id) forgotten") { try Lessons.forget(id) } }) { _ in load() } }
                             .help("Stop adding this lesson to prompts")
                     }
                     .padding(.vertical, 3)

@@ -86,14 +86,15 @@ final class Store: ObservableObject {
         worker.run(byTimer ? "timer" : "refresh") { [weak self] in
             if byTimer, self?.watch.due() != true { return }
             try? AppState.resumeFolders()             // a disk that was connected again
-            let s: JSON
-            do { s = try AppState.state() } catch {
-                s = ["error": "The studio database could not be read."]
-                self?.watch.failed()
-            }
-            DispatchQueue.main.async {
-                self?.state = s
-                self?.loaded = true
+            do {
+                let s = try AppState.state()
+                DispatchQueue.main.async { self?.state = s; self?.loaded = true }
+            } catch {
+                self?.watch.failed()                  // the last known state stays: an empty one would say that nothing needs the owner
+                DispatchQueue.main.async {
+                    self?.state["error"] = J("The studio database could not be read, so this may be out of date: \(error)")
+                    self?.loaded = true
+                }
             }
         }
     }

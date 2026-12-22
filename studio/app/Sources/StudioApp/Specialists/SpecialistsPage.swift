@@ -198,7 +198,7 @@ struct SpecialistTuner: View {
         }
     }
 
-    func dotColor(_ i: Int) -> Color { Color(hue: Double(i) * 0.618033 .truncatingRemainder(dividingBy: 1), saturation: 0.6, brightness: 0.85) }
+    func dotColor(_ i: Int) -> Color { Color(hue: (Double(i) * 0.618033).truncatingRemainder(dividingBy: 1), saturation: 0.6, brightness: 0.85) }
 
     /// Where a specialist effectively runs at this scope, and whether that is pinned here.
     func spot(_ name: String) -> Spot {

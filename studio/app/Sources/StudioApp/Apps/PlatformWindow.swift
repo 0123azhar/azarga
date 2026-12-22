@@ -20,6 +20,7 @@ struct PlatformTile: View {
                     Image(systemName: "arrow.up.forward.app").foregroundStyle(hover ? Theme.accent : Theme.muted)
                 }
                 ProgressView(value: Double(p["pct"].int), total: 100).tint(Color.result(p["state"].s))
+                    .accessibilityHidden(true)                       // VoiceOver would announce the whole button as a progress bar
                 Text("Checks: " + p["summary"].s).font(.caption).foregroundStyle(Theme.muted).lineLimit(2).multilineTextAlignment(.leading)
                 Text("Work: " + p["work"].s).font(.caption).foregroundStyle(p["open"].int > 0 ? Theme.text : Theme.muted).lineLimit(1)
             }
@@ -54,8 +55,8 @@ struct PlatformWindow: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        let app = store.state["apps"].arr.first { $0["slug"].s == ref.slug } ?? [:]
-        let p = app["platforms"].arr.first { $0["family"].s == ref.family } ?? [:]
+        let app = store.state["apps"].arr.first { $0["slug"].s == ref.slug } ?? .null
+        let p = app["platforms"].arr.first { $0["family"].s == ref.family } ?? .null
         let nodes = flow(app, p)
         let sel = nodes.first { $0.id == selected }
         VStack(spacing: 0) {
@@ -85,7 +86,9 @@ struct PlatformWindow: View {
             .padding(18)
             Divider().overlay(Theme.line)
 
-            if app.isNull || p.isNull {
+            if store.state["apps"].isNull {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if app.isNull || p.isNull {
                 Text("This OS is no longer built for this app.").foregroundStyle(Theme.muted).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView([.horizontal, .vertical]) {

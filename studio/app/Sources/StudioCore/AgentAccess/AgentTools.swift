@@ -50,7 +50,7 @@ public enum OwnerFiles {
         guard Files.isDir(base) else { return ([], []) }
         var files: [String]
         if AgentFiles.isRepo(base) {
-            files = Sh.run(["git", "-C", base, "ls-files", "-co", "--exclude-standard", "-z"]).out.components(separatedBy: "\0").filter { !$0.isEmpty }
+            files = Git.names(base, "ls-files", "-co", "--exclude-standard")
         } else {
             files = (FileManager.default.enumerator(atPath: base)?.compactMap { $0 as? String } ?? []).filter { !Files.isDir(Files.join(base, $0)) }
         }
@@ -59,9 +59,11 @@ public enum OwnerFiles {
 
     public static func read(_ root: String, _ rel: String) throws -> String { try AgentFiles.text(try resolve(root, rel), rel) }
 
-    public static func save(_ root: String, _ rel: String, _ text: String) throws {
+    /// Save the owner's edit of a file. `opened` is the text it started from: when the file says something else by now, an agent has
+    /// changed it, and saving would silently undo that.
+    public static func save(_ root: String, _ rel: String, _ text: String, opened: String) throws {
         let full = try resolve(root, rel)
-        try Files.mkdir((full as NSString).deletingLastPathComponent)
+        guard (try? read(root, rel)) == opened else { throw StudioError.runtime("not saved: the file has changed since you opened it. Copy your text, then press Revert to see it") }
         try Files.write(full, text)
         _ = try? DB.audit("owner.file.saved", ref: rel, ["bytes": .int(text.utf8.count)])
     }
