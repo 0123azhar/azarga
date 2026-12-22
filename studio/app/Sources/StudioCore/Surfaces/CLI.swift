@@ -245,6 +245,7 @@ public enum CLI {
                 guard let add = JSON.parse(set), case .object(let more) = add else { throw StudioError.value("--set must be a JSON object") }
                 try DB.x("UPDATE projects SET policy=?, updated=? WHERE slug=?", JSON.object(p["policy"].obj.merging(more) { $1 }).dump(), now(), a.pos[0])
                 try DB.audit("project.policy", project: a.pos[0], ["keys": J(more.keys.sorted())])
+                if more["providers"] != nil { try Quota.releaseWaits() }                     // one that is allowed now may have room
                 p = try project(a.pos[0])
             }
             o.set(true, "policy for \(a.pos[0])", p["policy"].dump(indent: 1).lines)

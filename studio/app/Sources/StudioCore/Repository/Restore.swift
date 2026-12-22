@@ -33,11 +33,12 @@ public enum Restore {
         let root = try gitRoot(repo)
         let name = fmtTime(now(), "yyyyMMdd-HHmmss") + "-" + randomHex(2)
         let message = "restore point \(name)" + (note.isEmpty ? "" : ": \(note)"), tag = "restore/\(name)"
-        // Going back also replaces what the owner told git to leave alone, so the point has it. Often it is a password or a server:
-        // that part does not leave this Mac.
-        let all = try Git.tree(root, everything: true), open = push ? try Git.tree(root) : all
+        // Going back also replaces what the owner told git to leave alone, so the point has it. Often it is a password or a server, and
+        // tags get pushed. If there is any such edit, the tag is without it, and a ref of its own keeps the commit that has everything.
+        let open = try Git.tree(root), all = try Git.tree(root, everything: true)
         let commit = try Git.snapshot(root, message, all)
-        try Git.check(root, "tag", tag, commit)
+        try Git.check(root, "tag", tag, open == all ? commit : try Git.snapshot(root, message, open))
+        if open != all { try Git.check(root, "update-ref", ownRef(name), commit) }
 
         let d = Files.join(dir(), name), appCopy = Files.join(d, "Game Studio.app"), dataCopy = Files.join(d, "studio.db")
         try Files.mkdir(d)
@@ -49,7 +50,7 @@ public enum Restore {
         if withApp, Files.exists(installedApp()) { keep("app", appCopy, Sh.run(["ditto", installedApp(), appCopy]).ok) }
         keep("data", dataCopy, (try? DB.x("VACUUM INTO ?", dataCopy)) != nil)
         if let c = Files.read(Files.join(Config.home(), "config.json")) { try Files.write(Files.join(d, "config.json"), c); saved.append("config") }
-        let sent = push ? Sh.run(["git", "-C", root, "push", "-q", "origin", "\(open == all ? commit : try Git.snapshot(root, message, open)):refs/tags/\(tag)"]) : nil
+        let sent = push ? Sh.run(["git", "-C", root, "push", "-q", "origin", "refs/tags/\(tag)"]) : nil
         var meta: JSON = ["name": J(name), "note": J(note), "repo": J(root), "tag": J(tag), "commit": J(commit),
                           "branch": J(Git.run(root, "branch", "--show-current")), "head": J(Git.run(root, "rev-parse", "-q", "--verify", "--short", "HEAD")),
                           "dirty": .bool(!Git.changed(root).isEmpty), "auto": .bool(auto), "saved": J(saved), "pushed": .bool(sent?.ok ?? false), "at": .double(now())]
@@ -75,9 +76,12 @@ public enum Restore {
         }
     }
 
+    private static func ownRef(_ name: String) -> String { "refs/studio-restore/\(name)" }
+
     static func prune(_ repo: String) {
         for m in list().filter({ $0["auto"].truthy && $0["repo"].s == repo }).dropFirst(keepAuto) {
             _ = Git.run(repo, "tag", "-d", m["tag"].s)
+            _ = Git.run(repo, "update-ref", "-d", ownRef(m["name"].s))
             try? FileManager.default.removeItem(atPath: Files.join(dir(), m["name"].s))
         }
     }

@@ -1,12 +1,13 @@
 // What was not committed in an app's folder when work started there. In a shared folder those are the owner's edits, so the studio must
 // neither undo them together with an agent's changes nor commit them as its own work.
 //
-// `begin` saves the folder at the start of a run as a commit that no branch has (refs/studio-start/<slug>/<work>). An agent's changes
+// `begin` saves the folder at the start of a run as a commit that no branch has (refs/studio-start/<slug>/<item>). An agent's changes
 // are what differs from it, and undoing them goes back to it. The studio's first commit is put on top of it, so the owner's edits get a
-// commit of their own. When the branch moves, by that commit or by one of the owner's, the files that moved with it start from there.
+// commit of their own. When the branch moves, by that commit or by the owner, the files that moved with it start from there, unless they
+// still are as the item found them: the owner may have taken a commit back or committed a part of an edit.
 //
 // Work also stops half-way: the owner pauses it, no provider has quota, a run fails and is tried again. `end` then saves the folder once
-// more (refs/studio-left/<slug>/<work>). When the item goes on, what its agents had changed by then is still theirs to finish or undo,
+// more (refs/studio-left/<slug>/<item>). When the item goes on, what its agents had changed by then is still theirs to finish or undo,
 // and a file that changed afterwards is the owner's. A run that was cut off left no such commit: all that changed since its start counts
 // as the agents'. So does what an owner edits while an agent works, because nothing tells the two apart. What the studio undoes is
 // therefore kept as well (refs/studio-undone/<slug>/<time>, the newest `keepUndone`).
@@ -15,10 +16,14 @@ import Foundation
 
 enum OwnerEdits {
     static let keepUndone = 20, keepItems = 20
-    /// For a git command that lists the commits of all refs: these belong to nobody's history.
-    static let hidden = ["start", "left", "undone"].map { "--exclude=refs/studio-\($0)/*" }
+    /// For a git command that lists the commits of all refs: these, with those of the restore points, belong to nobody's history.
+    static let hidden = ["studio-start", "studio-left", "studio-undone", "studio-restore", "tags/restore"].map { "--exclude=refs/\($0)/*" }
 
     private static func refs(_ p: JSON, _ kind: String) -> String { "refs/studio-\(kind)/\(p["slug"].s)/" }
+    /// The item's own ref. The time is part of it because a data restore gives the numbers of newer items out again.
+    private static func ref(_ p: JSON, _ kind: String, _ work: Int) -> String {
+        refs(p, kind) + "\(work)-\(Int((((try? DB.work(work)) ?? nil)?["created"].dbl ?? 0) * 1000))"
+    }
     private static func files(_ n: Int) -> String { "\(n) file\(n == 1 ? "" : "s")" }
     private static func short(_ commit: String) -> Substring { commit.prefix(7) }
 
@@ -39,32 +44,35 @@ enum OwnerEdits {
     /// The commit that holds what the item starts from, and the tip of the branch, which it follows.
     private static func start(_ p: JSON, _ work: Int) throws -> (commit: String, head: String)? {
         guard let cwd = checkout(p) else { return nil }
-        let saved = Git.run(cwd, "for-each-ref", "--format=%(objectname) %(parent)", refs(p, "start") + "\(work)").components(separatedBy: " ")
+        let saved = Git.run(cwd, "for-each-ref", "--format=%(objectname) %(parent)", ref(p, "start", work)).components(separatedBy: " ")
         guard saved.count > 1 else { return nil }
         let head = Git.run(cwd, "rev-parse", "-q", "--verify", "HEAD")
-        return saved[1] == head ? (saved[0], head) : (try save(p, work, Git.tree(cwd, saved[0], Set(Git.differ(cwd, saved[1], head)), from: head)), head)
+        if saved[1] == head { return (saved[0], head) }
+        let moved = Set(Git.differ(cwd, saved[1], head)).intersection(Git.differ(cwd, saved[0], try Git.tree(cwd)))
+        return (try save(p, work, Git.tree(cwd, saved[0], moved, from: head)), head)
     }
 
     private static func save(_ p: JSON, _ work: Int, _ tree: String) throws -> String {
         let cwd = p["workdir"].s, found = Git.differ(cwd, "HEAD", tree).count
         let start = try Git.snapshot(cwd, "chore: uncommitted changes found before studio work #\(work) (\(files(found)))", tree)
-        try Git.check(cwd, "update-ref", refs(p, "start") + "\(work)", start)
+        try Git.check(cwd, "update-ref", ref(p, "start", work), start)
         return start
     }
 
     /// Whether the item stopped half-way in an earlier run.
-    static func goesOn(_ p: JSON, work: Int) -> Bool { checkout(p).map { !Git.run($0, "for-each-ref", refs(p, "start") + "\(work)").isEmpty } ?? false }
+    static func goesOn(_ p: JSON, work: Int) -> Bool { checkout(p).map { !Git.run($0, "for-each-ref", ref(p, "start", work)).isEmpty } ?? false }
 
     /// Remember what this run starts from. Work does not start on edits that cannot be saved, because it could not spare them.
     static func begin(_ p: JSON, work: Int) throws {
         guard let cwd = checkout(p) else { return }
         if let what = unfinished(cwd) { throw StudioError.blocked("\(what) is not finished in \(cwd), so no work starts there: finish or abort it first") }
+        if Git.head(cwd) == "none" { throw StudioError.blocked("the branch in \(cwd) has no commit yet, so no work starts there: commit your files first") }
         let found: [String], news: Bool
         do {
             let now = try Git.tree(cwd), earlier = try start(p, work)
             var tree = now
             if let earlier {
-                let ref = Git.run(cwd, "rev-parse", "-q", "--verify", refs(p, "left") + "\(work)"), left = ref.isEmpty ? now : ref
+                let saved = Git.run(cwd, "rev-parse", "-q", "--verify", ref(p, "left", work)), left = saved.isEmpty ? now : saved
                 // the agents' unfinished edits: what they had changed, unless somebody has changed it since
                 tree = try Git.tree(cwd, now, Set(Git.differ(cwd, earlier.commit, left)).subtracting(Git.differ(cwd, left, now)), from: earlier.commit)
             }
@@ -72,7 +80,7 @@ enum OwnerEdits {
             news = earlier.map { !Set(Git.differ(cwd, $0.commit, tree)).isDisjoint(with: found) } ?? !found.isEmpty
             _ = try save(p, work, tree)
         } catch { throw StudioError.blocked("the uncommitted files in \(cwd) cannot be saved, so no work starts there: \(error)") }
-        Git.run(cwd, "update-ref", "-d", refs(p, "left") + "\(work)")
+        Git.run(cwd, "update-ref", "-d", ref(p, "left", work))
         if news {
             Activity.append(work, "→ found \(files(found.count)) not committed: they stay as they are and get a commit of their own before the studio's next one")
         }
@@ -83,12 +91,20 @@ enum OwnerEdits {
     static func end(_ p: JSON, work: Int) {
         guard let cwd = checkout(p), goesOn(p, work: work) else { return }
         if let next = ((try? DB.one("SELECT next FROM wf WHERE work_id=?", work)) ?? nil)?["next"].s, next.isEmpty {
-            for kind in ["start", "left"] { Git.run(cwd, "update-ref", "-d", refs(p, kind) + "\(work)") }
+            for kind in ["start", "left"] { Git.run(cwd, "update-ref", "-d", ref(p, kind, work)) }
+        } else if !Git.run(cwd, "for-each-ref", ref(p, "left", work)).isEmpty {
+            return                                                                                // this run could not begin, so it left nothing
         } else if let tree = try? Git.tree(cwd), let left = try? Git.snapshot(cwd, "studio work #\(work): what its last run left", tree) {
-            Git.run(cwd, "update-ref", refs(p, "left") + "\(work)", left, "")                     // "": a run that could not begin left nothing new
+            Git.run(cwd, "update-ref", ref(p, "left", work), left)
             for kind in ["start", "left"] { prune(cwd, refs(p, kind), keepItems) }                // some items never go on
+        } else {                                                                                  // in doubt it is the owner's: that is never undone
+            Git.run(cwd, "update-ref", "-d", ref(p, "start", work))
+            Activity.append(work, "⚠︎ what this run left in \(cwd) cannot be saved, so from now on it counts as yours")
         }
     }
+
+    /// The studio has committed. What an agent does from here on is a change to that, also when it takes the committed one back.
+    static func committed(_ p: JSON, work: Int) { _ = try? start(p, work) }
 
     /// Delete all but the newest of these refs.
     private static func prune(_ cwd: String, _ refs: String, _ keep: Int) {

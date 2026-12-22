@@ -76,9 +76,9 @@ public enum Git {
     static func tree(_ cwd: String, everything: Bool = false) throws -> String {
         try index(cwd) { index, git in
             let own = run(cwd, "rev-parse", "--path-format=absolute", "--git-path", "index")
-            if everything { try git(run(cwd, "rev-parse", "-q", "--verify", "HEAD").isEmpty ? ["read-tree", "--empty"] : ["read-tree", "HEAD"], nil) }
             // The copy keeps the time of the original: git compares it with a file's to tell whether the file may have changed since.
-            else if Files.exists(own) { try FileManager.default.copyItem(atPath: own, toPath: index) }
+            if Files.exists(own) { try FileManager.default.copyItem(atPath: own, toPath: index) }
+            if everything { for (flag, paths) in leftAlone(cwd) { try git(["update-index", "--no-" + flag, "-z", "--stdin"], paths.joined(separator: "\0")) } }
             try git(["add", "-A"], nil)
         }
     }
@@ -93,13 +93,19 @@ public enum Git {
         }
     }
 
+    /// The files that the owner told git to leave alone, per flag. One that is not there stays out of it, because its owner removed it or
+    /// it is outside a sparse checkout: without the flag git would take it for deleted.
+    private static func leftAlone(_ cwd: String) -> [(flag: String, paths: [String])] {
+        // "h path": assume-unchanged, "S path": skip-worktree, "s path": both
+        let marked = names(cwd, "ls-files", "-v").filter { $0.first!.isLowercase || $0.first! == "S" }.map { (mark: $0.first!, path: String($0.dropFirst(2))) }
+            .filter { Files.exists(Files.join(cwd, $0.path)) }
+        return [("assume-unchanged", marked.filter { $0.mark.isLowercase }.map(\.path)), ("skip-worktree", marked.filter { "Ss".contains($0.mark) }.map(\.path))]
+    }
+
     /// Run `body` with git minding everything, also what the owner told it to leave alone. Git refuses to reset such a file when it was
     /// edited, or takes the edit away without a word.
     static func mindingEverything(_ cwd: String, _ body: () throws -> Void) throws {
-        // "h path": assume-unchanged, "S path": skip-worktree. One that is not there is outside a sparse checkout and stays so.
-        let marked = names(cwd, "ls-files", "-v").filter { $0.first!.isLowercase || $0.first! == "S" }.map { (mark: $0.first!, path: String($0.dropFirst(2))) }
-            .filter { Files.exists(Files.join(cwd, $0.path)) }
-        let alone = [("assume-unchanged", marked.filter { $0.mark.isLowercase }.map(\.path)), ("skip-worktree", marked.filter { "Ss".contains($0.mark) }.map(\.path))]
+        let alone = leftAlone(cwd)
         func mark(_ option: String, _ paths: [String]) { if !paths.isEmpty { Sh.run(["git", "-C", cwd, "update-index", option, "-z", "--stdin"], input: paths.joined(separator: "\0")) } }
         for (flag, paths) in alone { mark("--no-" + flag, paths) }
         defer {

@@ -51,7 +51,15 @@ final class AppStateTests: Base {
         try DB.kvChange("throttle") { $0 = .object($0.obj.filter { $0.key == "codex" }) }                 // Claude and Gemini have room again
         XCTAssertEqual(try Quota.releaseIfFree(), 1)
         try DB.workSet(w, ["not_before": now() + 3600])
-        XCTAssertEqual(try Quota.releaseIfFree(), 1)                                 // Claude: the owner may have changed what it may do
+        XCTAssertEqual(try Quota.releaseIfFree(), 1)                                 // Claude: its limit may have come and gone since the last refresh
+        // The owner lets another provider take the work. It had room all along, so no refresh would notice.
+        for change in [{ [w] in try Models.setWork(w, provider: "gemini", model: nil, effort: nil) },
+                       { try Models.setSpecialist("apple_engineering", provider: "gemini", model: nil, effort: nil) },
+                       { XCTAssertEqual(CLI.main(["policy", "demo", "--set", #"{"providers": ["claude", "gemini"]}"#]).code, 0) }] as [() throws -> Void] {
+            try DB.workSet(w, ["not_before": now() + 3600])
+            try change()
+            XCTAssertEqual(try DB.work(w)!["not_before"].dbl, 0)
+        }
     }
 
     func testStateAndApproveFromTheApp() throws {

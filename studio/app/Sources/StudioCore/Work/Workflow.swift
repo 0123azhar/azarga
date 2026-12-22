@@ -50,6 +50,7 @@ public enum Workflow {
                                                          ("Studio-Route", route["id"].optInt.map(String.init) ?? "reused"),
                                                          ("Studio-Provider", route["provider"].s)])
         if let sha = sha { try DB.audit("git.commit", project: p["slug"].str, work: wid, ref: sha, ["node": J(node)]) }
+        OwnerEdits.committed(p, work: wid)
         return sha
     }
 

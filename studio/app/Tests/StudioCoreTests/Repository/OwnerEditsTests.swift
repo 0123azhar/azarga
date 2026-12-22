@@ -168,6 +168,24 @@ final class OwnerEditsTests: WorkflowBase {
         XCTAssertEqual(Set(Git.changed(repo)), ["App/Mine.swift", "gone.txt"])
     }
 
+    // The owner takes a commit back to do it again, or commits a part of an edit. The files are as the item found them, so not the agent's.
+    func testWhatTheOwnerUncommitsOrCommitsInPartStaysTheirs() throws {
+        checkedGit(repo, "commit", "-qam", "owner: draft")                                                      // NOTES.md and gone.txt
+        let w = try Projects.enqueue(slug, "feature", "Add a timer")
+        try run { [self] in try Files.write(Files.join(repo, "App/Half.swift"), "agent\n"); throw noQuota }
+        checkedGit(repo, "reset", "-q", "--soft", "HEAD~1")
+        try run { [self] in
+            XCTAssertEqual(try OwnerEdits.changed(p, work: w), ["App/Half.swift"])
+            let part = Sh.run(["git", "-C", repo, "hash-object", "-w", "--stdin"], input: "let mine = 0\n").out.trimmed         // as with `git add -p`
+            checkedGit(repo, "update-index", "--add", "--cacheinfo", "100644,\(part),App/Mine.swift")
+            checkedGit(repo, "commit", "-qm", "owner: a part of it")
+            XCTAssertEqual(try OwnerEdits.changed(p, work: w), ["App/Half.swift"])
+            try OwnerEdits.undo(p, OwnerEdits.changed(p, work: w), work: w)
+        }
+        assertOwnersFilesStand()
+        XCTAssertEqual(Git.changed(repo), ["App/Mine.swift"])
+    }
+
     // The studio commits, its agent goes on in the same files and stops half-way: what it did after the commit is still its own.
     func testTheStudiosOwnCommitsDoNotHideWhatFollowsThem() throws {
         let w = try Projects.enqueue(slug, "feature", "Add a timer"), hook = Files.join(repo, ".git/hooks/pre-commit")
@@ -180,15 +198,17 @@ final class OwnerEditsTests: WorkflowBase {
         try FileManager.default.removeItem(atPath: hook)
         try run { [self] in
             XCTAssertEqual(Set(try OwnerEdits.changed(p, work: w)), ["App/Timer.swift", "NOTES.md"])
-            XCTAssertNotNil(try commit())
-            XCTAssertEqual(try OwnerEdits.changed(p, work: w), [])
+            try Files.write(Files.join(repo, "App/Extra.swift"), "agent 1\n")
+            XCTAssertNotNil(try commit())                                    // nothing asks for the changes here: that would hide a start that lags behind
             try edit("agent 2\n")
+            try FileManager.default.removeItem(atPath: Files.join(repo, "App/Extra.swift"))                      // as the item found it, but not a change less
             throw noQuota
         }
         try run { [self] in
-            XCTAssertEqual(Set(try OwnerEdits.changed(p, work: w)), ["App/Timer.swift", "NOTES.md"])
+            XCTAssertEqual(Set(try OwnerEdits.changed(p, work: w)), ["App/Timer.swift", "NOTES.md", "App/Extra.swift"])
             try OwnerEdits.undo(p, OwnerEdits.changed(p, work: w), work: w)
-            XCTAssertEqual(["App/Timer.swift", "NOTES.md"].map { file($0) }, ["agent 1\n", "agent 1\n"])
+            XCTAssertEqual(["App/Timer.swift", "NOTES.md", "App/Extra.swift"].map { file($0) }, ["agent 1\n", "agent 1\n", "agent 1\n"])
+            XCTAssertEqual(try OwnerEdits.changed(p, work: w), [])
         }
         XCTAssertEqual(subjects().filter { $0.hasPrefix("chore: uncommitted") }.count, 1)
     }
@@ -204,6 +224,25 @@ final class OwnerEditsTests: WorkflowBase {
         XCTAssertEqual(try DB.work(w)!["state"].s, "blocked")
         try FileManager.default.removeItem(atPath: merging)
         try run { [self] in XCTAssertEqual(try OwnerEdits.changed(p, work: w), ["App/Half.swift"]) }
+    }
+
+    // Nothing can tell later what was the agent's when git could not save what a run left. An undo must not take the owner's edits along.
+    func testWhatCannotBeSavedAfterARunCountsAsTheOwners() throws {
+        let w = try Projects.enqueue(slug, "feature", "Add a timer"), nested = Files.join(repo, "nested")
+        try run { [self] in try Files.write(Files.join(repo, "App/Half.swift"), "agent\n"); checkedGit(tmp, "init", "-q", nested); throw noQuota }
+        XCTAssertTrue(Activity.tail(w).contains("cannot be saved, so from now on it counts as yours"), Activity.tail(w))
+        try FileManager.default.removeItem(atPath: nested)
+        try Files.write(Files.join(repo, "NOTES.md"), "fixed by hand\n")
+        try run { [self] in XCTAssertEqual(try OwnerEdits.changed(p, work: w), []) }
+    }
+
+    // `studio restore back --data` gives the numbers of newer items out again, while the folder still has what the lost item left.
+    func testAnItemWithAUsedNumberDoesNotTakeOverWhatTheOtherLeft() throws {
+        let w = try Projects.enqueue(slug, "feature", "Add a timer")
+        try run { [self] in try Files.write(Files.join(repo, "App/Half.swift"), "agent\n"); throw noQuota }
+        try DB.x("DELETE FROM work"); try DB.x("UPDATE sqlite_sequence SET seq=? WHERE name='work'", w - 1)
+        XCTAssertEqual(try Projects.enqueue(slug, "feature", "Add a sound"), w)
+        try run { [self] in XCTAssertEqual(try OwnerEdits.changed(p, work: w), []) }
     }
 
     // When the workflow has ended, blocked, what it left uncommitted is the owner's to judge: "I have fixed it" is about all of it.
@@ -239,7 +278,7 @@ final class OwnerEditsTests: WorkflowBase {
     func testTheSavedStatesAreBounded() throws {
         for w in 1...OwnerEdits.keepItems + 3 { try OwnerEdits.begin(p, work: w); OwnerEdits.end(p, work: w) }
         for kind in ["start", "left"] {
-            let kept = Git.run(repo, "for-each-ref", "--format=%(refname:lstrip=3)", "refs/studio-\(kind)").lines.compactMap { Int($0) }
+            let kept = Git.run(repo, "for-each-ref", "--format=%(refname:lstrip=3)", "refs/studio-\(kind)").lines.compactMap { Int($0.prefix { $0 != "-" }) }
             XCTAssertEqual(kept.sorted(), Array(4...OwnerEdits.keepItems + 3), kind)
         }
     }
@@ -264,6 +303,17 @@ final class OwnerEditsTests: WorkflowBase {
         try Files.write(Files.join(repo, "NOTES.md"), "stashed"); checkedGit(repo, "stash", "-q"); try commit("newer")
         XCTAssertFalse(Sh.run(["git", "-C", repo, "stash", "pop"]).ok)
         XCTAssertThrowsError(try OwnerEdits.begin(p, work: w)) { XCTAssertTrue("\($0)".contains("a merge is not finished"), "\($0)") }
+    }
+
+    // There, every file of the owner's looked like the agent's, and an undo deleted them.
+    func testWorkDoesNotStartOnABranchWithoutACommit() throws {
+        checkedGit(repo, "checkout", "-q", "--orphan", "fresh")
+        let w = try Projects.enqueue(slug, "feature", "Add a timer"), before = Git.changed(repo)
+        try Scheduler(maxParallel: 1).drain()
+        let blocker = try XCTUnwrap(DB.work(w))["blocker"].s
+        XCTAssertTrue(blocker.hasPrefix("the branch in \(repo) has no commit yet"), blocker)
+        assertOwnersFilesStand()
+        XCTAssertEqual(Git.changed(repo), before)
     }
 
     func testWorkDoesNotStartOnEditsThatCannotBeSaved() throws {

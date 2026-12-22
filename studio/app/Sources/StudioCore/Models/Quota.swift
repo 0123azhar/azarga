@@ -379,8 +379,8 @@ public enum Quota {
     }
 
     /// The providers with room, and those of them whose room lifts the waits at the next usage refresh. Claude and Codex count every
-    /// time, because the owner may have changed what they may take. Another provider often has no reading and then always seems to have
-    /// room. It counts when it had none at the last refresh, or was not there: work that it may not take would only start and wait again.
+    /// time, because their limit may have come and gone since the last one. Another provider often has no reading and then always seems to
+    /// have room. It counts when it had none at the last refresh, or was not there: work that it may not take would only start and wait again.
     static func room() throws -> (all: [String], lifts: [String]) {
         let before = try DB.kvGet("quota_room").strings, all = try Providers.names().filter { try providerState($0)["eligible"].truthy }
         return (all, all.filter { ["claude", "codex"].contains($0) || !before.contains($0) })
