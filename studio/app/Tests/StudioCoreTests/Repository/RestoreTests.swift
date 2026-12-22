@@ -58,6 +58,62 @@ final class RestoreTests: Base {
         XCTAssertEqual(Restore.list().count, 3)
     }
 
+    /// A restore point with edits to files that the owner told git to leave alone. After it, more edits on another branch.
+    private func leftAlone() throws -> (repo: String, point: String, state: () -> [String]) {
+        let repo = try gitRepo(), files = ["a.txt", "assumed.cfg", "skipped \"é\".cfg"]
+        func put(_ texts: String...) throws { for (f, t) in zip(files, texts) { try Files.write(Files.join(repo, f), t) } }
+        try put("1", "example", "example")
+        checkedGit(repo, "add", "."); checkedGit(repo, "commit", "-qm", "a")
+        checkedGit(repo, "update-index", "--assume-unchanged", files[1]); checkedGit(repo, "update-index", "--skip-worktree", files[2])
+        try put("1", "my server", "my key")
+        let point = try Restore.save(repo: repo, withApp: false)["name"].s
+        checkedGit(repo, "checkout", "-qb", "other")
+        try put("2", "my server", "my key"); checkedGit(repo, "commit", "-qam", "b")
+        try put("3", "new server", "new key")
+        return (repo, point, { files.map { Files.read(Files.join(repo, $0)) ?? "" } + Git.changed(repo) + Git.names(repo, "ls-files", "-v").map { String($0.prefix(1)) } })
+    }
+
+    // Git refused to go back over such an edit, so the point was of no use, or took it away without a word.
+    func testGoingBackCoversFilesThatGitWasToldToLeaveAlone() throws {
+        let (repo, point, state) = try leftAlone(), before = state()
+        XCTAssertEqual(before, ["3", "new server", "new key", "a.txt", "H", "h", "S"])
+        _ = try Restore.restore(point, app: false)
+        XCTAssertEqual(state(), ["1", "my server", "my key", "H", "h", "S"])
+        XCTAssertNotEqual(Git.run(repo, "branch", "--show-current"), "other")
+        _ = try Restore.restore(try XCTUnwrap(Restore.list().first { $0["note"].s.hasPrefix("before restoring") })["name"].s, app: false)
+        XCTAssertEqual(state(), before)
+    }
+
+    // Such an edit is often a password or a server. The point keeps it, but `--push` must not send it anywhere.
+    func testAPushedPointLeavesOutWhatGitWasToldToLeaveAlone() throws {
+        let (repo, _, _) = try leftAlone(), origin = Files.join(tmp, "origin.git")
+        checkedGit(tmp, "init", "-q", "--bare", origin); checkedGit(repo, "remote", "add", "origin", origin)
+        let m = try Restore.save(repo: repo, push: true, withApp: false), tag = m["tag"].s
+        XCTAssertTrue(m["pushed"].truthy)
+        XCTAssertEqual(["a.txt", "assumed.cfg", "skipped \"é\".cfg"].map { Git.run(origin, "show", "\(tag):\($0)") }, ["3", "example", "example"])
+        XCTAssertEqual(Git.run(repo, "show", "\(tag):assumed.cfg"), "new server")
+        try FileManager.default.removeItem(atPath: origin)
+        let r = CLI.main(["restore", "save", repo, "--push", "--no-app"])
+        XCTAssertNotEqual(r.code, 0)
+        XCTAssertTrue(r.out.contains(" saved (") && r.out.contains("but not pushed: "), r.out)
+    }
+
+    func testRecoveryScriptCoversFilesThatGitWasToldToLeaveAlone() throws {
+        let (repo, point, state) = try leftAlone(), run = try recovery().run, r = run(point, "--code")
+        XCTAssertTrue(r.ok, r.text)
+        XCTAssertEqual(state(), ["1", "my server", "my key", "H", "h", "S"])
+        let kept = Git.run(repo, "tag", "--list", "restore/manual-*")
+        XCTAssertEqual(["a.txt", "assumed.cfg", "skipped \"é\".cfg"].map { Git.run(repo, "show", "\(kept):\($0)") }, ["3", "new server", "new key"])
+        try Files.write(Files.join(repo, ".git/index.lock"), "")                       // another git is busy: the script stops before it changes anything
+        XCTAssertFalse(run(point, "--code").ok)
+        try FileManager.default.removeItem(atPath: Files.join(repo, ".git/index.lock"))
+        XCTAssertEqual(state(), ["1", "my server", "my key", "H", "h", "S"])
+        // It fails half-way, here because the branch is gone. The edits must still be left alone, or the next commit would have them.
+        checkedGit(repo, "branch", "-m", "renamed"); checkedGit(repo, "checkout", "-q", "-f", "other")
+        XCTAssertFalse(run(point, "--code").ok)
+        XCTAssertEqual(Git.names(repo, "ls-files", "-v").map { String($0.prefix(1)) }, ["H", "h", "S"])
+    }
+
     /// A repo with one commit and a restore point that holds the marker "saved"; then enough later writes to move the
     /// write-ahead log into studio.db, and the marker "changed".
     private func changedSincePoint() throws -> String {

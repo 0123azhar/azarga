@@ -1,19 +1,32 @@
-// What was not committed in an app's folder when a run started. In a shared folder those are the owner's edits, so the studio must
+// What was not committed in an app's folder when work started there. In a shared folder those are the owner's edits, so the studio must
 // neither undo them together with an agent's changes nor commit them as its own work.
 //
-// `keep` saves the folder at the start of a run as a commit that no branch has (refs/studio-start/<slug>). Until the studio's first
-// commit, an agent's changes are what differs from it, and undoing them goes back to it. That first commit is put on top of it, so the
-// owner's edits get a commit of their own. An owner who edits while an agent works cannot be told from the agent. What the studio
-// undoes is therefore kept as well (refs/studio-undone/<slug>/<time>, the newest `keepUndone`).
+// `begin` saves the folder at the start of a run as a commit that no branch has (refs/studio-start/<slug>/<work>). An agent's changes
+// are what differs from it, and undoing them goes back to it. The studio's first commit is put on top of it, so the owner's edits get a
+// commit of their own. When the branch moves, by that commit or by one of the owner's, the files that moved with it start from there.
+//
+// Work also stops half-way: the owner pauses it, no provider has quota, a run fails and is tried again. `end` then saves the folder once
+// more (refs/studio-left/<slug>/<work>). When the item goes on, what its agents had changed by then is still theirs to finish or undo,
+// and a file that changed afterwards is the owner's. A run that was cut off left no such commit: all that changed since its start counts
+// as the agents'. So does what an owner edits while an agent works, because nothing tells the two apart. What the studio undoes is
+// therefore kept as well (refs/studio-undone/<slug>/<time>, the newest `keepUndone`).
 @_spi(Internal) import SwilChainCore
 import Foundation
 
 enum OwnerEdits {
-    static let keepUndone = 20
+    static let keepUndone = 20, keepItems = 20
+    /// For a git command that lists the commits of all refs: these belong to nobody's history.
+    static let hidden = ["start", "left", "undone"].map { "--exclude=refs/studio-\($0)/*" }
 
-    private static func ref(_ p: JSON) -> String { "refs/studio-start/\(p["slug"].s)" }
+    private static func refs(_ p: JSON, _ kind: String) -> String { "refs/studio-\(kind)/\(p["slug"].s)/" }
     private static func files(_ n: Int) -> String { "\(n) file\(n == 1 ? "" : "s")" }
     private static func short(_ commit: String) -> Substring { commit.prefix(7) }
+
+    /// The app's folder if it is a git checkout. Without a folder git would take the one this process runs in.
+    private static func checkout(_ p: JSON) -> String? {
+        let cwd = p["workdir"].s
+        return !cwd.isEmpty && Files.exists(Files.join(cwd, ".git")) ? cwd : nil
+    }
 
     /// What waits for its owner in this folder, if anything. A commit would end it with the files as they are, conflict marks included.
     private static func unfinished(_ cwd: String) -> String? {
@@ -22,62 +35,95 @@ enum OwnerEdits {
         return Git.run(cwd, "ls-files", "--unmerged").isEmpty ? nil : "a merge"                 // `git stash pop` leaves conflicts without a file
     }
 
-    /// Remember the folder as this run finds it. Work does not start on edits that cannot be saved, because it could not spare them.
-    static func keep(_ p: JSON, work: Int) throws {
-        let cwd = p["workdir"].s
-        guard !cwd.isEmpty, Files.exists(Files.join(cwd, ".git")) else { return }
-        if let what = unfinished(cwd) { throw StudioError.blocked("\(what) is not finished in \(cwd), so no work starts there: finish or abort it first") }
-        Git.run(cwd, "update-ref", "-d", ref(p))
-        let found = Git.changed(cwd).count
-        guard found > 0 else { return }
-        do {
-            try Git.check(cwd, "update-ref", ref(p), try Git.snapshot(cwd, "chore: uncommitted changes found before studio work #\(work) (\(files(found)))"))
-        } catch { throw StudioError.blocked("the uncommitted files in \(cwd) cannot be saved, so no work starts there: \(error)") }
-        Activity.append(work, "→ found \(files(found)) not committed: they stay as they are and get a commit of their own before the studio's first one")
-    }
-
-    /// The commit that holds the folder as the run found it, and the one below it. Nil once the branch has moved on.
-    private static func start(_ p: JSON) -> (commit: String, head: String)? {
-        let cwd = p["workdir"].s, saved = Git.run(cwd, "for-each-ref", "--format=%(objectname) %(parent)", ref(p)).components(separatedBy: " ")
+    // -------------------------------------------------- one run
+    /// The commit that holds what the item starts from, and the tip of the branch, which it follows.
+    private static func start(_ p: JSON, _ work: Int) throws -> (commit: String, head: String)? {
+        guard let cwd = checkout(p) else { return nil }
+        let saved = Git.run(cwd, "for-each-ref", "--format=%(objectname) %(parent)", refs(p, "start") + "\(work)").components(separatedBy: " ")
+        guard saved.count > 1 else { return nil }
         let head = Git.run(cwd, "rev-parse", "-q", "--verify", "HEAD")
-        return saved[0].isEmpty || head != (saved.count > 1 ? saved[1] : "") ? nil : (saved[0], head)
+        return saved[1] == head ? (saved[0], head) : (try save(p, work, Git.tree(cwd, saved[0], Set(Git.differ(cwd, saved[1], head)), from: head)), head)
     }
 
-    /// The files that changed since the run started or since its last commit.
-    static func changed(_ p: JSON) throws -> [String] {
-        let cwd = p["workdir"].s
-        guard !cwd.isEmpty else { return [] }                               // git would take the folder this process runs in
-        guard let start = start(p) else { return Git.changed(cwd) }
-        return Git.names(cwd, "diff-tree", "-r", "--name-only", "--no-renames", start.commit, try Git.tree(cwd))
+    private static func save(_ p: JSON, _ work: Int, _ tree: String) throws -> String {
+        let cwd = p["workdir"].s, found = Git.differ(cwd, "HEAD", tree).count
+        let start = try Git.snapshot(cwd, "chore: uncommitted changes found before studio work #\(work) (\(files(found)))", tree)
+        try Git.check(cwd, "update-ref", refs(p, "start") + "\(work)", start)
+        return start
     }
 
-    /// Whether the agent that `route` belongs to changed anything. A step whose result is reused changed it in an earlier run, which
-    /// was cut off before its commit: then it is among the files that this run found.
-    static func changed(_ p: JSON, by route: JSON) throws -> Bool {
-        try !changed(p).isEmpty || route["reused"].truthy && !Git.changed(p["workdir"].s).isEmpty
-    }
+    /// Whether the item stopped half-way in an earlier run.
+    static func goesOn(_ p: JSON, work: Int) -> Bool { checkout(p).map { !Git.run($0, "for-each-ref", refs(p, "start") + "\(work)").isEmpty } ?? false }
 
-    /// Put these files back to how the run found them. What they held until now stays in a commit.
-    static func undo(_ p: JSON, _ paths: [String], work: Int) {
-        guard !paths.isEmpty else { return }
-        let cwd = p["workdir"].s, all = "refs/studio-undone/\(p["slug"].s)/"
-        let names = paths.prefix(5).joined(separator: ", ") + (paths.count > 5 ? " and \(paths.count - 5) more" : "")
-        let kept = try? Git.snapshot(cwd, "studio work #\(work): before \(files(paths.count)) went back to how the run found them")
-        if let kept {
-            Git.run(cwd, "update-ref", all + Sync.stamp(), kept)
-            for old in Git.run(cwd, "for-each-ref", "--sort=-refname", "--format=%(refname)", all).lines.dropFirst(keepUndone) { Git.run(cwd, "update-ref", "-d", old) }
+    /// Remember what this run starts from. Work does not start on edits that cannot be saved, because it could not spare them.
+    static func begin(_ p: JSON, work: Int) throws {
+        guard let cwd = checkout(p) else { return }
+        if let what = unfinished(cwd) { throw StudioError.blocked("\(what) is not finished in \(cwd), so no work starts there: finish or abort it first") }
+        let found: [String], news: Bool
+        do {
+            let now = try Git.tree(cwd), earlier = try start(p, work)
+            var tree = now
+            if let earlier {
+                let ref = Git.run(cwd, "rev-parse", "-q", "--verify", refs(p, "left") + "\(work)"), left = ref.isEmpty ? now : ref
+                // the agents' unfinished edits: what they had changed, unless somebody has changed it since
+                tree = try Git.tree(cwd, now, Set(Git.differ(cwd, earlier.commit, left)).subtracting(Git.differ(cwd, left, now)), from: earlier.commit)
+            }
+            found = Git.differ(cwd, "HEAD", tree)
+            news = earlier.map { !Set(Git.differ(cwd, $0.commit, tree)).isDisjoint(with: found) } ?? !found.isEmpty
+            _ = try save(p, work, tree)
+        } catch { throw StudioError.blocked("the uncommitted files in \(cwd) cannot be saved, so no work starts there: \(error)") }
+        Git.run(cwd, "update-ref", "-d", refs(p, "left") + "\(work)")
+        if news {
+            Activity.append(work, "→ found \(files(found.count)) not committed: they stay as they are and get a commit of their own before the studio's next one")
         }
-        Git.revert(cwd, paths, to: start(p)?.commit ?? "HEAD")
-        Activity.append(work, "↩︎ undid the changes to \(names)" + (kept.map { " (still in commit \(short($0)))" } ?? ""))
     }
 
-    /// Give what the run found a commit of its own, now that the studio is about to make its first. The files stay as they are.
+    /// The run is over. An item that stopped half-way goes on later, so save what it leaves. One whose workflow has ended needs nothing
+    /// more from here: what is not committed by then is the owner's to judge.
+    static func end(_ p: JSON, work: Int) {
+        guard let cwd = checkout(p), goesOn(p, work: work) else { return }
+        if let next = ((try? DB.one("SELECT next FROM wf WHERE work_id=?", work)) ?? nil)?["next"].s, next.isEmpty {
+            for kind in ["start", "left"] { Git.run(cwd, "update-ref", "-d", refs(p, kind) + "\(work)") }
+        } else if let tree = try? Git.tree(cwd), let left = try? Git.snapshot(cwd, "studio work #\(work): what its last run left", tree) {
+            Git.run(cwd, "update-ref", refs(p, "left") + "\(work)", left, "")                     // "": a run that could not begin left nothing new
+            for kind in ["start", "left"] { prune(cwd, refs(p, kind), keepItems) }                // some items never go on
+        }
+    }
+
+    /// Delete all but the newest of these refs.
+    private static func prune(_ cwd: String, _ refs: String, _ keep: Int) {
+        for old in Git.run(cwd, "for-each-ref", "--sort=-version:refname", "--sort=-creatordate", "--format=%(refname)", refs).lines.dropFirst(keep) { Git.run(cwd, "update-ref", "-d", old) }
+    }
+
+    // -------------------------------------------------- an agent's changes
+    /// The files that the item's agents have changed and that are not committed.
+    static func changed(_ p: JSON, work: Int) throws -> [String] {
+        guard let cwd = checkout(p) else { return [] }
+        guard let start = try start(p, work) else { return Git.changed(cwd) }                     // a run without the scheduler, such as a benchmark's
+        return Git.differ(cwd, start.commit, try Git.tree(cwd))
+    }
+
+    /// Put these files back to how the item found them. What they hold now is saved first: if that fails, nothing is undone.
+    static func undo(_ p: JSON, _ paths: [String], work: Int) throws {
+        guard let cwd = checkout(p), !paths.isEmpty else { return }
+        let kept: String, start: String
+        do {
+            start = try self.start(p, work)?.commit ?? "HEAD"
+            kept = try Git.snapshot(cwd, "studio work #\(work): before \(files(paths.count)) went back to how the work found them", try Git.tree(cwd))
+            try Git.check(cwd, "update-ref", refs(p, "undone") + Sync.stamp(), kept)
+        } catch { throw StudioError.blocked("unfinished changes to \(files(paths.count)) stay in \(cwd): they cannot be saved, so they were not undone: \(error)") }
+        prune(cwd, refs(p, "undone"), keepUndone)
+        Git.revert(cwd, paths, to: start)
+        let names = paths.prefix(5).joined(separator: ", ") + (paths.count > 5 ? " and \(paths.count - 5) more" : "")
+        Activity.append(work, "↩︎ undid the changes to \(names) (still in commit \(short(kept)))")
+    }
+
+    // -------------------------------------------------- the studio's commits
+    /// Give what the work found a commit of its own, now that the studio is about to make one. The files stay as they are.
     /// Returns the new commit and the one it follows, or nil when there is nothing to commit.
     static func commit(_ p: JSON, work: Int) throws -> (commit: String, head: String)? {
-        guard let start = start(p) else { return nil }
-        let cwd = p["workdir"].s
+        guard let cwd = checkout(p), let start = try start(p, work), !Git.differ(cwd, start.head, start.commit).isEmpty else { return nil }
         try Git.check(cwd, "reset", "-q", "--mixed", start.commit)
-        Git.run(cwd, "update-ref", "-d", ref(p))
         try DB.audit("git.found_changes", project: p["slug"].str, work: work, ref: String(short(start.commit)))
         Activity.append(work, "→ what was not committed before is now commit \(short(start.commit)); the studio's changes follow in their own")
         return start

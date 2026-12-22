@@ -598,7 +598,7 @@ public enum AppState {
                 guard st["started"].dbl > 0 else { continue }
                 let from = iso.string(from: Date(timeIntervalSince1970: st["started"].dbl - 5))
                 let to = iso.string(from: Date(timeIntervalSince1970: (st["ended"].optDbl ?? now()) + 30))
-                for sha in git(["log", "--all", "--format=%H", "--since=\(from)", "--until=\(to)"]).components(separatedBy: "\n").reversed()
+                for sha in git(["log"] + OwnerEdits.hidden + ["--all", "--format=%H", "--since=\(from)", "--until=\(to)"]).components(separatedBy: "\n").reversed()
                 where !sha.isEmpty && !shas.contains(sha) { shas.append(sha) }
             }
             if steps.isEmpty { agent = ["No agent ran this stage for this work item."] }

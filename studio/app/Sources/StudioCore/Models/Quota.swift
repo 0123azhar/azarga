@@ -378,11 +378,20 @@ public enum Quota {
         return n
     }
 
+    /// The providers with room, and those of them whose room lifts the waits at the next usage refresh. Claude and Codex count every
+    /// time, because the owner may have changed what they may take. Another provider often has no reading and then always seems to have
+    /// room. It counts when it had none at the last refresh, or was not there: work that it may not take would only start and wait again.
+    static func room() throws -> (all: [String], lifts: [String]) {
+        let before = try DB.kvGet("quota_room").strings, all = try Providers.names().filter { try providerState($0)["eligible"].truthy }
+        return (all, all.filter { ["claude", "codex"].contains($0) || !before.contains($0) })
+    }
+
     /// After a usage refresh: when a provider has room again, lift the waits early ("or sooner if usage frees up").
     @discardableResult
     static func releaseIfFree() throws -> Int {
-        let free = try Providers.names().filter { try providerState($0)["eligible"].truthy }
-        return free.isEmpty ? 0 : try releaseWaits("usage freed up: " + free.joined(separator: ", "))
+        let (all, lifts) = try room()
+        try DB.kvSet("quota_room", J(all))
+        return lifts.isEmpty ? 0 : try releaseWaits("usage freed up: " + lifts.joined(separator: ", "))
     }
 
     /// Rows for `studio usage`: one per pool window, labelled by how the number was obtained.

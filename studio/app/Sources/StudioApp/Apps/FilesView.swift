@@ -58,7 +58,8 @@ struct FilesPane: View {
                     if dirty { Text("edited").font(.caption).foregroundStyle(Theme.warn) }
                     Spacer()
                     if !note.isEmpty { Text(note).font(.caption).foregroundStyle(note.hasPrefix("Saved") ? Theme.good : Theme.bad).lineLimit(3).help(note) }
-                    Button("Revert") { if let f = selected { read(f) } }.disabled(!dirty).help("Back to what the file says now")
+                    // the edit goes even when the file cannot be read any more: otherwise it would keep every other file from opening
+                    Button("Revert") { if let f = selected { text = saved; read(f) } }.disabled(!dirty).help("Back to what the file says now")
                     Button("Save") { save() }.keyboardShortcut("s", modifiers: .command).disabled(!dirty)
                 }
                 .padding(.horizontal, 10).padding(.vertical, 6)

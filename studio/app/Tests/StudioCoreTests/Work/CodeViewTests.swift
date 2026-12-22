@@ -34,6 +34,13 @@ final class CodeViewTests: Base {
         let s = try AppState.code("demo", ["kind": "stage", "work": .int(w), "key": "build"])
         XCTAssertTrue(s["commits"].arr.contains { $0["subject"].s == "faster" })
         XCTAssertTrue(s["agent"].s.contains("made it faster"))
+        // what the studio saves of the folder while it works is nobody's commit
+        try Files.write(Files.join(repo, "App", "Game.swift"), "let speed = 3\n")
+        try OwnerEdits.begin(p, work: w)
+        try OwnerEdits.undo(p, ["App/Game.swift"], work: w)
+        OwnerEdits.end(p, work: w)
+        XCTAssertEqual(Git.run(repo, "for-each-ref", "refs/studio-start", "refs/studio-left", "refs/studio-undone").lines.count, 3)
+        XCTAssertEqual(try AppState.code("demo", ["kind": "stage", "work": .int(w), "key": "build"])["commits"].arr.map { $0["sha"].s }, s["commits"].arr.map { $0["sha"].s })
         let none = try AppState.code("demo", ["kind": "stage", "work": .int(w), "key": "qa"])
         XCTAssertTrue(none["commits"].arr.isEmpty)
         XCTAssertThrowsError(try AppState.code("demo", ["kind": "check", "evidence": 99999]))

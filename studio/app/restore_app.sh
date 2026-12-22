@@ -49,6 +49,13 @@ fi
 if [ "$CODE" = 1 ]; then
   REPO="$(meta "$NAME" repo)"; COMMIT="$(meta "$NAME" commit)"; BRANCH="$(meta "$NAME" branch)"; HEAD0="$(meta "$NAME" head)"
   [ -n "$REPO" ] && [ -n "$COMMIT" ] || { echo "FAIL: $NAME has no code snapshot"; exit 1; }
+  # Git refuses to reset an edited file that it was told to leave alone (h: assume-unchanged, S: skip-worktree), so it minds them for now.
+  # However this ends, they are left alone again: such an edit is often a password, and must not end up in the next commit.
+  marked() { git -C "$REPO" ls-files -v | sed -n "s/^$1 //p"; }
+  mark() { if [ -n "$2" ]; then printf '%s\n' "$2" | git -C "$REPO" update-index "$1" --stdin; fi; }
+  ALONE="$(marked '[hs]')"; SKIPPED=""; [ "$(git -C "$REPO" config core.sparseCheckout || true)" = true ] || SKIPPED="$(marked '[Ss]')"
+  trap 'mark --assume-unchanged "$ALONE" || true; mark --skip-worktree "$SKIPPED" || true; [ "$DATA" = 0 ] || drop_new' EXIT
+  mark --no-assume-unchanged "$ALONE"; mark --no-skip-worktree "$SKIPPED"
   # Current work is kept under a tag first, uncommitted and untracked files included.
   if [ -n "$(git -C "$REPO" status --porcelain)" ]; then
     git -C "$REPO" stash push -q -u -m "before manual restore $STAMP"; git -C "$REPO" tag "restore/manual-$STAMP" 'stash@{0}'; git -C "$REPO" stash drop -q

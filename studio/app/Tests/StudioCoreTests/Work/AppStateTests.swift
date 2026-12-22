@@ -41,6 +41,17 @@ final class AppStateTests: Base {
         Config.set("providers.gemini", ["bin": "", "pool": "gemini", "billing": "subscription", "adapter": "gemini"])
         XCTAssertTrue(try AppState.diagnose(w)["verdict"].strings.joined().contains("But gemini can start now"))
         XCTAssertEqual(try Quota.releaseIfFree(), 1)
+        // It has no reading, so it always seems to have room. Work that it may not take waits again: starting it at every usage
+        // refresh would only repeat that, with a restore point each time when the app is the studio itself.
+        try DB.workSet(w, ["not_before": now() + 3600])
+        XCTAssertEqual(try Quota.releaseIfFree(), 0)
+        XCTAssertFalse(try AppState.diagnose(w)["verdict"].strings.joined().contains("can start now"))
+        try Quota.markThrottled("gemini", now() + 3600, "test")
+        XCTAssertEqual(try Quota.releaseIfFree(), 0)
+        try DB.kvChange("throttle") { $0 = .object($0.obj.filter { $0.key == "codex" }) }                 // Claude and Gemini have room again
+        XCTAssertEqual(try Quota.releaseIfFree(), 1)
+        try DB.workSet(w, ["not_before": now() + 3600])
+        XCTAssertEqual(try Quota.releaseIfFree(), 1)                                 // Claude: the owner may have changed what it may do
     }
 
     func testStateAndApproveFromTheApp() throws {

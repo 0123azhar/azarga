@@ -43,13 +43,13 @@ public enum Workflow {
 
     @discardableResult
     static func commit(_ p: JSON, _ s: inout JSON, _ node: String, _ route: JSON, _ message: String) throws -> String? {
-        let wd = p["workdir"].s
-        guard !wd.isEmpty, Files.exists(Files.join(wd, ".git")), try OwnerEdits.changed(p, by: route) else { return nil }
-        if let found = try OwnerEdits.commit(p, work: s["work_id"].int), s["base"].s == found.head { s["base"] = J(found.commit) }     // QA reviews what follows
-        let sha = try Git.commit(wd, message, trailers: [("Studio-Work", "\(s["work_id"].int)"), ("Studio-Node", node),
+        let wd = p["workdir"].s, wid = s["work_id"].int
+        guard try !OwnerEdits.changed(p, work: wid).isEmpty else { return nil }
+        if let found = try OwnerEdits.commit(p, work: wid), s["base"].s == found.head { s["base"] = J(found.commit) }     // QA reviews what follows
+        let sha = try Git.commit(wd, message, trailers: [("Studio-Work", "\(wid)"), ("Studio-Node", node),
                                                          ("Studio-Route", route["id"].optInt.map(String.init) ?? "reused"),
                                                          ("Studio-Provider", route["provider"].s)])
-        if let sha = sha { try DB.audit("git.commit", project: p["slug"].str, work: s["work_id"].int, ref: sha, ["node": J(node)]) }
+        if let sha = sha { try DB.audit("git.commit", project: p["slug"].str, work: wid, ref: sha, ["node": J(node)]) }
         return sha
     }
 
@@ -250,13 +250,13 @@ public enum Workflow {
         if data["status"].s == "blocked" {
             try Experts.outcome(r["id"].optInt, "failed", data["blocked_reason"].s)
             try DB.x("UPDATE steps SET state='blocked' WHERE work_id=? AND key='build:0' AND state='done'", wid)     // a retry re-runs it
-            OwnerEdits.undo(p, try OwnerEdits.changed(p), work: wid)                 // the scheduler must not save a partial fix on resume
+            try OwnerEdits.undo(p, OwnerEdits.changed(p, work: wid), work: wid)      // a partial fix must not stay in the way of the next try
             throw StudioError.blocked(firstNonEmpty(data["blocked_reason"].s, "builder reported blocked"))
         }
         if fixing, data["diagnosis"].s == "not-established" || data["root_cause"].s.trimmed.isEmpty {
             try Experts.outcome(r["id"].optInt, "rejected", "fix changed code without an established root cause")
             try DB.x("UPDATE steps SET state='blocked' WHERE work_id=? AND key='build:0' AND state='done'", wid)
-            OwnerEdits.undo(p, try OwnerEdits.changed(p), work: wid)
+            try OwnerEdits.undo(p, OwnerEdits.changed(p, work: wid), work: wid)
             throw StudioError.blocked("root cause was not established; provisional code changes were discarded and the fix was not committed")
         }
         let sha = try commit(p, &s, "build", r, "\(fixing ? "fix" : "feat"): \(w["title"].s)") ?? Git.head(p["workdir"].s)
@@ -324,7 +324,7 @@ public enum Workflow {
         let (w, p) = try ctx(s), cwd = p["workdir"].s
         if s["base"].s.isEmpty { s["base"] = .string(Git.run(cwd, "rev-parse", "HEAD")) }
         func escalate(_ why: String) throws -> String {
-            OwnerEdits.undo(p, try OwnerEdits.changed(p), work: wid)
+            try OwnerEdits.undo(p, OwnerEdits.changed(p, work: wid), work: wid)
             s["pipeline"] = "full"; s["quick_escalated"] = .string(why)
             Activity.append(wid, "↑ small fix escalated to the full pipeline: \(why)")
             return "build"
@@ -349,7 +349,7 @@ public enum Workflow {
             try Experts.outcome(r["id"].optInt, "rejected", "small fix: blocked or no root cause")
             return try escalate("agent was blocked or found no root cause")
         }
-        guard try OwnerEdits.changed(p, by: r) else {
+        guard try !OwnerEdits.changed(p, work: wid).isEmpty else {
             try Experts.outcome(r["id"].optInt, "rejected", "small fix produced no change")
             return try escalate("no change to verify")
         }
@@ -419,7 +419,7 @@ public enum Workflow {
             Activity.append(wid, "debug round \(rnd) reported no fix: counted as failed")
             return fromQA || s["proof_failure"].truthy ? "qa_unresolved" : "give_up"
         }
-        let touched = try OwnerEdits.changed(p, by: r)        // what the round really changed, not what it reported
+        let touched = try !OwnerEdits.changed(p, work: wid).isEmpty      // what the round really changed, not what it reported
         if !touched {
             // No diff fixed nothing: it is not a round, and rerunning verify/QA/debug on the same commit can only repeat itself
             // (work 22 looped QA 17x, debug 10x). Findings go to the owner; failing checks give up.

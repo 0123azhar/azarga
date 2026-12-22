@@ -3,7 +3,8 @@
 // refs/studio-backup/<slug>/<time> before any change, so `--undo` can put it back.
 // - behind only: fast-forward (also done automatically before each work item).
 // - diverged: merge the base (keeps the studio's commits); on conflict the merge is aborted and nothing changes.
-// - save: commit leftover uncommitted changes onto the studio branch (also done automatically before each work item).
+// - save: commit leftover uncommitted changes onto the studio branch (also done automatically before each work item, unless it left them
+//   half-finished itself and goes on with them).
 // - discard: move leftover changes into a backup commit and clean the worktree (`--undo` brings them back as a commit).
 // - deliver: take the studio's commits into the base (merge the base in first if needed, then fast-forward the base in the
 //   owner's checkout; never pushes; the old base tip is kept under refs/studio-backup-base/<slug>/).

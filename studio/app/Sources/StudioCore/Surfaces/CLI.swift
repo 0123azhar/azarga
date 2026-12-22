@@ -559,7 +559,7 @@ public enum CLI {
             switch a.pos[0] {
             case "save":
                 let m = try Restore.save(repo: a.pos.count == 2 ? a.pos[1] : FileManager.default.currentDirectoryPath, note: a["note"] ?? "", push: a.has("push"), withApp: !a.has("no-app"))
-                o.set(true, "restore point \(m["name"].s) saved (\(m["saved"].strings.joined(separator: ", ")))",
+                o.set(m["push_error"].isNull, "restore point \(m["name"].s) saved (\(m["saved"].strings.joined(separator: ", ")))" + (m["push_error"].isNull ? "" : ", but not pushed: \(m["push_error"].s)"),
                       ["tag \(m["tag"].s) in \(m["repo"].s)" + (m["pushed"].truthy ? " (pushed to origin)" : ""), "undo later: studio restore back \(m["name"].s)"])
             case "list":
                 let l = Restore.list()

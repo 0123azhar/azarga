@@ -32,6 +32,9 @@ public enum Git {
         Sh.run(["git", "-C", cwd, command, "-z"] + args).out.components(separatedBy: "\0").filter { !$0.isEmpty }
     }
 
+    /// The files in which two commits or trees differ.
+    static func differ(_ cwd: String, _ a: String, _ b: String) -> [String] { names(cwd, "diff-tree", "-r", "--name-only", "--no-renames", a, b) }
+
     public static func branches(_ cwd: String, prefix: String) -> [String] {
         run(cwd, "for-each-ref", "--format=%(refname:short)", "refs/heads/")
             .lines.map { $0.trimmed }.filter { $0.hasPrefix(prefix) }
@@ -68,27 +71,64 @@ public enum Git {
         }
     }
 
-    /// The files as they are now, uncommitted and untracked ones included, as a git tree. The checkout and the owner's index stay
-    /// untouched: this works in a copy of the index, which also knows the files that the owner told git to leave alone.
-    static func tree(_ cwd: String) throws -> String {
-        let index = Files.join(NSTemporaryDirectory(), "gs-index-\(randomHex(8))"), own = run(cwd, "rev-parse", "--path-format=absolute", "--git-path", "index")
-        defer { for f in [index, index + ".lock"] { unlink(f) } }
-        // The copy keeps the time of the original: git compares it with a file's to tell whether the file may have changed since.
-        if Files.exists(own) { try FileManager.default.copyItem(atPath: own, toPath: index) }
-        let env = ProcessInfo.processInfo.environment.merging(["GIT_INDEX_FILE": index]) { $1 }
-        var tree = ""
-        for args in [["add", "-A"], ["write-tree"]] {
-            let r = Sh.run(["git", "-C", cwd] + args, env: env)
-            guard r.ok else { throw StudioError.runtime("git \(args[0]): \(r.err.trimmed.cut(200))") }
-            tree = r.out.trimmed
+    /// The files as they are now, uncommitted and untracked ones included, as a git tree. What the owner told git to leave alone
+    /// (`update-index --assume-unchanged`) is left out, as it is from a commit, unless `everything` is set.
+    static func tree(_ cwd: String, everything: Bool = false) throws -> String {
+        try index(cwd) { index, git in
+            let own = run(cwd, "rev-parse", "--path-format=absolute", "--git-path", "index")
+            if everything { try git(run(cwd, "rev-parse", "-q", "--verify", "HEAD").isEmpty ? ["read-tree", "--empty"] : ["read-tree", "HEAD"], nil) }
+            // The copy keeps the time of the original: git compares it with a file's to tell whether the file may have changed since.
+            else if Files.exists(own) { try FileManager.default.copyItem(atPath: own, toPath: index) }
+            try git(["add", "-A"], nil)
         }
-        return tree
+    }
+
+    /// The tree of `tree`, a commit or a tree, with these paths as `other` has them. A path that `other` does not have goes.
+    static func tree(_ cwd: String, _ tree: String, _ paths: Set<String>, from other: String) throws -> String {
+        let paths = paths.intersection(differ(cwd, tree, other))                 // git refuses a path that neither of them has
+        if paths.isEmpty { return run(cwd, "rev-parse", tree + "^{tree}") }
+        return try index(cwd) { _, git in
+            try git(["read-tree", tree], nil)
+            try git(["--literal-pathspecs", "restore", "--staged", "--source=\(other)", "--pathspec-from-file=-", "--pathspec-file-nul"], paths.joined(separator: "\0"))
+        }
+    }
+
+    /// Run `body` with git minding everything, also what the owner told it to leave alone. Git refuses to reset such a file when it was
+    /// edited, or takes the edit away without a word.
+    static func mindingEverything(_ cwd: String, _ body: () throws -> Void) throws {
+        // "h path": assume-unchanged, "S path": skip-worktree. One that is not there is outside a sparse checkout and stays so.
+        let marked = names(cwd, "ls-files", "-v").filter { $0.first!.isLowercase || $0.first! == "S" }.map { (mark: $0.first!, path: String($0.dropFirst(2))) }
+            .filter { Files.exists(Files.join(cwd, $0.path)) }
+        let alone = [("assume-unchanged", marked.filter { $0.mark.isLowercase }.map(\.path)), ("skip-worktree", marked.filter { "Ss".contains($0.mark) }.map(\.path))]
+        func mark(_ option: String, _ paths: [String]) { if !paths.isEmpty { Sh.run(["git", "-C", cwd, "update-index", option, "-z", "--stdin"], input: paths.joined(separator: "\0")) } }
+        for (flag, paths) in alone { mark("--no-" + flag, paths) }
+        defer {
+            let tracked = Set(names(cwd, "ls-files"))
+            for (flag, paths) in alone { mark("--" + flag, paths.filter(tracked.contains)) }
+        }
+        try body()
+    }
+
+    /// The tree that `fill` makes in an index of its own. The checkout and the owner's index stay untouched.
+    private static func index(_ cwd: String, _ fill: (_ index: String, _ git: (_ args: [String], _ input: String?) throws -> Void) throws -> Void) throws -> String {
+        let index = Files.join(NSTemporaryDirectory(), "gs-index-\(randomHex(8))")
+        defer { for f in [index, index + ".lock"] { unlink(f) } }
+        let env = ProcessInfo.processInfo.environment.merging(["GIT_INDEX_FILE": index]) { $1 }
+        var out = ""
+        func git(_ args: [String], _ input: String?) throws {
+            let r = Sh.run(["git", "-C", cwd] + args, env: env, input: input)
+            guard r.ok else { throw StudioError.runtime("git \(args[0]): \(r.err.trimmed.cut(200))") }
+            out = r.out.trimmed
+        }
+        try fill(index, git)
+        try git(["write-tree"], nil)
+        return out
     }
 
     /// `tree` as a commit on top of HEAD that no branch has yet.
-    static func snapshot(_ cwd: String, _ message: String) throws -> String {
+    static func snapshot(_ cwd: String, _ message: String, _ tree: String) throws -> String {
         let head = run(cwd, "rev-parse", "-q", "--verify", "HEAD")
-        let r = Sh.run(["git", "-C", cwd, "commit-tree", try tree(cwd)] + (head.isEmpty ? [] : ["-p", head]) + ["-m", message])
+        let r = Sh.run(["git", "-C", cwd, "commit-tree", tree] + (head.isEmpty ? [] : ["-p", head]) + ["-m", message])
         guard r.ok else { throw StudioError.runtime("git commit-tree: \(r.err.trimmed.cut(200))") }
         return r.out.trimmed
     }

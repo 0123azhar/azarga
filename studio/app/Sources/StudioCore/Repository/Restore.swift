@@ -32,7 +32,11 @@ public enum Restore {
     public static func save(repo: String, note: String = "", auto: Bool = false, push: Bool = false, withApp: Bool = true) throws -> JSON {
         let root = try gitRoot(repo)
         let name = fmtTime(now(), "yyyyMMdd-HHmmss") + "-" + randomHex(2)
-        let commit = try Git.snapshot(root, "restore point \(name)" + (note.isEmpty ? "" : ": \(note)")), tag = "restore/\(name)"
+        let message = "restore point \(name)" + (note.isEmpty ? "" : ": \(note)"), tag = "restore/\(name)"
+        // Going back also replaces what the owner told git to leave alone, so the point has it. Often it is a password or a server:
+        // that part does not leave this Mac.
+        let all = try Git.tree(root, everything: true), open = push ? try Git.tree(root) : all
+        let commit = try Git.snapshot(root, message, all)
         try Git.check(root, "tag", tag, commit)
 
         let d = Files.join(dir(), name), appCopy = Files.join(d, "Game Studio.app"), dataCopy = Files.join(d, "studio.db")
@@ -45,11 +49,11 @@ public enum Restore {
         if withApp, Files.exists(installedApp()) { keep("app", appCopy, Sh.run(["ditto", installedApp(), appCopy]).ok) }
         keep("data", dataCopy, (try? DB.x("VACUUM INTO ?", dataCopy)) != nil)
         if let c = Files.read(Files.join(Config.home(), "config.json")) { try Files.write(Files.join(d, "config.json"), c); saved.append("config") }
-        var pushed = false
-        if push { pushed = Sh.run(["git", "-C", root, "push", "-q", "origin", "refs/tags/\(tag)"]).ok }
-        let meta: JSON = ["name": J(name), "note": J(note), "repo": J(root), "tag": J(tag), "commit": J(commit),
+        let sent = push ? Sh.run(["git", "-C", root, "push", "-q", "origin", "\(open == all ? commit : try Git.snapshot(root, message, open)):refs/tags/\(tag)"]) : nil
+        var meta: JSON = ["name": J(name), "note": J(note), "repo": J(root), "tag": J(tag), "commit": J(commit),
                           "branch": J(Git.run(root, "branch", "--show-current")), "head": J(Git.run(root, "rev-parse", "-q", "--verify", "--short", "HEAD")),
-                          "dirty": .bool(!Git.changed(root).isEmpty), "auto": .bool(auto), "saved": J(saved), "pushed": .bool(pushed), "at": .double(now())]
+                          "dirty": .bool(!Git.changed(root).isEmpty), "auto": .bool(auto), "saved": J(saved), "pushed": .bool(sent?.ok ?? false), "at": .double(now())]
+        if let sent, !sent.ok { meta["push_error"] = J(sent.err.trimmed.cut(200)) }
         try Files.write(Files.join(d, "meta.json"), meta.dump(indent: 1))
         _ = try? DB.audit("restore.saved", project: nil, ["name": J(name), "repo": J(root), "auto": .bool(auto)])
         if auto { prune(root) }
@@ -162,9 +166,11 @@ public enum Restore {
         var done: [String] = ["current state saved as \(before["name"].s) (restore it to undo)"]
         if code {
             let branch = m["branch"].s
-            if !branch.isEmpty, Git.run(repo, "branch", "--show-current") != branch { try Git.check(repo, "checkout", "-q", branch) }
-            try Git.check(repo, "reset", "-q", "--hard", m["commit"].s)
-            if !m["head"].s.isEmpty { try Git.check(repo, "reset", "-q", "--mixed", "HEAD~1") }  // snapshot's own commit → uncommitted edits again
+            try Git.mindingEverything(repo) {                                                      // -f and --hard: `before` has it all
+                if !branch.isEmpty, Git.run(repo, "branch", "--show-current") != branch { try Git.check(repo, "checkout", "-q", "-f", branch) }
+                try Git.check(repo, "reset", "-q", "--hard", m["commit"].s)
+                if !m["head"].s.isEmpty { try Git.check(repo, "reset", "-q", "--mixed", "HEAD~1") }  // snapshot's own commit → uncommitted edits again
+            }
             done.append("code: \(repo) at \(m["head"].s.isEmpty ? m["commit"].s : m["head"].s)\(m["dirty"].truthy ? " + uncommitted edits" : "")")
         }
         if app {

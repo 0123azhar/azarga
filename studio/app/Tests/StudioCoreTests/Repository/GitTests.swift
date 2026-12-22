@@ -36,10 +36,29 @@ final class GitRevertTests: Base {
         // An edit within the second in which git wrote its index, with the same size: only the time of the index gives it away.
         try FileManager.default.setAttributes([.modificationDate: before], ofItemAtPath: index)
         try put("a.txt", "2", at: before)
-        let head = Git.head(repo), saved = try Git.snapshot(repo, "saved")
+        let head = Git.head(repo), saved = try Git.snapshot(repo, "saved", try Git.tree(repo))
         XCTAssertEqual(["a.txt", "local.cfg", "staged.txt", "new.txt"].map { Git.run(repo, "show", "\(saved):\($0)") }, ["2", "example", "s", "n"])
+        XCTAssertEqual(Git.run(repo, "show", try Git.tree(repo, everything: true) + ":local.cfg"), "secret")
         XCTAssertEqual(Git.head(repo), head)
         XCTAssertEqual(Set(Git.changed(repo)), ["a.txt", "staged.txt", "new.txt"])
         XCTAssertEqual(Git.run(repo, "diff", "--cached", "--name-only"), "staged.txt")     // the owner's index is as it was
+    }
+
+    func testATreeTakesSomePathsFromAnotherOne() throws {
+        let repo = try gitRepo()
+        func put(_ name: String, _ text: String) throws { try Files.write(Files.join(repo, name), text) }
+        try put("A*.md", "1"); try put("Ab.md", "1"); try put("dir/in.txt", "1"); try put("gone.txt", "1")
+        let old = try Git.tree(repo)
+        try put("A*.md", "2"); try put("Ab.md", "2"); try put("Übersicht.txt", "2")
+        for f in ["dir", "gone.txt"] { try FileManager.default.removeItem(atPath: Files.join(repo, f)) }
+        try put("dir", "a file now")
+        let new = try Git.tree(repo)
+        XCTAssertEqual(try Git.tree(repo, new, ["A*.md", "dir", "dir/in.txt", "gone.txt", "Übersicht.txt", "nowhere.txt"], from: old), try {       // Ab.md stays as it is in `new`
+            try put("A*.md", "1"); try put("gone.txt", "1")
+            for f in ["dir", "Übersicht.txt"] { try FileManager.default.removeItem(atPath: Files.join(repo, f)) }
+            try put("dir/in.txt", "1")
+            return try Git.tree(repo)
+        }())
+        XCTAssertEqual(try Git.tree(repo, Git.snapshot(repo, "new", new), ["Ab.txt"], from: old), new)
     }
 }

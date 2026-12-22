@@ -115,9 +115,12 @@ public final class Scheduler {
                 if let p = try? DB.project(project), Restore.isSelf(p["repo"].s) {   // the studio improving itself: guard rail first
                     _ = try? Restore.save(repo: p["repo"].s, note: "before work #\(workId)", auto: true)
                 }
-                _ = try? Sync.run(project, .save, haveLease: true)   // never leave edits stranded: commit leftovers (undoable)
-                _ = try? Sync.run(project, .ff, haveLease: true)     // pick up the owner's new commits when the studio branch is only behind
-                if let p = try DB.project(project) { try OwnerEdits.keep(p, work: workId) }
+                if let p = try DB.project(project) {
+                    // Never leave edits stranded: commit leftovers (undoable). What this item left half-finished it goes on with.
+                    if !OwnerEdits.goesOn(p, work: workId) { _ = try? Sync.run(project, .save, haveLease: true) }
+                    _ = try? Sync.run(project, .ff, haveLease: true)     // pick up the owner's new commits when the studio branch is only behind
+                    try OwnerEdits.begin(p, work: workId)
+                }
                 try runner(workId)
                 try DB.workSet(workId, ["state": "done", "last_result": "done", "next_action": "", "blocker": ""])
                 Scheduler.resolveFailures(workId)
@@ -174,6 +177,7 @@ public final class Scheduler {
         } catch {
             try? FileHandle.standardError.write(contentsOf: Data("studio: could not record the outcome of work \(workId): \(error)\n".utf8))
         }
+        if let p = (try? DB.project(project)) ?? nil { OwnerEdits.end(p, work: workId) }
         _ = try? DB.leaseRelease("repo:\(project)", "work:\(workId)")
         _ = try? DB.x("UPDATE projects SET served=? WHERE slug=?", clock(), project)
     }

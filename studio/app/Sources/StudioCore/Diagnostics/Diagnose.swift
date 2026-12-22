@@ -9,10 +9,10 @@ extension AppState {
         let t = now(), st = w["state"].s, nb = w["not_before"].dbl, slug = w["project"].s
         let appState = try DB.project(slug)?["state"].s ?? "missing"
         let sched = Scheduler.isRunning(), paused = try DB.kvGet("paused_all").truthy
-        var providers: JSON = [:], free: [String] = []
+        var providers: JSON = [:]
+        let free = try Quota.room().lifts                        // only those: another one with room could not take this work
         for p in Providers.names() {
             let s = try Quota.providerState(p)
-            if s["eligible"].truthy { free.append(p) }
             providers[p] = ["eligible": s["eligible"], "reason": s["reason"], "until": J(fmtTime(s["until"].optDbl, "EEE HH:mm"))]
         }
         let lease = try DB.one("SELECT holder, expires FROM leases WHERE resource=? AND expires>?", "repo:\(slug)", t)
