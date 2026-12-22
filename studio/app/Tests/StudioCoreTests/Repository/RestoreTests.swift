@@ -59,9 +59,10 @@ final class RestoreTests: Base {
     }
 
     /// A restore point with edits to files that the owner told git to leave alone; one of them they deleted. After it, more edits on
-    /// another branch.
-    private func leftAlone() throws -> (repo: String, point: String, state: () -> [String]) {
+    /// another branch. `first` is a point from before the files.
+    private func leftAlone() throws -> (repo: String, first: String, point: String, state: () -> [String]) {
         let repo = try gitRepo(), files = ["a.txt", "assumed.cfg", "skipped \"é\".cfg", "unused.cfg"]
+        let first = try Restore.save(repo: repo, withApp: false)["name"].s
         func put(_ texts: String...) throws { for (f, t) in zip(files, texts) { try Files.write(Files.join(repo, f), t) } }
         try put("1", "example", "example", "example")
         checkedGit(repo, "add", "."); checkedGit(repo, "commit", "-qm", "a")
@@ -72,23 +73,37 @@ final class RestoreTests: Base {
         checkedGit(repo, "checkout", "-qb", "other")
         try put("2", "my server", "my key"); checkedGit(repo, "commit", "-qam", "b")
         try put("3", "new server", "new key")
-        return (repo, point, { files.map { Files.read(Files.join(repo, $0)) ?? "" } + Git.changed(repo) + Git.names(repo, "ls-files", "-v").map { String($0.prefix(1)) } })
+        return (repo, first, point, { files.map { Files.read(Files.join(repo, $0)) ?? "" } + Git.changed(repo) + Git.names(repo, "ls-files", "-v").map { String($0.prefix(1)) } })
     }
 
     // Git refused to go back over such an edit, so the point was of no use, or took it away without a word.
     func testGoingBackCoversFilesThatGitWasToldToLeaveAlone() throws {
-        let (repo, point, state) = try leftAlone(), before = state()
+        let (repo, first, point, state) = try leftAlone(), before = state()
         XCTAssertEqual(before, ["3", "new server", "new key", "", "a.txt", "H", "h", "S", "S"])
         _ = try Restore.restore(point, app: false)
         XCTAssertEqual(state(), ["1", "my server", "my key", "", "H", "h", "S", "S"])
         XCTAssertNotEqual(Git.run(repo, "branch", "--show-current"), "other")
         _ = try Restore.restore(try XCTUnwrap(Restore.list().first { $0["note"].s.hasPrefix("before restoring") })["name"].s, app: false)
         XCTAssertEqual(state(), before)
+        _ = try Restore.restore(first, app: false)                                      // there the files do not exist, so git has nothing to mark
+        XCTAssertEqual(state(), ["", "", "", ""])
+        _ = try Restore.restore(point, app: false)
+        XCTAssertEqual(state().prefix(3) + state().suffix(4), ["1", "my server", "my key", "H", "h", "S", "H"])     // the deleted one is back, as committed
+        XCTAssertEqual(Git.changed(repo), [])
+    }
+
+    func testAPointWithSuchFilesFollowsAMovedFolder() throws {
+        let (repo, _, point, _) = try leftAlone(), new = Files.join(tmp, "moved")
+        try FileManager.default.moveItem(atPath: repo, toPath: new)
+        Restore.moved(from: repo, to: new)
+        XCTAssertEqual(Set(Restore.list().map { $0["repo"].s }), [new])
+        _ = try Restore.restore(point, app: false)
+        XCTAssertEqual(Files.read(Files.join(new, "assumed.cfg")), "my server")
     }
 
     // Such an edit is often a password or a server. The point keeps it, but not in its tag: `--push` and `git push --tags` send that.
     func testATagLeavesOutWhatGitWasToldToLeaveAlone() throws {
-        let (repo, _, _) = try leftAlone(), origin = Files.join(tmp, "origin.git"), files = ["a.txt", "assumed.cfg", "skipped \"é\".cfg", "unused.cfg"]
+        let (repo, _, _, _) = try leftAlone(), origin = Files.join(tmp, "origin.git"), files = ["a.txt", "assumed.cfg", "skipped \"é\".cfg", "unused.cfg"]
         checkedGit(tmp, "init", "-q", "--bare", origin); checkedGit(repo, "remote", "add", "origin", origin)
         let m = try Restore.save(repo: repo, push: true, withApp: false), tag = m["tag"].s
         XCTAssertTrue(m["pushed"].truthy)
@@ -104,7 +119,7 @@ final class RestoreTests: Base {
     }
 
     func testRecoveryScriptCoversFilesThatGitWasToldToLeaveAlone() throws {
-        let (repo, point, state) = try leftAlone(), run = try recovery().run
+        let (repo, first, point, state) = try leftAlone(), run = try recovery().run
         try Files.write(Files.join(repo, "later.cfg"), "example"); checkedGit(repo, "add", "later.cfg"); checkedGit(repo, "commit", "-qm", "later", "later.cfg")
         checkedGit(repo, "update-index", "--assume-unchanged", "later.cfg")            // the point does not know this one
         try Files.write(Files.join(repo, "later.cfg"), "my password")
@@ -114,14 +129,18 @@ final class RestoreTests: Base {
         XCTAssertEqual(Git.run(repo, "tag", "--list", "restore/manual-*"), "")         // tags get pushed
         let kept = Git.run(repo, "for-each-ref", "--format=%(refname)", "refs/studio-restore/manual-*")
         XCTAssertEqual(["a.txt", "assumed.cfg", "skipped \"é\".cfg", "later.cfg"].map { Git.run(repo, "show", "\(kept):\($0)") }, ["3", "new server", "new key", "my password"])
+        XCTAssertTrue(run(first, "--code").ok)
+        XCTAssertEqual(state(), ["", "", "", ""])
+        XCTAssertTrue(run(point, "--code").ok)
+        XCTAssertEqual(state(), ["1", "my server", "my key", "example", "H", "h", "S", "H"])
         try Files.write(Files.join(repo, ".git/index.lock"), "")                       // another git is busy: the script stops before it changes anything
         XCTAssertFalse(run(point, "--code").ok)
         try FileManager.default.removeItem(atPath: Files.join(repo, ".git/index.lock"))
-        XCTAssertEqual(state(), ["1", "my server", "my key", "", "H", "h", "S", "S"])
+        XCTAssertEqual(state(), ["1", "my server", "my key", "example", "H", "h", "S", "H"])
         // It fails half-way, here because the branch is gone. The edits must still be left alone, or the next commit would have them.
         checkedGit(repo, "branch", "-m", "renamed"); checkedGit(repo, "checkout", "-q", "-f", "other")
         XCTAssertFalse(run(point, "--code").ok)
-        XCTAssertEqual(Git.names(repo, "ls-files", "-v").map { String($0.prefix(1)) }, ["H", "h", "H", "S", "S"])          // H: later.cfg is new here
+        XCTAssertEqual(Git.names(repo, "ls-files", "-v").map { String($0.prefix(1)) }, ["H", "h", "H", "S", "H"])          // later.cfg, the third, is new here
     }
 
     /// A repo with one commit and a restore point that holds the marker "saved"; then enough later writes to move the

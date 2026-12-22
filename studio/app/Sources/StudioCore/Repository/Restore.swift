@@ -55,6 +55,7 @@ public enum Restore {
                           "branch": J(Git.run(root, "branch", "--show-current")), "head": J(Git.run(root, "rev-parse", "-q", "--verify", "--short", "HEAD")),
                           "dirty": .bool(!Git.changed(root).isEmpty), "auto": .bool(auto), "saved": J(saved), "pushed": .bool(sent?.ok ?? false), "at": .double(now())]
         if let sent, !sent.ok { meta["push_error"] = J(sent.err.trimmed.cut(200)) }
+        for (flag, paths) in Git.leftAlone(root) where !paths.isEmpty { meta["left_alone"][flag] = J(paths.joined(separator: "\n")) }    // one text: restore_app.sh reads it
         try Files.write(Files.join(d, "meta.json"), meta.dump(indent: 1))
         _ = try? DB.audit("restore.saved", project: nil, ["name": J(name), "repo": J(root), "auto": .bool(auto)])
         if auto { prune(root) }
@@ -67,10 +68,10 @@ public enum Restore {
     }
 
     /// The points of a repository that moved name its new place, so they can still be restored (restore_app.sh reads the same file).
-    /// They are the points whose commit is tagged in it; one that names another folder that is still there belongs to that one.
+    /// They are the points whose commit has its ref in it; one that names another folder that is still there belongs to that one.
     static func moved(from old: String, to new: String) {
         for var m in list() where !Files.isDir(m["repo"].s) || Files.resolve(m["repo"].s) == Files.resolve(old) {
-            guard Git.run(new, "rev-parse", "-q", "--verify", "refs/tags/" + m["tag"].s) == m["commit"].s else { continue }
+            guard !Git.run(new, "for-each-ref", "--points-at", m["commit"].s, "refs/tags/restore", "refs/studio-restore").isEmpty else { continue }
             m["repo"] = J(new)
             _ = try? Files.write(Files.join(dir(), m["name"].s, "meta.json"), m.dump(indent: 1))
         }
@@ -175,6 +176,7 @@ public enum Restore {
                 try Git.check(repo, "reset", "-q", "--hard", m["commit"].s)
                 if !m["head"].s.isEmpty { try Git.check(repo, "reset", "-q", "--mixed", "HEAD~1") }  // snapshot's own commit → uncommitted edits again
             }
+            Git.leaveAlone(repo, m["left_alone"].obj.map { ($0.key, $0.value.s.components(separatedBy: "\n")) })        // also what is not tracked now
             done.append("code: \(repo) at \(m["head"].s.isEmpty ? m["commit"].s : m["head"].s)\(m["dirty"].truthy ? " + uncommitted edits" : "")")
         }
         if app {

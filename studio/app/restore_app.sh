@@ -51,11 +51,11 @@ if [ "$CODE" = 1 ]; then
   [ -n "$REPO" ] && [ -n "$COMMIT" ] || { echo "FAIL: $NAME has no code snapshot"; exit 1; }
   # Git refuses to reset an edited file that it was told to leave alone (h: assume-unchanged, S: skip-worktree), so it minds them for now.
   # However this ends, they are left alone again: such an edit is often a password, and must not end up in the next commit.
-  # One that is not there was removed on purpose or is outside a sparse checkout. Git marks nothing if it does not know one of the files.
+  # One that is not there was removed on purpose or is outside a sparse checkout. Git marks nothing if it is given a file that it does not track.
   export LC_ALL=C                                                                    # file names are bytes to tr, sed and grep
   files() { git -C "$REPO" ls-files -z "$@" | tr '\0' '\n'; }
   marked() { files -v | sed -n "s/^$1 //p" | while IFS= read -r f; do if [ -e "$REPO/$f" ]; then printf '%s\n' "$f"; fi; done; }
-  mark() { if [ -n "$2" ]; then files | grep -Fx -e "$2" | tr '\n' '\0' | git -C "$REPO" update-index "$1" -z --stdin; fi; }
+  mark() { if [ -n "$2" ]; then files | { grep -Fx -e "$2" || true; } | tr '\n' '\0' | git -C "$REPO" update-index "$1" -z --stdin; fi; }
   ALONE="$(marked '[hs]')"; SKIPPED="$(marked '[Ss]')"
   trap 'mark --assume-unchanged "$ALONE" || true; mark --skip-worktree "$SKIPPED" || true; [ "$DATA" = 0 ] || drop_new' EXIT
   mark --no-assume-unchanged "$ALONE"; mark --no-skip-worktree "$SKIPPED"
@@ -67,6 +67,7 @@ if [ "$CODE" = 1 ]; then
   [ -n "$BRANCH" ] && git -C "$REPO" checkout -q "$BRANCH"
   git -C "$REPO" reset -q --hard "$COMMIT"
   [ -n "$HEAD0" ] && git -C "$REPO" reset -q --mixed HEAD~1
+  for flag in assume-unchanged skip-worktree; do mark "--$flag" "$(meta "$NAME" "left_alone.$flag")"; done                  # also what is not tracked now
   echo "code: $REPO is back at $NAME (what was there is kept as $KEPT)"
 fi
 if [ "$DATA" = 1 ]; then

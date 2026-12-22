@@ -117,7 +117,7 @@ public final class Scheduler {
                 }
                 if let p = try DB.project(project) {
                     // Never leave edits stranded: commit leftovers (undoable). What this item left half-finished it goes on with.
-                    if !OwnerEdits.goesOn(p, work: workId) { _ = try? Sync.run(project, .save, haveLease: true) }
+                    if try !OwnerEdits.goesOn(p, work: workId) { _ = try? Sync.run(project, .save, haveLease: true) }
                     _ = try? Sync.run(project, .ff, haveLease: true)     // pick up the owner's new commits when the studio branch is only behind
                     try OwnerEdits.begin(p, work: workId)
                 }

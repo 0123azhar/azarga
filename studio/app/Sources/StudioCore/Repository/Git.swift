@@ -95,7 +95,7 @@ public enum Git {
 
     /// The files that the owner told git to leave alone, per flag. One that is not there stays out of it, because its owner removed it or
     /// it is outside a sparse checkout: without the flag git would take it for deleted.
-    private static func leftAlone(_ cwd: String) -> [(flag: String, paths: [String])] {
+    static func leftAlone(_ cwd: String) -> [(flag: String, paths: [String])] {
         // "h path": assume-unchanged, "S path": skip-worktree, "s path": both
         let marked = names(cwd, "ls-files", "-v").filter { $0.first!.isLowercase || $0.first! == "S" }.map { (mark: $0.first!, path: String($0.dropFirst(2))) }
             .filter { Files.exists(Files.join(cwd, $0.path)) }
@@ -106,13 +106,19 @@ public enum Git {
     /// edited, or takes the edit away without a word.
     static func mindingEverything(_ cwd: String, _ body: () throws -> Void) throws {
         let alone = leftAlone(cwd)
-        func mark(_ option: String, _ paths: [String]) { if !paths.isEmpty { Sh.run(["git", "-C", cwd, "update-index", option, "-z", "--stdin"], input: paths.joined(separator: "\0")) } }
-        for (flag, paths) in alone { mark("--no-" + flag, paths) }
-        defer {
-            let tracked = Set(names(cwd, "ls-files"))
-            for (flag, paths) in alone { mark("--" + flag, paths.filter(tracked.contains)) }
-        }
+        for (flag, paths) in alone { mark(cwd, "--no-" + flag, paths) }
+        defer { leaveAlone(cwd, alone) }
         try body()
+    }
+
+    /// Tell git to leave these files alone, as far as it tracks them.
+    static func leaveAlone(_ cwd: String, _ alone: [(flag: String, paths: [String])]) {
+        let tracked = Set(names(cwd, "ls-files"))
+        for (flag, paths) in alone { mark(cwd, "--" + flag, paths.filter(tracked.contains)) }
+    }
+
+    private static func mark(_ cwd: String, _ option: String, _ paths: [String]) {
+        if !paths.isEmpty { Sh.run(["git", "-C", cwd, "update-index", option, "-z", "--stdin"], input: paths.joined(separator: "\0")) }
     }
 
     /// The tree that `fill` makes in an index of its own. The checkout and the owner's index stay untouched.

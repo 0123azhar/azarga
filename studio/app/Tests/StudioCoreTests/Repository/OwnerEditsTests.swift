@@ -226,6 +226,17 @@ final class OwnerEditsTests: WorkflowBase {
         try run { [self] in XCTAssertEqual(try OwnerEdits.changed(p, work: w), ["App/Half.swift"]) }
     }
 
+    // An item whose start cannot be looked up must not count as one without a start: then every file that is not committed is the agent's.
+    func testNothingIsUndoneWhenTheStartCannotBeLookedUp() throws {
+        let w = try Projects.enqueue(slug, "feature", "Add a timer")
+        try OwnerEdits.begin(p, work: w)
+        try DB.x("ALTER TABLE work RENAME TO away")
+        defer { _ = try? DB.x("ALTER TABLE away RENAME TO work") }
+        XCTAssertThrowsError(try OwnerEdits.changed(p, work: w))
+        XCTAssertThrowsError(try OwnerEdits.undo(p, ["NOTES.md"], work: w))
+        assertOwnersFilesStand()
+    }
+
     // Nothing can tell later what was the agent's when git could not save what a run left. An undo must not take the owner's edits along.
     func testWhatCannotBeSavedAfterARunCountsAsTheOwners() throws {
         let w = try Projects.enqueue(slug, "feature", "Add a timer"), nested = Files.join(repo, "nested")
@@ -253,7 +264,7 @@ final class OwnerEditsTests: WorkflowBase {
             try Workflow.save(w, "", ["work_id": .int(w), "project": J(slug), "blocked": "checks still failing"])
             throw StudioError.blocked("checks still failing")
         }
-        XCTAssertFalse(OwnerEdits.goesOn(p, work: w))
+        XCTAssertFalse(try OwnerEdits.goesOn(p, work: w))
         try run { [self] in XCTAssertEqual(try OwnerEdits.changed(p, work: w), []) }
     }
 
