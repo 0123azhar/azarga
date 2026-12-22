@@ -35,7 +35,7 @@ studio/app/check.sh toolkit   # plugin scripts, Python tests, scaffolding and th
 studio/app/check.sh local     # SwilChain's tests, then Studio against ../swilchain-public (when you change both)
 ```
 
-Each check prints a single `OK:` or `FAIL:` line. On failure the full log is in `$TMPDIR/gs-check-<mode>.log`. To try a change in the running app, see the [quickstart](README.md#quickstart).
+The first and last also fail on a compiler warning in Studio's own code. Each check prints a single `OK:` or `FAIL:` line. On failure the full log is in `$TMPDIR/gs-check-<mode>.log`. In VS Code the same checks are tasks (**Terminal > Run Task**), and the **Testing** view runs single tests. To try a change in the running app, see the [quickstart](README.md#quickstart).
 
 ## Making a change
 

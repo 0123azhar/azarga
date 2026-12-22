@@ -183,6 +183,8 @@ studio/app/build_app.sh --package                  # universal DMG in studio/app
 GAME_STUDIO_HOME=$(mktemp -d) studio/app/.build/debug/studio soak --seconds 28800   # overnight soak (Sim only)
 ```
 
+In VS Code, install the recommended extensions when it offers them. ⇧⌘B builds Studio, and **Terminal > Run Task > Check everything before a pull request** runs the pinned and toolkit checks at the same time. Compiler errors and failed tests appear in the Problems panel. The **Testing** view runs and debugs single tests and shows their coverage: Studio's Swift tests and the toolkit's Python tests.
+
 For an interactive run, open **Run and Debug**, choose **Debug StudioApp (game-producer/studio/app)** for the Mac app or **Debug studio (game-producer/studio/app)** for the CLI, and press **F5**. These configurations build the selected executable first. Leave `SWILCHAIN_PATH` unset when starting VS Code for normal pinned development.
 
 The installed-model reference test is opt-in. Set `STUDIO_TEST_EMBED_MODEL` to a directory containing the model, vocabulary and reference `info.json` to include it in a check.

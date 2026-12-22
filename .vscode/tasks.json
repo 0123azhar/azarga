@@ -1,8 +1,19 @@
 {
-	// The same commands as in Terminal (studio/README.md, "Developing the studio"). The local task finds
-	// ../swilchain or ../swilchain-public itself (check.sh local); the pinned task removes SWILCHAIN_PATH so Studio builds against Package.resolved even if VS Code inherited one.
+	// The same commands as in Terminal (studio/README.md, "Developing the studio"); build: ⇧⌘B. Compiler errors and failed tests
+	// appear in the Problems panel. The local task finds ../swilchain or ../swilchain-public itself (check.sh local). The other
+	// Studio tasks remove SWILCHAIN_PATH, so they build against Package.resolved even if VS Code inherited one.
 	"version": "2.0.0",
 	"tasks": [
+		{
+			"label": "Build Studio",
+			"detail": "The app, the CLI and the tests, against the pinned SwilChain release",
+			"type": "process",
+			"command": "/usr/bin/env",
+			"args": ["-u", "SWILCHAIN_PATH", "swift", "build", "--build-tests", "--disable-automatic-resolution"],
+			"options": { "cwd": "${workspaceFolder}/studio/app" },
+			"group": { "kind": "build", "isDefault": true },
+			"problemMatcher": "$swiftc"
+		},
 		{
 			"label": "Test with local SwilChain",
 			"detail": "SwilChain tests in ../swilchain or ../swilchain-public, then Studio tests built against that checkout (Package.resolved must stay unchanged)",
@@ -11,7 +22,7 @@
 			"args": ["local"],
 			"options": { "cwd": "${workspaceFolder}" },
 			"group": "test",
-			"problemMatcher": []
+			"problemMatcher": "$swiftc"
 		},
 		{
 			"label": "Verify pinned release",
@@ -20,8 +31,35 @@
 			"command": "/usr/bin/env",
 			"args": ["-u", "SWILCHAIN_PATH", "${workspaceFolder}/studio/app/check.sh", "pinned"],
 			"options": { "cwd": "${workspaceFolder}" },
+			"group": { "kind": "test", "isDefault": true },
+			"problemMatcher": "$swiftc"
+		},
+		{
+			"label": "Verify the toolkit",
+			"detail": "Plugin scripts, Python tests, scaffolding and the Codex install, in a disposable home",
+			"type": "process",
+			"command": "${workspaceFolder}/studio/app/check.sh",
+			"args": ["toolkit"],
+			"options": { "cwd": "${workspaceFolder}" },
 			"group": "test",
 			"problemMatcher": []
+		},
+		{
+			"label": "Check everything before a pull request",
+			"detail": "Verify pinned release and Verify the toolkit, at the same time",
+			"dependsOn": ["Verify pinned release", "Verify the toolkit"],
+			"group": "test",
+			"problemMatcher": []
+		},
+		{
+			"label": "Build the app",
+			"detail": "Game Studio.app in studio/app/dist, against the pinned release; the installed app stays as it is",
+			"type": "process",
+			"command": "/usr/bin/env",
+			"args": ["-u", "SWILCHAIN_PATH", "${workspaceFolder}/studio/app/build_app.sh"],
+			"options": { "cwd": "${workspaceFolder}" },
+			"group": "build",
+			"problemMatcher": "$swiftc"
 		}
 	]
 }
