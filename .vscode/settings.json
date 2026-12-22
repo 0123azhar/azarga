@@ -4,9 +4,6 @@
 	},
 	"markdown.preview.doubleClickToSwitchToEditor": true,
 	"swift.searchSubfoldersForPackages": true,
-	"github-actions.workflows.pinned.workflows": [
-		".github/workflows/release.yml"
-	],
 	// Single tests run, debug and show coverage in the Testing view: Studio's through the Swift extension, the toolkit's through
 	// the Python extension. Both use temporary homes, never ~/.game-studio. The full checks are tasks (tasks.json).
 	"swift.excludeFromCodeCoverage": ["studio/app/Tests"],

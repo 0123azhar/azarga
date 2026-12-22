@@ -18,7 +18,7 @@ swift build -c release                     # the `studio` command line: .build/r
 
 ### Builds and releases are local
 
-Tests, the app and the shareable DMG are built on this Mac (`app/check.sh`, `app/build_app.sh`). GitHub only hosts the Git repository: the workflows in `.github/workflows/` start only by hand, and none has secrets. `build_app.sh --package` signs with a Developer ID certificate when the keychain has one and notarizes when `STUDIO_NOTARY_PROFILE` names a `notarytool` keychain profile; without them the build is ad-hoc signed, and the other Mac opens it once via System Settings > Privacy & Security > Open Anyway.
+Tests, the app and the shareable DMG are built on this Mac (`app/check.sh`, `app/build_app.sh`). GitHub only hosts the Git repository; there are no GitHub Actions workflows. `build_app.sh --package` signs with a Developer ID certificate when the keychain has one and notarizes when `STUDIO_NOTARY_PROFILE` names a `notarytool` keychain profile; without them the build is ad-hoc signed, and the other Mac opens it once via System Settings > Privacy & Security > Open Anyway.
 
 State lives in `$GAME_STUDIO_HOME/studio/` (default `~/.game-studio/studio/`): `studio.db` (WAL; workflow checkpoints in table `wf`), `config.json` (overrides only), `outbox.md` (notifications and approval codes, mode 600), `worktrees/`, `workspaces/`, `artifacts/`.
 

@@ -531,7 +531,7 @@ update the next-step pointer at the top and commit on its branch. Preserve the g
     to the studio's self-build and self-test unless `SWILCHAIN_PATH` is set; `build_app.sh` and `check.sh` do the same.
     `Resources/commit` keeps its format (the app compares it with HEAD) plus ` + local SwilChain`; `Resources/swilchain` holds the
     version. Deviation from the plan: no Actions cache or token secret. At the owner's request everything runs on the Mac
-    (`studio/app/check.sh local | pinned | toolkit`) and the workflows start only by hand. Verified: clean build with an empty SwiftPM cache
+    (`studio/app/check.sh local | pinned | toolkit`) and the workflows start only by hand (deleted on 2026-12-22). Verified: clean build with an empty SwiftPM cache
     (authenticated fetch, no credentials in the log); local override leaves `Package.resolved` unchanged; a fresh worktree with git
     blocked from GitHub builds the QA app and StudioApp and passes 453 tests from the warm cache; SwilChain 51 and Studio 453 tests
     (2 skips) pinned and local; toolkit checks; universal DMG (arm64 + x86_64, minimum macOS 14.0, ad-hoc signed, not notarized).
