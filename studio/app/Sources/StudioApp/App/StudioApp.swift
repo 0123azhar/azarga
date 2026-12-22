@@ -10,6 +10,8 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Opens the main window; set by the always-alive menu bar item, since SwiftUI's openWindow is only reachable from a view.
     static var openMain: (() -> Void)?
+    /// The files with an edit that is not saved; set in the same place.
+    static var unsavedEdits: (() -> [FileEditor])?
 
     /// `studio ui` / Dock click while running with the window closed: bring the window back instead of doing nothing.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -30,6 +32,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }   // stays in the menu bar
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { Self.settleEdits() ? .terminateNow : .terminateCancel }
+
+    /// Ask what happens to edits in the Files tab before they are lost. False: the app has to stay open.
+    @MainActor static func settleEdits() -> Bool {
+        let edits = unsavedEdits?() ?? [], names = edits.compactMap(\.file.name)
+        guard !edits.isEmpty else { return true }
+        let ask = NSAlert()
+        ask.messageText = edits.count == 1 ? "Save your changes to \((names[0] as NSString).lastPathComponent)?" : "Save your changes to \(edits.count) files?"
+        ask.informativeText = names.joined(separator: "\n") + "\n\nThey are lost if you don't save them."
+        for title in ["Save", "Cancel", "Don't Save"] { ask.addButton(withTitle: title) }
+        switch ask.runModal() {
+        case .alertFirstButtonReturn:
+            let failed = edits.filter { !$0.file.save() }
+            guard !failed.isEmpty else { return true }
+            let sorry = NSAlert()
+            sorry.alertStyle = .warning
+            sorry.messageText = "Not saved, so Game Studio stays open."
+            sorry.informativeText = failed.map(\.file.note).joined(separator: "\n")
+            sorry.runModal()
+            return false
+        case .alertThirdButtonReturn:
+            for edit in edits { edit.file.revert() }
+            return true
+        default: return false
+        }
+    }
 }
 
 @main
@@ -67,12 +96,15 @@ struct StudioApp: App {
             }
             MasterPause(store: store)
             Button("Start studio") { store.act { ["ok": true, "message": J(try AppState.start())] } }
-                .disabled(store.state["paused_all"].truthy || store.state["running"].truthy || store.state["queued"].int == 0)
+                .disabled(!store.state["can_start"].truthy)
             Divider()
             Button("Quit") { NSApp.terminate(nil) }
         } label: {
             Image(systemName: store.state["paused_all"].truthy ? "pause.circle.fill" : store.decisions.isEmpty ? "hammer" : "exclamationmark.bubble.fill")
-                .onAppear { AppDelegate.openMain = { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) } }
+                .onAppear {
+                    AppDelegate.openMain = { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
+                    AppDelegate.unsavedEdits = { store.unsavedEdits }
+                }
             if !store.decisions.isEmpty { Text("\(store.decisions.count)") }
         }
     }

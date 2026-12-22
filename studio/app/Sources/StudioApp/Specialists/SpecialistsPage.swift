@@ -29,10 +29,10 @@ struct SpecialistsPage: View {
             Card {
                 HStack(spacing: 14) {
                     Text("Applies to").foregroundStyle(Theme.muted)
-                    Choice(label: "", value: scope.app, options: [""] + apps.map { $0["slug"].s }, none: "All apps",
+                    Choice(label: "Settings for app", value: scope.app, options: [""] + apps.map { $0["slug"].s }, none: "All apps",
                            names: Dictionary(apps.map { ($0["slug"].s, $0["name"].s) }) { a, _ in a }) { scope.app = $0 }
                     Text("on").foregroundStyle(Theme.muted)
-                    Choice(label: "", value: scope.os, options: [""] + osList, none: "All OSes", names: osNames) { scope.os = $0 }
+                    Choice(label: "Settings for OS", value: scope.os, options: [""] + osList, none: "All OSes", names: osNames) { scope.os = $0 }
                     Spacer()
                     Chip(text: scopeTitle(appName), color: Theme.accent, filled: true)
                 }

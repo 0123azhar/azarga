@@ -9,9 +9,9 @@ struct DecisionsView: View {
     var body: some View {
         let waits = store.state["waits"].arr
         if store.decisions.isEmpty && waits.isEmpty {
-            let known = store.state["error"].s.isEmpty
+            let known = store.known
             Card {
-                Label(known ? "Nothing needs you right now." : "Not known while the studio database cannot be read.", systemImage: known ? "checkmark.circle" : "questionmark.circle")
+                Label(known ? "Nothing needs you right now." : Store.unknown, systemImage: known ? "checkmark.circle" : "questionmark.circle")
                     .foregroundStyle(Theme.muted)
             }
         } else {
@@ -22,11 +22,16 @@ struct DecisionsView: View {
                             Image(systemName: "sparkles").foregroundStyle(Theme.accent)
                             Text(d["text"].s).foregroundStyle(Theme.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                         }
-                        HStack {
-                            ForEach(Array(d["options"].strings.enumerated()), id: \.offset) { i, opt in
-                                Button(opt) { store.act { try AppState.act(d["work"].int, opt) } }.buttonStyle(Pill(primary: i == 0))
-                            }
+                        let id = d["work"].int, key = "decide-\(id)"
+                        let choices = ForEach(Array(d["options"].strings.enumerated()), id: \.offset) { i, opt in
+                            Button { store.act(key: key) { try AppState.act(id, opt) } } label: { Text(opt).multilineTextAlignment(.leading) }
+                                .buttonStyle(Pill(primary: i == 0))
                         }
+                        ViewThatFits(in: .horizontal) {              // beside each other only when every choice can be read
+                            HStack { choices }.fixedSize()
+                            VStack(alignment: .leading) { choices }
+                        }
+                        .disabled(store.busy.contains(key))
                     }
                 }
                 ForEach(Array(waits.enumerated()), id: \.offset) { _, w in
@@ -67,7 +72,7 @@ struct NextTaskCard: View {
                 Image(systemName: "plus.circle.dashed").foregroundStyle(Theme.accent)
                 Text("Next task").font(.headline).foregroundStyle(Theme.text)
                 Spacer()
-                Picker("", selection: $kind) { ForEach(["product", "feature", "fix", "qa", "release"], id: \.self) { Text($0) } }
+                Picker("Kind of work", selection: $kind) { ForEach(["product", "feature", "fix", "qa", "release"], id: \.self) { Text($0) } }
                     .labelsHidden().frame(width: 110)
             }
             if !loaded { ProgressView().controlSize(.small) }
@@ -150,6 +155,7 @@ struct HomePage: View {
                 }.buttonStyle(Pill()).help("What this Mac needs for the studio to work, and how to install it")
             }
             if setup["required_missing"].int + setup["recommended_missing"].int > 0 { SetupBanner(setup: setup) { setupSheet = true } }
+            section(store.decisions.isEmpty ? "Decisions" : "Needs your decision (\(store.decisions.count))") { DecisionsView() }
             section("Connections") {
                 let links = store.state["links"].arr, running = store.state["running"].truthy
                 let apps = links.filter { !MCPHub.isServer($0) }, servers = links.filter(MCPHub.isServer)
@@ -157,7 +163,7 @@ struct HomePage: View {
                     Text("\(apps.filter { $0["active"].truthy }.count) of \(apps.count) apps connected · \(apps.filter { $0["state"].s == "on" }.count) live now · \(servers.filter { $0["active"].truthy }.count) servers in use")
                         .font(.callout.weight(.medium)).foregroundStyle(Theme.text)
                     Spacer()
-                    Picker("", selection: $connView) { Text("Overview").tag("overview"); Text("Flow").tag("flow") }
+                    Picker("Connections as", selection: $connView) { Text("Overview").tag("overview"); Text("Flow").tag("flow") }
                         .pickerStyle(.segmented).labelsHidden().frame(width: 170)
                     Button { store.vscodeSheet = true } label: { Label("VS Code extension", systemImage: "chevron.left.forwardslash.chevron.right") }.buttonStyle(Pill())
                         .help("Install, update, remove or reload the studio's VS Code extension")
@@ -173,10 +179,9 @@ struct HomePage: View {
                 if s["setup"]["required_missing"].int > 0 { setupSheet = true }
             }
             .sheet(isPresented: $store.vscodeSheet) { VSCodeExtensionSheet() }
-            section(store.decisions.isEmpty ? "Decisions" : "Needs your decision (\(store.decisions.count))") { DecisionsView() }
             section("Apps") {
                 HStack {
-                    if apps.isEmpty { Text("No apps yet. Create one or add an existing repository.").foregroundStyle(Theme.muted) }
+                    if apps.isEmpty { Text(store.known ? "No apps yet. Create one or add an existing repository." : Store.unknown).foregroundStyle(Theme.muted) }
                     Spacer()
                     Button { store.newApp = true } label: { Label("Add app", systemImage: "plus") }.buttonStyle(Pill(primary: true))
                 }

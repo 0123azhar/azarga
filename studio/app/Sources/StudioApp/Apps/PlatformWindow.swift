@@ -22,7 +22,7 @@ struct PlatformTile: View {
                 ProgressView(value: Double(p["pct"].int), total: 100).tint(Color.result(p["state"].s))
                     .accessibilityHidden(true)                       // VoiceOver would announce the whole button as a progress bar
                 Text("Checks: " + p["summary"].s).font(.caption).foregroundStyle(Theme.muted).lineLimit(2).multilineTextAlignment(.leading)
-                Text("Work: " + p["work"].s).font(.caption).foregroundStyle(p["open"].int > 0 ? Theme.text : Theme.muted).lineLimit(1)
+                Text("Work: " + p["work"].s).font(.caption).foregroundStyle(p["open"].int > 0 ? Theme.text : Theme.muted).lineLimit(2).multilineTextAlignment(.leading)
             }
             .padding(12)
             .background(RoundedRectangle(cornerRadius: 14).fill(hover ? Theme.raised : Theme.bg))
@@ -42,6 +42,7 @@ struct FlowNode: Identifiable, Equatable {
     var work = 0
     var key = ""
     var loop = false        // the Fix step: drawn under the row with arrows back into it
+    var word = ""
 }
 
 /// The window for one OS of one app: a Work items tab and a Checks tab, each a clickable flow chart, plus an inspector and actions.
@@ -50,6 +51,7 @@ struct PlatformWindow: View {
     let ref: PlatformRef
     @State private var selected: String?
     @State private var zoom = 1.0
+    @State private var pinched: Double?                     // the zoom that a pinch started from
     @State private var hover: String?
     @State private var tab = "work"
     @Environment(\.openWindow) private var openWindow
@@ -67,7 +69,7 @@ struct PlatformWindow: View {
                     Text(p["summary"].s).font(.callout).foregroundStyle(Theme.muted)
                 }
                 Spacer()
-                Picker("", selection: $tab) {
+                Picker("Show", selection: $tab) {
                     Text("Work items").tag("work")
                     Text("Checks").tag("checks")
                 }
@@ -77,14 +79,15 @@ struct PlatformWindow: View {
                 Gauge(value: Double(p["pct"].int), in: 0...100) { EmptyView() } currentValueLabel: { Text("\(p["pct"].int)%") }
                     .gaugeStyle(.accessoryCircularCapacity).tint(Color.result(p["state"].s))
                 HStack(spacing: 4) {
-                    Button { zoom = max(0.6, zoom - 0.15) } label: { Image(systemName: "minus.magnifyingglass") }
-                    Button { zoom = 1 } label: { Text("\(Int(zoom * 100))%").monospacedDigit().frame(width: 40) }
-                    Button { zoom = min(1.8, zoom + 0.15) } label: { Image(systemName: "plus.magnifyingglass") }
+                    Button { magnify(zoom - 0.15) } label: { Image(systemName: "minus.magnifyingglass") }.help("Zoom out").accessibilityLabel("Zoom out")
+                    Button { zoom = 1 } label: { Text("\(Int((zoom * 100).rounded()))%").monospacedDigit().frame(width: 40) }.help("Back to 100%")
+                    Button { magnify(zoom + 0.15) } label: { Image(systemName: "plus.magnifyingglass") }.help("Zoom in").accessibilityLabel("Zoom in")
                 }
                 .buttonStyle(.plain).foregroundStyle(Theme.muted)
             }
             .padding(18)
             Divider().overlay(Theme.line)
+            NoticeBar()
 
             if store.state["apps"].isNull {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -99,8 +102,13 @@ struct PlatformWindow: View {
                     .scaleEffect(zoom, anchor: .topLeading)
                     .frame(minWidth: 0, alignment: .topLeading)
                 }
+                .id(tab)                                    // each tab opens at its beginning
                 .background(dots)
-                .gesture(MagnifyGesture().onChanged { zoom = min(1.8, max(0.6, $0.magnification)) })
+                .gesture(MagnifyGesture().onChanged { pinch in
+                    let from = pinched ?? zoom
+                    pinched = from
+                    magnify(from * pinch.magnification)
+                }.onEnded { _ in pinched = nil })
                 Divider().overlay(Theme.line)
                 inspector(sel, app: app, p: p).frame(height: 150)
             }
@@ -111,6 +119,8 @@ struct PlatformWindow: View {
         .frame(minWidth: 760, minHeight: 460)
         .navigationTitle("\(app["name"].s) · \(p["name"].str ?? ref.family)")
     }
+
+    func magnify(_ to: Double) { zoom = min(1.8, max(0.6, to)) }
 
     static let closed = ["done", "cancelled"]
 
@@ -128,22 +138,23 @@ struct PlatformWindow: View {
     func flow(_ app: JSON, _ p: JSON) -> [FlowNode] {
         let stages = lanes(app).flatMap { w -> [FlowNode] in
             let id = w["id"].int, head = "#\(id) \(w["title"].s.cut(120))"
-            let fix = w["loop"], fixing = fix["state"].s.hasPrefix("cur")
+            let fix = w["loop"], fixing = ["cur", "cur stuck", "cancelled"].contains(fix["state"].s)
             let loop = fix.isNull || (fix["state"].s == "none" && Self.closed.contains(w["state"].s)) ? [] :     // a finished item that never needed a fix has no cycle to show
                 [FlowNode(id: "w\(id)-fix", lane: 0, title: fix["label"].s, state: fix["state"].s,
                           detail: [head, fix["note"].s, fix["state"].s == "cur stuck" ? w["blocker"].s : ""].filter { !$0.isEmpty }.joined(separator: "\n"),
-                          when: fix["ran"].s, code: fix["code"], work: id, key: "debug", loop: true)]
+                          when: fix["ran"].s, code: fix["code"], work: id, key: "debug", loop: true, word: fix["word"].s)]
             return loop + w["pipeline"].arr.enumerated().compactMap { i, s in
-                var st = s["state"].s
+                var st = s["state"].s, word = s["word"].s
                 if st == "skip" && !w["current"].truthy { return nil }           // skipped steps only clutter the other lanes
-                if fixing && st.hasPrefix("cur") { st = "todo" }                 // the item is in Fix now; this step runs again after it
+                if fixing && !["done", "skip"].contains(st) { st = "todo"; word = st }      // the item is in Fix; this step runs again after it
                 let extra = st == "cur stuck" ? w["blocker"].s : st == "cur" && !w["wait"].s.isEmpty ? "Waiting for quota \(w["wait"].s)" : ""
                 return FlowNode(id: "w\(id)-\(i)", lane: 0, title: s["label"].s, state: st,
-                                detail: [head, s["note"].s, extra].filter { !$0.isEmpty }.joined(separator: "\n"), when: s["ran"].s, code: s["code"], work: id, key: s["code"]["key"].s)
+                                detail: [head, s["note"].s, extra].filter { !$0.isEmpty }.joined(separator: "\n"), when: s["ran"].s, code: s["code"], work: id, key: s["code"]["key"].s, word: word)
             }
         }
         let checks = p["steps"].arr.enumerated().map { i, s in
-            FlowNode(id: "c\(i)", lane: 1, title: s["label"].s, state: s["result"].s, detail: s["note"].s, when: s["when"].s, code: s["code"])
+            FlowNode(id: "c\(i)", lane: 1, title: s["label"].s, state: s["result"].s, detail: s["note"].s, when: s["when"].s, code: s["code"],
+                     word: s["result"].s == "none" ? "not run" : s["result"].s)
         }
         return stages + checks
     }
@@ -227,7 +238,7 @@ struct PlatformWindow: View {
                     }
                     row(nodes.filter { $0.work == id })
                 }
-                .opacity(Self.closed.contains(st) ? 0.6 : 1)
+                .opacity(Self.closed.contains(st) ? 0.8 : 1)
             }
             // nudge when nothing is open: an empty next task, prefilled with the obvious one
             if !items.contains(where: { !Self.closed.contains($0["state"].s) }) { NextTaskCard(slug: ref.slug, family: ref.family) }
@@ -248,6 +259,7 @@ struct PlatformWindow: View {
         case "done", "pass": return "checkmark.circle.fill"
         case "fail", "cur stuck": return "exclamationmark.triangle.fill"
         case "cur", "partial": return "circle.dotted.circle"
+        case "cancelled": return "xmark.circle"
         case "skip": return "minus.circle"
         default: return "circle"
         }
@@ -259,8 +271,8 @@ struct PlatformWindow: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Image(systemName: icon(n.state)).foregroundStyle(c)
-                        .symbolEffect(.pulse, isActive: n.state == "cur")
-                    Text(n.state == "none" ? "not run" : n.state.replacingOccurrences(of: "cur stuck", with: "stuck").replacingOccurrences(of: "cur", with: "now"))
+                        .symbolEffect(.pulse, isActive: n.word == "now")
+                    Text(n.word)
                         .font(.caption2.weight(.semibold)).foregroundStyle(c)
                 }
                 Text(n.title).font(.callout.weight(.medium)).foregroundStyle(n.state == "skip" ? Theme.muted : Theme.text)
@@ -301,14 +313,14 @@ struct PlatformWindow: View {
                     }
                     if n.lane == 1 {
                         if n.state == "fail" {
-                            Button { queue("fix", "Fix on \(os): \(n.title) failing — \(n.detail.prefix(140))", app) } label: { Label("Queue a fix", systemImage: "wrench.and.screwdriver") }
-                                .buttonStyle(Pill(primary: true))
+                            queue("fix", "Fix on \(os): \(n.title) failing — \(n.detail.prefix(140))", "Queue a fix", "wrench.and.screwdriver", primary: true, app)
                         }
-                        Button { queue("qa", "Re-check on \(os): \(n.title)", app) } label: { Label(n.state == "none" ? "Run this check" : "Re-run check", systemImage: "arrow.clockwise") }
-                            .buttonStyle(Pill(primary: n.state == "none"))
+                        queue("qa", "Re-check on \(os): \(n.title)", n.state == "none" ? "Run this check" : "Re-run check", "arrow.clockwise", primary: n.state == "none", app)
                     } else if n.state == "skip", let wid = n.code["work"].optInt, !n.code["key"].s.isEmpty {
-                        Button { store.act { AppState.runStep(wid, n.code["key"].s) } } label: { Label("Run this step", systemImage: "play.fill") }
-                            .buttonStyle(Pill(primary: true)).help("Queue a new work item that starts at \(n.title) and continues from there")
+                        let key = "step-\(wid)-\(n.code["key"].s)"
+                        Button { store.act(key: key) { AppState.runStep(wid, n.code["key"].s) } } label: { Label("Run this step", systemImage: "play.fill") }
+                            .buttonStyle(Pill(primary: true)).disabled(store.busy.contains(key))
+                            .help("Runs \(n.title) and the steps after it again on work #\(wid), which keeps its history")
                     } else if n.state == "cur stuck" {
                         Text("Needs your decision: see Home in the main window.").font(.caption).foregroundStyle(Theme.warn)
                     }
@@ -320,11 +332,21 @@ struct PlatformWindow: View {
             }
         }
         .padding(18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.rail)
     }
 
-    func queue(_ kind: String, _ title: String, _ app: JSON) {
-        let slug = app["slug"].s, os = ref.family
-        store.act { AppState.enqueue(slug, kind, title, os: os) }
+    /// The button that queues work for a check. Once queued, the work item takes its place until it is finished or removed: a second click
+    /// would run the same agents again.
+    @ViewBuilder
+    func queue(_ kind: String, _ title: String, _ label: String, _ icon: String, primary: Bool, _ app: JSON) -> some View {
+        let slug = app["slug"].s, os = ref.family, title = title.trimmed, key = "queue-\(slug)-\(title)"
+        if let w = app["work"].arr.first(where: { $0["title"].s == title && !Self.closed.contains($0["state"].s) }) {
+            Label("#\(w["id"].int) does this (\(w["state"].s.replacingOccurrences(of: "_", with: " ")))", systemImage: "clock")
+                .font(.callout).foregroundStyle(Theme.muted).help(title)
+        } else {
+            Button { store.act(key: key) { AppState.enqueue(slug, kind, title, os: os) } } label: { Label(label, systemImage: icon) }
+                .buttonStyle(Pill(primary: primary)).disabled(store.busy.contains(key))
+        }
     }
 }

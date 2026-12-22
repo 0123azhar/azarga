@@ -23,7 +23,7 @@ struct UsagePage: View {
                     .help("Re-read Claude and Codex usage now through your saved logins in the macOS Keychain (no tokens)")
             }
             RunHealth()
-            if store.state["usage"].arr.isEmpty { Text("No usage recorded yet.").foregroundStyle(Theme.muted) }
+            if store.state["usage"].arr.isEmpty { Text(store.known ? "No usage recorded yet." : Store.unknown).foregroundStyle(Theme.muted) }
             ForEach(Array(store.state["usage"].arr.enumerated()), id: \.offset) { _, g in
                 Card {
                     HStack {
@@ -46,6 +46,7 @@ struct UsagePage: View {
 
 /// Run health over the last 7 days: failure rate, retries, provider switches and where the tokens went, per step.
 struct RunHealth: View {
+    @EnvironmentObject var store: Store
     @State private var d: JSON = [:]
     let timer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
     var body: some View {
@@ -56,7 +57,7 @@ struct RunHealth: View {
                 Text(verbatim: "\(d["works"].int) work items · \(d["failure_rate"].dbl)% steps failed · \(d["retries"].int) step retries · \(d["call_retries"].int) call retries · \(d["provider_switches"].int) provider switches")
                     .font(.callout).foregroundStyle(Theme.muted)
             }
-            if d["steps"].arr.isEmpty { Text("No runs recorded yet.").foregroundStyle(Theme.muted) } else {
+            if d["steps"].arr.isEmpty { Text(store.known ? "No runs recorded yet." : Store.unknown).foregroundStyle(Theme.muted) } else {
                 Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
                     GridRow { ForEach(["Step", "Runs", "Failed", "Retries", "Tokens in", "Cached", "Out", "Cost", "Avg time"], id: \.self) { Text($0).font(.caption.weight(.semibold)).foregroundStyle(Theme.muted) } }
                     ForEach(Array(d["steps"].arr.prefix(12).enumerated()), id: \.offset) { _, s in
@@ -76,7 +77,7 @@ struct RunHealth: View {
             if !switches.isEmpty {
                 Text("Recent provider switches").font(.caption.weight(.semibold)).foregroundStyle(Theme.muted).padding(.top, 4)
                 ForEach(Array(switches.enumerated()), id: \.offset) { _, x in
-                    Text(verbatim: "\(fmtTime(x["ts"].optDbl, "EEE HH:mm")) · \(x["project"].s) #\(x["work"].int) \(x["node"].s): \(x["from"].s) \(x["why"].s) → \(x["to"].s)")
+                    Text(verbatim: "\(AppState.when(x["ts"].optDbl)) · \(x["project"].s) #\(x["work"].int) \(x["node"].s): \(x["from"].s) \(x["why"].s) → \(x["to"].s)")
                         .font(.callout).foregroundStyle(Theme.text)
                 }
             }
@@ -165,11 +166,11 @@ struct UsageRow: View {
         let empty = u["pct"].isNull
         GridRow {
             Text(Self.poolName(u["pool"].s)).foregroundStyle(Theme.text)
-            Text(Self.windowName(u["win"].s)).foregroundStyle(Theme.muted)
+            Text(Quota.windowName(u["win"].s)).foregroundStyle(Theme.muted)
             ProgressView(value: min(u["pct"].dbl, 100), total: 100).tint(u["pct"].dbl >= 90 ? Theme.bad : Theme.accent).frame(width: 140)
                 .opacity(empty ? 0 : 1)
             Text(verbatim: empty ? "" : u["used"].s).monospacedDigit().foregroundStyle(Theme.text)
-            Text(verbatim: empty ? "" : "resets \(u["resets"].s)").foregroundStyle(Theme.muted)
+            Text(verbatim: u["resets"].s.isEmpty ? "" : "resets \(u["resets"].s)").foregroundStyle(Theme.muted)
             Text(verbatim: Self.readingName(u) + (u["throttle"].s == "throttled" ? " · rate-limited" : "")).foregroundStyle(Theme.muted)
         }
         .font(.callout)
@@ -179,9 +180,6 @@ struct UsageRow: View {
     static func poolName(_ p: String) -> String {
         ["claude_sub": "Claude plan", "codex_sub": "ChatGPT plan (Codex)", "chatgpt_chat": "ChatGPT chat",
          "claude_api": "Anthropic API", "openai_api": "OpenAI API"][p] ?? p
-    }
-    static func windowName(_ w: String) -> String {
-        ["five_hour": "5-hour limit", "seven_day": "weekly limit", "-": ""][w] ?? w.replacingOccurrences(of: "_", with: " ")
     }
     /// How the number was obtained, in plain words.
     static func readingName(_ u: JSON) -> String {

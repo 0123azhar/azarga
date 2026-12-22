@@ -62,7 +62,6 @@ struct AppPage: View {
     var tune: () -> Void = {}
     @Environment(\.openWindow) private var openWindow
     @State private var showGit = false
-    @State private var rebuilding = false
     @State private var confirmDelete = false
     @State private var workOS = ""
     var body: some View {
@@ -72,22 +71,17 @@ struct AppPage: View {
                 Chip(text: app["kind"].s)
                 if app["state"].s != "active" { Chip(text: app["state"].s, color: Theme.warn) }
                 Spacer()
-                Button {
-                    rebuilding = true
-                    store.act({ try Projects.rebuildRelaunch(slug) }, done: { result in
-                        rebuilding = false
-                        if result["relaunch_studio"].truthy { relaunchStudio() }
-                    })
-                } label: { Label(rebuilding ? "Rebuilding…" : "Rebuild & relaunch", systemImage: rebuilding ? "hourglass" : "arrow.clockwise.circle") }
+                let rebuilding = store.rebuilding.contains(slug)
+                Button { store.rebuild(slug) } label: { Label(rebuilding ? "Rebuilding…" : "Rebuild & relaunch", systemImage: rebuilding ? "hourglass" : "arrow.clockwise.circle") }
                     .buttonStyle(Pill(primary: true)).disabled(rebuilding || !trouble.isNull)
                     .help("Close the running preview, build the latest code, and launch it again.")
                 Button(action: tune) { Label("Tune specialists", systemImage: "person.2.badge.gearshape") }.buttonStyle(Pill())
                 if app["state"].s == "paused" {
-                    Button { store.act { try Projects.setProjectState(slug, "active"); return ["ok": true, "message": J("Reactivated \(app["name"].s).") ] } }
+                    Button { store.act { try AppState.setApp(slug, active: true) } }
                         label: { Label("Reactivate", systemImage: "play.circle") }.buttonStyle(Pill())
                     Button { confirmDelete = true } label: { Label("Delete…", systemImage: "trash") }.buttonStyle(Pill())
                 } else {
-                    Button { store.act { try Projects.setProjectState(slug, "paused"); return ["ok": true, "message": J("Deactivated \(app["name"].s). Its queued work and files were kept.") ] } }
+                    Button { store.act { try AppState.setApp(slug, active: false) } }
                         label: { Label("Deactivate", systemImage: "pause.circle") }.buttonStyle(Pill())
                 }
             }
@@ -126,7 +120,7 @@ struct AppPage: View {
             let shown = app["work"].arr.filter { workOS.isEmpty || !on.contains(workOS) || $0["os"].s.isEmpty || $0["os"].s == workOS }
             Card(title: "Work (\(shown.count))") {
                 if on.count > 1 {
-                    Picker("", selection: $workOS) {
+                    Picker("Show work for", selection: $workOS) {
                         Text("All OSes").tag("")
                         ForEach(on, id: \.self) { Label(osNames[$0] ?? $0, systemImage: osIcon($0)).tag($0) }
                     }
@@ -214,50 +208,60 @@ struct WorkRow: View {
         let id = w["id"].int, st = w["state"].s, open = !["done", "cancelled", "failed"].contains(st)
         let prov = w["provider"].s, providers = models["providers"].arr
         let provInfo = providers.first { $0["name"].s == prov }
-        VStack(alignment: .leading, spacing: 2) {
-        HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 4) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {                      // the title has a line of its own, so it can be read at any width
             Text("#\(id)").monospacedDigit().foregroundStyle(Theme.muted).frame(width: 40, alignment: .leading)
+            Button(action: openTerminal) { Text(w["title"].s).foregroundStyle(Theme.text).lineLimit(2).multilineTextAlignment(.leading) }.buttonStyle(.plain)
+                .help(w["title"].s + "\nClick to open this work item's terminal: its live activity, then a shell in the app's folder")
+                .contextMenu { Button("Copy") { copyText(w["title"].s) } }
+            Spacer(minLength: 8)
+            Chip(text: st.replacingOccurrences(of: "_", with: " "), color: Color.result(st == "running" ? "cur" : st))
+        }
+        FlowLayout(spacing: 8) {
             Chip(text: w["kind"].s)
             Label(osNames[w["os"].s] ?? "All OSes", systemImage: osNames[w["os"].s] == nil ? "square.stack.3d.up" : osIcon(w["os"].s))
                 .font(.caption).foregroundStyle(osNames[w["os"].s] == nil ? Theme.muted : Theme.accent).fixedSize()
                 .help(osNames[w["os"].s].map { "Queued for \($0): shown in its platform window and run with its specialist settings" } ?? "For every OS this app builds for")
-            Button(action: openTerminal) { Text(w["title"].s).foregroundStyle(Theme.text).lineLimit(1) }.buttonStyle(.plain).help(w["title"].s)
-                .contextMenu { Button("Copy") { copyText(w["title"].s) } }
-            Spacer()
-            Chip(text: st.replacingOccurrences(of: "_", with: " "), color: Color.result(st == "running" ? "cur" : st))
             if open {
-                Choice(label: "", value: prov, options: [""] + providers.map { $0["name"].s }, none: "any provider") { v in
+                Choice(label: "Provider of #\(id)", value: prov, options: [""] + providers.map { $0["name"].s }, none: "any provider") { v in
                     store.act { AppState.change("Work #\(id) provider set") { try Models.setWork(id, provider: v, model: nil, effort: w["effort"].s) } }
                 }
-                Choice(label: "", value: w["model"].s, options: [""] + (provInfo?["models"].strings ?? providers.flatMap { $0["models"].strings }),
+                Choice(label: "Model of #\(id)", value: w["model"].s, options: [""] + (provInfo?["models"].strings ?? providers.flatMap { $0["models"].strings }),
                        none: "profile model") { v in
                     store.act { AppState.change("Work #\(id) model set") { try Models.setWork(id, provider: prov, model: v, effort: w["effort"].s) } }
                 }
-                Choice(label: "", value: w["effort"].s, options: [""] + (provInfo?["efforts"].strings ?? ["low", "medium", "high"]), none: "profile effort") { v in
+                Choice(label: "Effort of #\(id)", value: w["effort"].s, options: [""] + (provInfo?["efforts"].strings ?? ["low", "medium", "high"]), none: "profile effort") { v in
                     store.act { AppState.change("Work #\(id) effort set") { try Models.setWork(id, provider: prov, model: w["model"].s, effort: v) } }
                 }
-                if let lim = models["limits"].arr.first(where: { $0["key"].s == "work_token_budget" }) {
-                    WorkBudget(id: id, own: w["budget"].optInt, fresh: w["fresh"].int, limit: lim)
-                }
-                if ["paused", "blocked", "waiting_quota"].contains(st) {
-                    Button { store.act { AppState.resumeWork(id) } } label: { Image(systemName: st == "waiting_quota" ? "arrow.clockwise" : "play.fill") }
-                        .buttonStyle(.borderless).help(st == "waiting_quota" ? "Retry now (e.g. after changing its provider)" : "Resume: continues where it stopped and starts the studio")
-                }
-                if ["running", "queued"].contains(st) {
-                    Button { store.act { AppState.updateWork(id, action: "pause") } } label: { Image(systemName: "pause.fill") }
-                        .buttonStyle(.borderless).help("Pause: stops the agent now; its session is kept so Resume continues it")
-                }
-                Button { confirmCancel = true } label: { Image(systemName: "xmark.circle") }
-                    .buttonStyle(.borderless).help("Cancel this work item")
-                    .confirmationDialog("Cancel #\(id)?", isPresented: $confirmCancel) {
-                        Button("Cancel work item", role: .destructive) { store.act { AppState.updateWork(id, action: "cancel") } }
-                    } message: { Text("The agent stops and the item ends. Commits already on the studio branch stay.") }
-                if (w["payload"].str.flatMap(JSON.parse) ?? w["payload"])["by"].s == "owner", ["queued", "waiting_quota", "paused"].contains(st), w["attempts"].int == 0 {
-                    Button { store.act { AppState.updateWork(id, action: "remove") } } label: { Image(systemName: "trash") }
-                        .buttonStyle(.borderless).help("Remove: not started yet")
+                HStack(spacing: 8) {                                             // the icons stay together when the row wraps
+                    if let lim = models["limits"].arr.first(where: { $0["key"].s == "work_token_budget" }) {
+                        WorkBudget(id: id, own: w["budget"].optInt, fresh: w["fresh"].int, limit: lim)
+                    }
+                    if ["paused", "blocked", "waiting_quota"].contains(st) {
+                        Button { store.act { AppState.resumeWork(id) } } label: { Image(systemName: st == "waiting_quota" ? "arrow.clockwise" : "play.fill") }
+                            .accessibilityLabel(st == "waiting_quota" ? "Retry #\(id) now" : "Resume #\(id)")
+                            .buttonStyle(.borderless).help(st == "waiting_quota" ? "Retry now (e.g. after changing its provider)" : "Resume: continues where it stopped and starts the studio")
+                    }
+                    if ["running", "queued"].contains(st) {
+                        Button { store.act { AppState.updateWork(id, action: "pause") } } label: { Image(systemName: "pause.fill") }
+                            .accessibilityLabel("Pause #\(id)")
+                            .buttonStyle(.borderless).help("Pause: stops the agent now; its session is kept so Resume continues it")
+                    }
+                    Button { confirmCancel = true } label: { Image(systemName: "xmark.circle") }
+                        .accessibilityLabel("Cancel #\(id)")
+                        .buttonStyle(.borderless).help("Cancel this work item")
+                        .confirmationDialog("Cancel #\(id)?", isPresented: $confirmCancel) {
+                            Button("Cancel work item", role: .destructive) { store.act { AppState.updateWork(id, action: "cancel") } }
+                        } message: { Text("The agent stops and the item ends. Its commits stay. Changes it had not finished are undone, and kept in a commit that its activity log names.") }
+                    if w["by"].s == "owner", ["queued", "waiting_quota", "paused"].contains(st), w["attempts"].int == 0 {
+                        Button { store.act { AppState.updateWork(id, action: "remove") } } label: { Image(systemName: "trash") }
+                            .accessibilityLabel("Remove #\(id)")
+                            .buttonStyle(.borderless).help("Remove: not started yet")
+                    }
                 }
             }
         }
+        .padding(.leading, 48)
         if !w["run_provider"].s.isEmpty {
             let parts = [w["run_role"].s, w["run_provider"].s, w["run_model"].s, w["run_effort"].s.isEmpty ? "" : "effort \(w["run_effort"].s)",
                          w["tokens"].int > 0 ? "\(fmtTokens(w["tokens"].int)) tokens over \(w["steps"].int) step(s)" : "",
@@ -277,7 +281,6 @@ struct WorkRow: View {
         .controlSize(.small)
         .contentShape(Rectangle())
         .onTapGesture(perform: openTerminal)
-        .help("Click to open this work item's terminal: its live activity, then a shell in the app's folder")
     }
 
     func openTerminal() { openWindow(id: "terminal", value: w["id"].int) }
@@ -296,10 +299,10 @@ struct Composer: View {
         VStack(alignment: .leading, spacing: 10) {
             PromptField(prompt: "Describe new work: what should be done?", text: $title)
             HStack {
-                Picker("", selection: $kind) { ForEach(["product", "feature", "fix", "qa", "release"], id: \.self) { Text($0) } }
+                Picker("Kind of work", selection: $kind) { ForEach(["product", "feature", "fix", "qa", "release"], id: \.self) { Text($0) } }
                     .labelsHidden().fixedSize().controlSize(.small)
                 if !oses.isEmpty {
-                    Picker("", selection: $os) {
+                    Picker("For which OS", selection: $os) {
                         Text("All OSes").tag("")
                         ForEach(oses, id: \.self) { Text("for \(osNames[$0] ?? $0)").tag($0) }
                     }

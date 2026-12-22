@@ -10,7 +10,6 @@ struct WorkPanel: View {
     let openLog: (String) -> Void
     @State private var items: [JSON] = []
     @State private var d: JSON = [:]
-    @State private var showTree = false
     @State private var capture = ""                   // the artifact the inspector shows
 
     var body: some View {

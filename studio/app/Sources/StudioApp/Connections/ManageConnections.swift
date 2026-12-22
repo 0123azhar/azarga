@@ -9,7 +9,7 @@ struct ManageConnections: View {
     @Environment(\.dismiss) private var dismiss
     @State private var editing: JSON?
     @State private var adding = false
-    @State private var confirmDelete: JSON?
+    @State private var deleting: JSON?
     @AppStorage("connHelp") private var showHelp = true
     var body: some View {
         let rows = store.state["links"].arr
@@ -56,9 +56,7 @@ struct ManageConnections: View {
         .padding(20).frame(width: 680, height: 640)
         .sheet(isPresented: $adding) { ConnectionForm(existing: nil) }
         .sheet(item: Binding(get: { editing.map { IdJSON(j: $0) } }, set: { editing = $0?.j })) { ConnectionForm(existing: $0.j) }
-        .confirmationDialog("Delete \(confirmDelete?["name"].s ?? "")?", isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } })) {
-            Button("Delete", role: .destructive) { if let c = confirmDelete { connectionAction(store) { Connections.delete(c["id"].s) } }; confirmDelete = nil }
-        } message: { Text(confirmDelete?["kind"].s == "client" ? "Its game-studio entry is removed from the app's MCP config." : "Agents stop using it.") }
+        .modifier(DeleteConnection(connection: $deleting))
     }
 
     func row(_ l: JSON) -> some View {
@@ -87,13 +85,13 @@ struct ManageConnections: View {
                 }
             }
             Spacer()
-            if remote { Text("Remote access panel").font(.caption).foregroundStyle(Theme.muted) }
+            if remote { Text("On the Remote access page").font(.caption).foregroundStyle(Theme.muted) }
             else {
-                Toggle("", isOn: Binding(get: { l["active"].truthy }, set: { v in connectionAction(store) { Connections.setActive(id, v) } }))
+                Toggle("Use \(l["name"].s)", isOn: Binding(get: { l["active"].truthy }, set: { v in connectionAction(store) { Connections.setActive(id, v) } }))
                     .toggleStyle(.switch).labelsHidden().help(l["active"].truthy ? "Deactivate" : "Activate")
-                Button { editing = l } label: { Image(systemName: "gearshape") }.buttonStyle(.borderless).disabled(fixed)
+                Button { editing = l } label: { Image(systemName: "gearshape") }.buttonStyle(.borderless).disabled(fixed).accessibilityLabel("Configure \(l["name"].s)")
                     .help(fixed ? "Built in: nothing to configure" : "Configure")
-                Button { confirmDelete = l } label: { Image(systemName: "trash") }.buttonStyle(.borderless).help("Delete")
+                Button { deleting = l } label: { Image(systemName: "trash") }.buttonStyle(.borderless).help("Delete").accessibilityLabel("Delete \(l["name"].s)")
             }
         }
         .padding(10)
@@ -112,8 +110,8 @@ enum ConnectionHelp {
             "**Assumes** on each row is what this studio version expects of that app: where its MCP config file is, the key it lists servers under, and the name it reports when it connects. If an app update changes one, the row stays grey after you switch it on, or never turns green while the app is running: press ⚙ and correct the value (⚙ can also put the default back).",
         ]),
         Group(icon: "globe", title: "Remote (ChatGPT)", kinds: ["remote"], steps: [
-            "Start Remote access on Home; it opens a Cloudflare tunnel and shows a connector URL.",
-            "In ChatGPT (browser) › Plugins › + › Add custom MCP server, paste the URL and sign in with the code this Mac shows. Release approvals stay in this app.",
+            "Start it on the Remote access page; it opens a Cloudflare tunnel and shows a connector URL.",
+            "In ChatGPT (browser) › Plugins › + › Add custom MCP server, paste the URL and sign in with the code this Mac shows. Whether it may approve releases is set on the Privacy & Security page.",
         ]),
         Group(icon: "server.rack", title: "Servers the studio uses", kinds: ["server"], steps: [
             "GitHub: `brew install github-mcp-server` and `gh auth login`. Xcode tools: built into recent Xcode (`xcrun mcpbridge`). Both start on first use. Missing tools and their install commands are on Home › Setup checklist.",

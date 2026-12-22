@@ -92,7 +92,7 @@ struct SQLPanel: View {
         }) { r in
             busy = false
             error = r["error"].s
-            if error.isEmpty { cols = r["cols"].strings; rows = r["rows"].arr.map(\.strings); more = r["more"].truthy; offset = from }
+            cols = r["cols"].strings; rows = r["rows"].arr.map(\.strings); more = r["more"].truthy; offset = from      // none after an error: the old ones answered another question
         }
     }
 }

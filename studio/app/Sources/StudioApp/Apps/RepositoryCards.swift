@@ -146,8 +146,11 @@ struct SyncCard: View {
             }
             if behind > 0 && ahead > 0 { Text("Send my commits to studio merges \(base) in and keeps the studio's commits; if they conflict, nothing changes.").font(.caption).foregroundStyle(Theme.muted) }
             HStack(spacing: 8) {
-                Button { confirmCombine = true } label: { Label(combining ? "Combining…" : "Combine & relaunch…", systemImage: combining ? "hourglass" : "wand.and.stars") }
-                    .buttonStyle(Pill(primary: true)).disabled(combining || s["busy"].truthy || (mine == 0 && ahead == 0 && behind == 0 && !s["dirty"].truthy))
+                let rebuilding = store.rebuilding.contains(slug), atWork = combining || rebuilding
+                Button { confirmCombine = true } label: {
+                    Label(combining ? "Combining…" : rebuilding ? "Rebuilding…" : "Combine & relaunch…", systemImage: atWork ? "hourglass" : "wand.and.stars")
+                }
+                    .buttonStyle(Pill(primary: true)).disabled(atWork || s["busy"].truthy || (mine == 0 && ahead == 0 && behind == 0 && !s["dirty"].truthy))
                     .help("One click: commit your uncommitted files, merge both branches, then rebuild and relaunch.")
                 Text(mine > 0 ? "\(mine) uncommitted file\(mine == 1 ? "" : "s") in your folder" : "Recommended: does every single step below for you").font(.caption).foregroundStyle(mine > 0 ? Theme.warn : Theme.muted)
             }
@@ -210,11 +213,8 @@ struct SyncCard: View {
         let slug = slug
         combining = true
         store.act({ AppState.combine(slug) }, done: { r in
-            guard r["ok"].truthy else { combining = false; return }
-            store.act({ try Projects.rebuildRelaunch(slug) }, done: { b in
-                combining = false
-                if b["relaunch_studio"].truthy { relaunchStudio() }
-            })
+            combining = false
+            if r["ok"].truthy { store.rebuild(slug) }
         })
     }
 }
