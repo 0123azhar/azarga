@@ -1,7 +1,7 @@
 // SwilChain run capture in Studio: an opted-in work item dispatched through normal provider selection, the build-log fixture
 // exported and reopened from a file, and the live route over the session in flight. Sim provider and MockLLM only: no credentials.
-//   Regression test for a capture exported from Diagnostics (cd studio/app):
-//   SWILCHAIN_PATH=<swilchain checkout> SWILCHAIN_CAPTURE=<exported .json> swift test --filter CaptureDiagnosticsTests/testExportedBuildLogCapture
+//   Regression test for a capture exported from Diagnostics (cd studio/app; SWILCHAIN_PATH=<checkout> tests another SwilChain):
+//   SWILCHAIN_CAPTURE=<exported .json> swift test --filter CaptureDiagnosticsTests/testExportedBuildLogCapture
 @_spi(Internal) import SwilChainCore
 import Foundation
 import XCTest
@@ -92,6 +92,15 @@ final class CaptureDiagnosticsTests: Base {
         let cmd = Captures.testCommand(exported)                         // what Diagnostics copies beside the fixture
         XCTAssertTrue(Files.exists(Files.join(cmd.dir, "Package.swift")) && cmd.dir.hasSuffix("studio/app"), cmd.dir)
         XCTAssertTrue(cmd.command.contains("SWILCHAIN_CAPTURE='\(exported)'") && cmd.command.contains("--filter CaptureDiagnosticsTests/testExportedBuildLogCapture"), cmd.command)
+    }
+
+    func testCopiedCommandRunsWithAndWithoutASiblingSwilChain() throws {
+        try XCTSkipIf(env("SWILCHAIN_PATH") != nil, "SWILCHAIN_PATH decides the checkout for this run")
+        let source = Files.join(tmp, "azarga/studio/app/Sources/StudioCore/Diagnostics/Captures.swift")
+        XCTAssertEqual(Captures.testCommand("a.json", source: source).command,
+                       "cd '\(tmp)/azarga/studio/app' && SWILCHAIN_CAPTURE='a.json' swift test --filter CaptureDiagnosticsTests/testExportedBuildLogCapture")
+        try Files.write(Files.join(tmp, "swilchain-public/Package.swift"), "")
+        XCTAssertTrue(Captures.testCommand("a.json", source: source).command.contains("&& SWILCHAIN_PATH='\(tmp)/swilchain-public' SWILCHAIN_CAPTURE='a.json' "))
     }
 
     /// The regression test for a capture exported from the Diagnostics window: SWILCHAIN_CAPTURE=<file>.

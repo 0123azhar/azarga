@@ -194,13 +194,13 @@ The installed-model reference test is opt-in. Set `STUDIO_TEST_EMBED_MODEL` to a
 - **Credentials:** SwilChain is a public repository, so SwiftPM fetches it with git and needs no GitHub account or credential helper. Never put a token in the URL, `Package.swift` or `Package.resolved`.
 - An app built with `SWILCHAIN_PATH` shows `+ local SwilChain` after its commit; `Contents/Resources/swilchain` names the SwilChain it contains.
 
-### Run capture against an unreleased SwilChain
+### Run capture
 
-The pinned SwilChain release does not have run capture yet, so this needs a local checkout through `SWILCHAIN_PATH`. Layout (any parent folder; the SwilChain folder name is its package name, `swilchain-public` or `swilchain`):
+The pinned SwilChain release has run capture, so these commands also work without `SWILCHAIN_PATH`. Set it to test a local checkout, for example one with an unreleased capture change. Layout (any parent folder; the SwilChain folder name is its package name, `swilchain-public` or `swilchain`):
 
 ```
 <parent>/azarga/                 # this repository: studio/app is the Swift package
-<parent>/swilchain-public/       # github.com/0123azhar/swilchain-public at the branch with run capture
+<parent>/swilchain-public/       # github.com/0123azhar/swilchain-public at the branch to test
 ```
 
 From the repository root, with an absolute path:
@@ -213,10 +213,10 @@ cd studio/app && SWILCHAIN_PATH="$PWD/../../../swilchain-public" GAME_STUDIO_HOM
 `CaptureDiagnosticsTests` dispatches an opted-in work item on the Sim provider with one transient failure and explains `RetryingBackend`'s second attempt from the reopened artifact (the Sim tool's issuing response shows as unknown), runs the build-log fixture, exports and reopens it and applies SwilChain's `CaptureExpectations` (two requests, three executions, one retry on A, none on B, the exact cause and outcome), and drives the live route while the fixture is held. The regression test for a file exported from the window (Diagnostics shows this command with the paths filled in under **Copy test command**):
 
 ```
-cd studio/app && SWILCHAIN_PATH=<absolute swilchain checkout> SWILCHAIN_CAPTURE=<exported .json> swift test --filter CaptureDiagnosticsTests/testExportedBuildLogCapture
+cd studio/app && SWILCHAIN_CAPTURE=<exported .json> swift test --filter CaptureDiagnosticsTests/testExportedBuildLogCapture
 ```
 
-**Xcode.** Xcode reads `SWILCHAIN_PATH` only from its own environment, so start it from Terminal (opening it from the Dock or Finder builds the pinned release, which lacks run capture and fails to compile):
+**Xcode.** Xcode reads `SWILCHAIN_PATH` only from its own environment, so start it from Terminal to use a local checkout (opened from the Dock or Finder, it builds the pinned release):
 
 ```
 cd studio/app

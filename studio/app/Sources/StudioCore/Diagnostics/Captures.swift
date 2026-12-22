@@ -115,14 +115,17 @@ public enum Captures {
     }
 
     /// The regression test for an exported build-log capture: its working directory (studio/app of the checkout this build came
-    /// from) and a copyable command. SWILCHAIN_PATH is this process's, else the sibling checkout check.sh would use.
-    public static func testCommand(_ file: String) -> (dir: String, command: String) {
-        let dir = sourceFile.components(separatedBy: "/Sources/StudioCore/")[0]             // studio/app, wherever this file is below it
+    /// from) and a copyable command. It tests against this process's SWILCHAIN_PATH, else the sibling checkout check.sh would use,
+    /// else the pinned release.
+    public static func testCommand(_ file: String) -> (dir: String, command: String) { testCommand(file, source: sourceFile) }
+
+    static func testCommand(_ file: String, source: String) -> (dir: String, command: String) {
+        let dir = source.components(separatedBy: "/Sources/StudioCore/")[0]                 // studio/app, wherever this file is below it
         let repo = ((dir as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent
         let sibling = ["swilchain", "swilchain-public"].map { Files.join((repo as NSString).deletingLastPathComponent, $0) }.first { Files.exists(Files.join($0, "Package.swift")) }
-        let sw = ProcessInfo.processInfo.environment["SWILCHAIN_PATH"] ?? sibling ?? "<swilchain checkout>"
         func q(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
-        return (dir, "cd \(q(dir)) && SWILCHAIN_PATH=\(q(sw)) SWILCHAIN_CAPTURE=\(q(file)) swift test --filter CaptureDiagnosticsTests/testExportedBuildLogCapture")
+        let local = (ProcessInfo.processInfo.environment["SWILCHAIN_PATH"] ?? sibling).map { "SWILCHAIN_PATH=\(q($0)) " } ?? ""
+        return (dir, "cd \(q(dir)) && \(local)SWILCHAIN_CAPTURE=\(q(file)) swift test --filter CaptureDiagnosticsTests/testExportedBuildLogCapture")
     }
 
     /// Exports an artifact byte for byte to `to` (the app's Save panel) and returns `to`.
