@@ -4,11 +4,14 @@
 set -euo pipefail
 GS_HOME="${GAME_STUDIO_HOME:-$HOME/.game-studio}"; B="$GS_HOME/backups"; DEST="$HOME/Applications/Game Studio.app"
 meta() { plutil -extract "$2" raw -o - "$B/$1/meta.json" 2>/dev/null || true; }
-# The point has a complete copy of this part (app or data).
-holds() { case "$(plutil -extract saved json -o - "$B/$1/meta.json" 2>/dev/null)" in *"\"$2\""*) return 0;; esac; return 1; }
+# The point has a complete copy of this part (app or data). The previous app has no meta.json; its data was copied before the install went on.
+holds() {
+  if [ "$1" = previous-app ]; then [ "$2" = app ] || [ -f "$B/$1/studio.db" ]; return; fi
+  case "$(plutil -extract saved json -o - "$B/$1/meta.json" 2>/dev/null)" in *"\"$2\""*) return 0;; esac; return 1
+}
 points() { for d in "$B"/*/; do n="$(basename "$d")"; if [ -f "$B/$n/meta.json" ]; then echo "$n"; fi; done 2>/dev/null | sort -r; }
 if [ "${1:-list}" = "list" ]; then
-  [ -d "$B/previous-app/Game Studio.app" ] && echo "previous   the app replaced by the last install"
+  [ -d "$B/previous-app/Game Studio.app" ] && echo "previous   the app replaced by the last install$(holds previous-app data && printf ', with its data')"
   for n in $(points); do echo "$n   $(meta "$n" note)$(holds "$n" app || printf ' (no app copy)')"; done
   echo "OK: restore with: $0 NAME|latest|previous [--code] [--data]"; exit 0
 fi
@@ -34,7 +37,7 @@ if [ "$DATA" = 1 ]; then
     || { echo "FAIL: could not prepare the saved studio.db (is the disk full?); nothing was restored"; exit 1; }
 fi
 STAMP="$(date +%Y%m%d-%H%M%S)"
-if [ -d "$SRC/Game Studio.app" ] && { [ "$NAME" = previous-app ] || holds "$NAME" app; }; then
+if [ -d "$SRC/Game Studio.app" ] && holds "$NAME" app; then
   mkdir -p "$HOME/Applications"
   # The app being replaced is kept, so this can be undone by hand.
   if [ -d "$DEST" ]; then rm -rf "$B/replaced-app"; mkdir -p "$B/replaced-app"; mv "$DEST" "$B/replaced-app/"; fi

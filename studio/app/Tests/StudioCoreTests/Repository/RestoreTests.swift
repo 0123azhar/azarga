@@ -279,6 +279,19 @@ final class RestoreTests: Base {
         XCTAssertEqual(Files.ls(studio).filter { $0.contains("restoring") }, [])
     }
 
+    // build_app.sh --install keeps the data beside the app it replaces, without a meta.json.
+    func testRecoveryScriptPutsThePreviousAppBackWithItsData() throws {
+        let name = try changedSincePoint(), previous = Files.join(Restore.dir(), "previous-app")
+        try Files.mkdir(Files.join(previous, "Game Studio.app", "Contents"))
+        try FileManager.default.copyItem(atPath: Files.join(Restore.dir(), name, "studio.db"), toPath: Files.join(previous, "studio.db"))
+        let (studio, run) = try recovery()
+        XCTAssertTrue(run("list").out.contains("previous   the app replaced by the last install, with its data\n"))
+        let r = run("previous", "--data")
+        XCTAssertTrue(r.ok, r.text)
+        XCTAssertEqual(try SQLiteDatabase(path: { Files.join(studio, "studio.db") }, prepare: { _ in }).get("marker"), "saved")
+        XCTAssertTrue(Files.isDir(Files.join(tmp, "home", "Applications", "Game Studio.app", "Contents")))
+    }
+
     func testRecoveryScriptRefusesAnUnfinishedCopy() throws {
         let name = try changedSincePoint()
         try cutOffDataCopy(name)
