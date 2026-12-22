@@ -52,7 +52,7 @@ public enum Rag {
         guard let p = try DB.project(slug) else { throw StudioError.value("unknown project \(slug)") }
         let scope = "project:\(slug)", root = p["workdir"].s, rev = Git.head(root)
         var seen = Set<String>(), counts: [String: Int] = [:]
-        for rel in Git.run(root, "ls-files").lines {
+        for rel in Git.names(root, "ls-files") {
             let f = Files.join(root, rel)
             guard let kind = classify(rel), Files.exists(f), !Files.isDir(f), Files.size(f) <= maxFile, let text = Files.read(f) else { continue }
             let r = try ingestText(scope, rel, text, kind, title: rel, revision: rev)
@@ -82,12 +82,12 @@ public enum Rag {
         return J(counts)
     }
 
-    /// Fetch an approved primary source into the shared corpus with its retrieval date and expiry.
-    public static func ingestURL(_ url: String, sdk: String = "", kind: String = "apple-doc") throws -> String {
-        switch try Wiring.webSources.load(url) {
+    /// Fetch a page of an approved site (`rag.approved_domains`) into the shared sources, with its retrieval date and expiry.
+    static func ingestURL(_ url: String, from site: WebDocumentLoader = Wiring.webSources) throws -> String {
+        switch try site.load(url) {
         case .excluded(let why): return "excluded: \(why)"
         case .document(let title, let text):
-            return try ingestText("shared", url, text, kind, title: title.cut(120), sdk: sdk, ttlDays: Config.get("rag.web_ttl_days").dbl)
+            return try ingestText("shared", url, text, "apple-doc", title: title.cut(120), ttlDays: Config.get("rag.web_ttl_days").dbl)
         }
     }
 

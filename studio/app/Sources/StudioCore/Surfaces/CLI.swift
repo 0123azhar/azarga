@@ -6,33 +6,41 @@ import Foundation
 
 public enum CLI {
     public static let maxLines = 20
-    static let bools: Set<String> = ["all", "keyword", "refresh", "no-scaffold", "deny", "drain", "off", "on", "yes", "popup", "dialogs", "clear", "help", "remove", "status", "reset", "undo", "save", "discard", "push", "no-app", "wait-quota", "data", "no-code", "combine", "verify", "stop", "resume", "purge", "from-start"]
 
     struct Args {
-        var pos: [String] = [], opt: [String: String] = [:], flags = Set<String>()
+        var pos: [String] = []
+        private var opt: [String: String] = [:], flags = Set<String>()
+        private let options: [String: Bool]
 
-        init(_ argv: [String]) throws {
-            var i = 0
-            while i < argv.count {
-                let a = argv[i]
-                if a.hasPrefix("--"), a.count > 2 {
-                    let name = String(a.dropFirst(2))
-                    if let eq = name.firstIndex(of: "=") { opt[String(name[..<eq])] = String(name[name.index(after: eq)...]) }
-                    else if CLI.bools.contains(name) { flags.insert(name) }
-                    else {
-                        guard i + 1 < argv.count else { throw StudioError.value("\(a) needs a value") }
-                        i += 1
-                        opt[name] = argv[i]
-                    }
-                } else { pos.append(a) }
-                i += 1
+        /// `options`: what the command takes, true for an option with a value (`Command.options`). Anything else is a mistake worth
+        /// naming: a mistyped option used to be ignored, together with the word after it.
+        init(_ argv: [String], _ options: [String: Bool]) throws {
+            self.options = options
+            var rest = argv[...]
+            while let a = rest.popFirst() {
+                guard a.hasPrefix("--"), a.count > 2 else { pos.append(a); continue }
+                let parts = a.dropFirst(2).split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init), name = parts[0]
+                guard let valued = options[name] else { throw StudioError.value("unknown option --\(name)") }
+                guard valued else {
+                    if parts.count > 1 { throw StudioError.value("--\(name) takes no value") }
+                    flags.insert(name)
+                    continue
+                }
+                guard let value = parts.count > 1 ? parts[1] : rest.popFirst() else { throw StudioError.value("--\(name) needs a value") }
+                opt[name] = value
             }
         }
 
-        func has(_ f: String) -> Bool { flags.contains(f) }
-        subscript(_ k: String) -> String? { opt[k] }
+        func has(_ f: String) -> Bool {
+            assert(options[f] == false, "the usage does not show the switch --\(f)")
+            return flags.contains(f)
+        }
+        subscript(_ k: String) -> String? {
+            assert(options[k] == true, "the usage does not show --\(k) with a value")
+            return opt[k]
+        }
         func int(_ k: String) throws -> Int? {
-            guard let v = opt[k] else { return nil }
+            guard let v = self[k] else { return nil }
             guard let n = Int(v) else { throw StudioError.value("--\(k) must be a whole number") }
             return n
         }
@@ -41,6 +49,11 @@ public enum CLI {
     struct Command {
         let name: String, usage: String, help: String, pos: ClosedRange<Int>
         let run: (Args, inout Out) throws -> Void
+
+        /// The options that the usage shows, true for those shown with a value: "--project P" takes one, "[--all]" is a switch.
+        var options: [String: Bool] {
+            Rx(#"--([a-z][a-z-]*)( [^\s|\[\]-])?"#).all(usage).reduce(into: ["help": false]) { $0[$1[1]] = !$1[2].isEmpty }
+        }
     }
 
     public struct Out {
@@ -61,7 +74,7 @@ public enum CLI {
     static func when(_ ts: JSON) -> String { fmtTime(ts.optDbl.flatMap { $0 == 0 ? nil : $0 }, "MM-dd HH:mm") }
     static func pad(_ s: String, _ n: Int) -> String { s.count >= n ? s : s + String(repeating: " ", count: n - s.count) }
     static func lpad(_ s: String, _ n: Int) -> String { s.count >= n ? s : String(repeating: " ", count: n - s.count) + s }
-    static func num(_ v: JSON) -> String { v.optDbl.map { $0 == $0.rounded() ? String(Int($0)) : String($0) } ?? "?" }
+    static func num(_ v: JSON) -> String { v.optDbl.map { Int(exactly: $0).map(String.init) ?? String($0) } ?? "?" }
 
     static func project(_ slug: String) throws -> JSON {
         guard let p = try DB.project(slug) else { throw StudioError.value("unknown project \(slug)") }
@@ -91,8 +104,7 @@ public enum CLI {
     }
 
     static func control(_ a: Args, _ action: String, _ o: inout Out) throws {
-        if a.has("all") {
-            if action == "cancel" { return o.set(false, "cancel --all is not supported; cancel per project") }
+        if action != "cancel", a.has("all") {
             try Projects.pauseAll(action == "pause")
             return o.set(true, "studio \(action)d")
         }
@@ -101,7 +113,7 @@ public enum CLI {
             try Projects.setProjectState(p, ["pause": "paused", "resume": "active", "cancel": "cancelled"][action]!)
             return o.set(true, "project \(p) \(action)d")
         }
-        o.set(false, "give --project, --work or --all")
+        o.set(false, action == "cancel" ? "give --project or --work" : "give --project, --work or --all")
     }
 
     static func folder(_ a: Args, _ o: inout Out) throws {
@@ -207,7 +219,7 @@ public enum CLI {
         },
         Command(name: "quota-set", usage: "<pool> <win> <used_pct> [--resets-at TS]", help: "store a manual usage reading", pos: 3...3) { a, o in
             guard let pct = Double(a.pos[2]) else { throw StudioError.value("used_pct must be a number") }
-            try Quota.setManual(a.pos[0], a.pos[1], pct, resetsAt: a["resets-at"].flatMap(Double.init))
+            try Quota.setManual(a.pos[0], a.pos[1], pct, resetsAt: a["resets-at"].map { Double($0) ?? .nan })
             o.set(true, "manual reading stored for \(a.pos[0]) \(a.pos[1])")
         },
         Command(name: "new", usage: "<name> [--kind app] [--platforms ios,ipados] [--bundle ID] [--parent DIR] [--no-scaffold] [--github private|public]", help: "create a product repo (optionally on GitHub via gh)",
@@ -218,7 +230,7 @@ public enum CLI {
         },
         Command(name: "adopt", usage: "<repo> <name> [--kind app] [--platforms ios,ipados] [--bundle ID] [--base BRANCH] [--check]", help: "adopt an existing repo (worked on in a worktree); --check only reports",
                 pos: 2...2) { a, o in
-            if a["check"] != nil {
+            if a.has("check") {
                 let c = Projects.adoptCheck(a.pos[0], a.pos[1], base: a["base"] ?? "HEAD"), bl = c["blockers"].strings
                 o.set(bl.isEmpty, bl.isEmpty ? "safe to adopt \(c["repo"].s) as \(c["slug"].s)" : "cannot adopt yet", bl.map { "blocker: " + $0 } + c["notes"].strings.map { "note: " + $0 })
                 return
@@ -358,7 +370,7 @@ public enum CLI {
             }
             o.set(true, "\(a.pos[0]) builds for: \(cur.joined(separator: ", "))")
         },
-        Command(name: "models", usage: "[tier … | specialist … | limit … | add-provider <name> <adapter> <path> <cheap> <standard> <deep> | onboard <provider> | remove|logout <provider>]",
+        Command(name: "models", usage: "[tier … | specialist … | limit … | add-provider <name> <adapter> <path> <cheap> <standard> <deep> | onboard <provider> | remove|logout <provider>] [--provider P] [--model M] [--effort E] [--clear] [--app SLUG] [--os ios|ipados|macos]",
                 help: "show or choose providers, models and effort (per tier, specialist or work item)", pos: 0...7) { a, o in try models(a, &o) },
         Command(name: "ui", usage: "", help: "open the Studio app: status, what waits for you and why, a button per choice", pos: 0...0) { _, o in
             guard let app = Decide.appBundle() else { return o.set(false, "the Studio app is not built yet: run studio/app/build_app.sh") }
@@ -392,7 +404,11 @@ public enum CLI {
             let r = try DB.auditVerify()
             o.set(r.ok, "audit chain \(r.ok ? "intact" : "BROKEN at seq \(r.bad ?? 0)") (\(r.rows) rows verified)")
         },
-        Command(name: "rag", usage: "[--scope S] [--query Q] [--keyword]", help: "refresh the index (and embed new passages), or search a scope; --keyword skips semantic ranking", pos: 0...0) { a, o in
+        Command(name: "rag", usage: "[--scope S] [--query Q] [--keyword] [--add URL]", help: "refresh the index (and embed new passages), search a scope (--keyword skips semantic ranking), or add a page of an approved site to the shared sources", pos: 0...0) { a, o in
+            if let url = a["add"] {
+                let result = try Rag.ingestURL(url), added = !result.hasPrefix("excluded")
+                return o.set(added, "\(url): \(result)", added ? [] : ["approved sites (rag.approved_domains): " + Config.get("rag.approved_domains").strings.joined(separator: ", ")])
+            }
             if let q = a["query"] {
                 guard let scope = a["scope"] else { return o.set(false, "--query needs --scope (project:<slug> or shared)") }
                 return o.set(true, q + (Embed.current == nil ? " (keyword only: no embedding model installed)" : ""), try Rag.search(scope, q, semantic: !a.has("keyword")).map {
@@ -531,7 +547,7 @@ public enum CLI {
         Command(name: "folder", usage: "<app> --shared|--separate|--moved PATH",
                 help: "where the studio works: your own folder and branch (shared) or a private worktree on studio/<app> (separate); --moved: the app's folder is now at PATH",
                 pos: 1...1) { a, o in try folder(a, &o) },
-        Command(name: "sync", usage: "<app> [--status|--reset|--undo|--combine]",
+        Command(name: "sync", usage: "<app> [--status|--combine|--deliver|--save|--discard|--reset|--undo]",
                 help: "bring the studio branch up to date with the owner's base branch (backup kept; merge aborts on conflict)", pos: 1...1) { a, o in
             if a.has("status") { let s = try Sync.status(a.pos[0]); return o.set(true, "sync status", [s.dump()]) }
             if a.has("combine") { let (c, what, lines) = try Sync.combine(a.pos[0]); return o.set(c || what.contains("already"), what, lines) }
@@ -557,7 +573,7 @@ public enum CLI {
         },
         Command(name: "vscode-ext", usage: "[status|install|remove|reload] [--window PID]",
                 help: "the Game Studio MCP extension (VS Code language tools for the studio and VS Code chat): report it, install or update it, remove it, reload windows", pos: 0...1) { a, o in
-            let (head, lines) = try VSCodeBridge.manage(a.has("remove") ? "remove" : a.pos.first ?? "install", window: try a.int("window"))
+            let (head, lines) = try VSCodeBridge.manage(a.pos.first ?? "install", window: try a.int("window"))
             o.set(true, head, lines)
         },
         Command(name: "security", usage: "[--verify]",
@@ -639,7 +655,7 @@ public enum CLI {
                 help: "phone chat over Telegram with no tunnel (outgoing requests only); setup reads the BotFather token from stdin", pos: 1...2) { a, o in
             switch a.pos[0] {
             case "setup":
-                FileHandle.standardError.write(Data("Paste the BotFather token, then Enter: ".utf8))
+                try? FileHandle.standardError.write(contentsOf: Data("Paste the BotFather token, then Enter: ".utf8))
                 let (bot, code) = try ChatBot.setup(token: readLine(strippingNewline: true) ?? "")
                 if let p = a["provider"] { try ChatBot.setProvider(p) }
                 o.set(true, "bot @\(bot) ready", ["In Telegram open https://t.me/\(bot) and send:  /pair \(code)   (valid 15 minutes)",
@@ -686,10 +702,10 @@ public enum CLI {
             o.set(false, "unknown command \(name) (studio help lists commands)")
             return (1, o.text)
         }
+        let usage = "usage: studio \(cmd.name) \(cmd.usage)", a: Args
+        do { a = try Args(Array(argv.dropFirst()), cmd.options) } catch { o.set(false, "\(error)", [usage]); return (1, o.text) }
         do {
-            let a = try Args(Array(argv.dropFirst()))
-            if a.has("help") || !cmd.pos.contains(a.pos.count) { o.set(a.has("help"), "usage: studio \(cmd.name) \(cmd.usage)", [cmd.help]) }
-            else { try cmd.run(a, &o) }
+            if a.has("help") || !cmd.pos.contains(a.pos.count) { o.set(a.has("help"), usage, [cmd.help]) } else { try cmd.run(a, &o) }
         } catch { o.set(false, "\(error)".cut(300)) }
         if o.head.isEmpty { return (o.ok ? 0 : 1, o.rows.isEmpty ? "" : o.rows.joined(separator: "\n") + "\n") }
         return (o.ok ? 0 : 1, o.text)

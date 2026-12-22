@@ -186,7 +186,7 @@
       0,
       7
     ],
-    "usage": "[tier … | specialist … | limit … | add-provider <name> <adapter> <path> <cheap> <standard> <deep> | onboard <provider> | remove|logout <provider>]"
+    "usage": "[tier … | specialist … | limit … | add-provider <name> <adapter> <path> <cheap> <standard> <deep> | onboard <provider> | remove|logout <provider>] [--provider P] [--model M] [--effort E] [--clear] [--app SLUG] [--os ios|ipados|macos]"
   },
   {
     "help": "open the Studio app: status, what waits for you and why, a button per choice",
@@ -234,13 +234,13 @@
     "usage": ""
   },
   {
-    "help": "refresh the index (and embed new passages), or search a scope; --keyword skips semantic ranking",
+    "help": "refresh the index (and embed new passages), search a scope (--keyword skips semantic ranking), or add a page of an approved site to the shared sources",
     "name": "rag",
     "pos": [
       0,
       0
     ],
-    "usage": "[--scope S] [--query Q] [--keyword]"
+    "usage": "[--scope S] [--query Q] [--keyword] [--add URL]"
   },
   {
     "help": "what the studio can do: no topic lists capabilities, a topic searches the guide and manuals; --refresh re-indexes the guide",
@@ -420,7 +420,7 @@
       1,
       1
     ],
-    "usage": "<app> [--status|--reset|--undo|--combine]"
+    "usage": "<app> [--status|--combine|--deliver|--save|--discard|--reset|--undo]"
   },
   {
     "help": "restore points: repo (incl. uncommitted files) as tag restore/NAME + installed app + studio data; back saves the current state first",

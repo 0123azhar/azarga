@@ -298,8 +298,9 @@ public enum Quota {
         guard self.pool(pool) != nil else {
             throw StudioError.value("unknown pool \(pool); known: \(pools.map { $0.0 }.joined(separator: ", "))")
         }
-        // inf (`quota-set … inf`, or 1e999 over the owner tools) would be stored and trap every later status read in Int(…)
-        guard usedPct.isFinite, resetsAt?.isFinite ?? true else { throw StudioError.value("used_pct and resets_at must be finite numbers") }
+        // a stored inf or 1e300 (`quota-set`, the owner tools) would trap every later status read in Int(…)
+        guard (0...100).contains(usedPct) else { throw StudioError.value("used_pct must be between 0 and 100") }
+        guard resetsAt.map((0...4e9).contains) ?? true else { throw StudioError.value("resets_at must be a time in seconds since 1970") }
         try record(pool, win, usedPct, resetsAt, "manual", "entered by owner")
         try DB.audit("quota.manual", actor: "owner", ["pool": J(pool), "win": J(win), "used_pct": J(usedPct), "resets_at": J(resetsAt)])
     }
@@ -380,7 +381,7 @@ public enum Quota {
     /// After a usage refresh: when a provider has room again, lift the waits early ("or sooner if usage frees up").
     @discardableResult
     static func releaseIfFree() throws -> Int {
-        let free = try ["claude", "codex"].filter { try providerState($0)["eligible"].truthy }
+        let free = try Providers.names().filter { try providerState($0)["eligible"].truthy }
         return free.isEmpty ? 0 : try releaseWaits("usage freed up: " + free.joined(separator: ", "))
     }
 

@@ -43,6 +43,14 @@ final class GitHubMCPTests: Base {
         XCTAssertEqual([calls.last!["params"]["arguments"]["owner"].s, calls.last!["params"]["arguments"]["repo"].s], ["me", "demo"])
         _ = qa.call("github_search_code", ["query": "Player"])
         XCTAssertEqual(calls.last!["params"]["arguments"]["query"].s, "Player repo:me/demo")
+        // GitHub reads a second repo: as "in either", so these searched every repository that the owner's token can read.
+        let asked = calls.count
+        for query in ["Player repo:me/secret", "REPO:me/secret", "x user:me", "org:acme token", "Player OR password"] {
+            let out = qa.call("github_search_code", ["query": J(query)])
+            XCTAssertTrue(out.hasPrefix("FAIL") && out.contains("the search stays in me/demo"), "\(query): \(out)")
+        }
+        XCTAssertEqual(calls.count, asked)
+        XCTAssertTrue(qa.call("github_search_code", ["query": "user: root or repository"]).hasPrefix("OK"))
         let owner = OwnerMCP()
         XCTAssertTrue(owner.toolNames.contains("github_create_issue"))
         XCTAssertTrue(owner.call("github_list_issues", ["app": "demo"]).hasPrefix("OK"))

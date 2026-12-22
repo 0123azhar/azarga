@@ -303,8 +303,10 @@ public final class OwnerMCP {
                   params: [s("app"), s("mode", required: false)]) { a in
                 let slug = a["app"].s
                 if a["mode"].s == "status" { return fmt(true, "sync status", try Sync.status(slug)) }
-                let m = Sync.Mode(rawValue: a["mode"].str ?? "merge") ?? .merge
-                let (changed, what, lines) = try Sync.run(slug, m == .ff ? .merge : m)
+                guard let m = Sync.Mode(rawValue: firstNonEmpty(a["mode"].s, "merge")), m != .ff else {
+                    throw StudioError.value("mode must be status, merge, deliver, reset, save, discard or undo")
+                }
+                let (changed, what, lines) = try Sync.run(slug, m)
                 return fmt(changed || what.contains("up to date"), what, lines.isEmpty ? nil : J(lines))
             },
             .init(name: "restore_point", desc: "Guard rail before risky changes: action save (app = adopted app slug; saves its repo incl. uncommitted files, the installed studio app and studio data) or list. Restoring is done on the Mac only (`studio restore back NAME`).",
@@ -456,7 +458,8 @@ public final class OwnerMCP {
         let label = "Codex / ChatGPT Codex (new sessions)"
         let exists = FileManager.default.fileExists(atPath: path)
         if !exists && remove { return "skip \(label): no config" }
-        var lines = (Files.read(path) ?? "").components(separatedBy: "\n")
+        guard let text = exists ? Files.read(path) : "" else { throw StudioError.value("\(path) cannot be read; not touched") }
+        var lines = text.components(separatedBy: "\n")
         if let start = lines.firstIndex(of: "[mcp_servers.game-studio]") {      // drop the old block up to the next table
             var end = start + 1
             while end < lines.count, !lines[end].hasPrefix("[") { end += 1 }

@@ -84,4 +84,15 @@ final class BugHuntQuotaTests: Base {
         XCTAssertThrowsError(try Quota.setManual("claude_sub", "five_hour", 50, resetsAt: .infinity))
         XCTAssertNoThrow(try Quota.setManual("claude_sub", "five_hour", 50))
     }
+
+    // 1e300 is finite too: it was stored, and every later `studio quota` and state read trapped in Int(1e300).
+    func testAManualReadingOutsideItsRangeIsRefused() throws {
+        for used in [1e300, -1, 101] { XCTAssertThrowsError(try Quota.setManual("claude_sub", "five_hour", used), "\(used)") }
+        for reset in [1e300, -1] { XCTAssertThrowsError(try Quota.setManual("claude_sub", "five_hour", 50, resetsAt: reset), "\(reset)") }
+        for args in [["50", "--resets-at", "1e300"], ["50", "--resets-at", "soon"], ["1e300"]] {
+            XCTAssertNotEqual(CLI.main(["quota-set", "claude_sub", "five_hour"] + args).code, 0, "\(args)")
+        }
+        XCTAssertEqual(CLI.main(["quota-set", "claude_sub", "five_hour", "50", "--resets-at", "\(Int(now()) + 60)"]).code, 0)
+        XCTAssertEqual(CLI.main(["usage"]).code, 0)
+    }
 }

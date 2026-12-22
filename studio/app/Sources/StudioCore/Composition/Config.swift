@@ -72,7 +72,7 @@ public enum Config {
     static func readable(_ f: String) -> JSON? {
         guard let text = Files.read(f), !text.trimmed.isEmpty else { return [:] }
         if let j = JSON.parse(text) { return j }
-        FileHandle.standardError.write(Data("studio: \(f) is not valid JSON; fix it by hand, the change was not saved\n".utf8))
+        try? FileHandle.standardError.write(contentsOf: Data("studio: \(f) is not valid JSON; fix it by hand, the change was not saved\n".utf8))
         return nil
     }
 

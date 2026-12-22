@@ -208,7 +208,7 @@ public enum Sync {
                             "-m", "Merge \(b) into \(br) (studio sync)"])
             if !r.ok {
                 if settleVersions(w) { return try done("merged \(behind) commits from \(b) into \(br), kept \(ahead) studio commits (both sides changed a version line: kept the higher)", ref) }
-                let conflicts = Git.run(w, "diff", "--name-only", "--diff-filter=U").split(separator: "\n").prefix(10).map { "conflict: " + $0 }
+                let conflicts = Git.names(w, "diff", "--name-only", "--diff-filter=U").prefix(10).map { "conflict: " + $0 }
                 _ = Sh.run(["git", "-C", w, "merge", "--abort"])
                 _ = Sh.run(["git", "-C", w, "reset", "-q", "--hard", tip])
                 try Git.check(w, "update-ref", "-d", ref)
@@ -223,7 +223,7 @@ public enum Sync {
     /// A merge that conflicts only on version lines (both sides bumped the same `"version": "x.y.z"`) is finished by keeping the
     /// higher version. Returns false and changes nothing when any conflict is something else.
     static func settleVersions(_ w: String) -> Bool {
-        let files = Git.run(w, "diff", "--name-only", "--diff-filter=U").split(separator: "\n").map(String.init)
+        let files = Git.names(w, "diff", "--name-only", "--diff-filter=U")
         let rx = try! NSRegularExpression(pattern: "<<<<<<< [^\\n]*\\n([^\\n]*version[^\\n]*)\\n=======\\n([^\\n]*version[^\\n]*)\\n>>>>>>> [^\\n]*")
         func ver(_ l: String) -> [Int] { l.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) } }
         var fixed: [(String, String)] = []

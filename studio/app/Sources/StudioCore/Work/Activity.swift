@@ -9,11 +9,7 @@ public enum Activity {
     public static func summarize(_ line: String) -> String? { StreamSummary.line(line) }
 
     static func append(_ workId: Int, _ text: String) {
-        let p = path(workId)
-        try? Files.mkdir(Files.join(Config.gsHome(), "logs"))
-        let data = Data("[\(fmtTime(now(), "HH:mm:ss"))] \(text)\n".utf8)
-        if let h = FileHandle(forWritingAtPath: p) { h.seekToEndOfFile(); h.write(data); try? h.close() }
-        else { FileManager.default.createFile(atPath: p, contents: data) }
+        try? Files.appendPrivate(path(workId), "[\(fmtTime(now(), "HH:mm:ss"))] \(text)\n")          // lines from several processes stay whole
     }
 
     /// Last `maxBytes` of a work item's activity log ("" when none).

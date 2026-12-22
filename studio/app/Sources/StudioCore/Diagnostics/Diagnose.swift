@@ -10,7 +10,7 @@ extension AppState {
         let appState = try DB.project(slug)?["state"].s ?? "missing"
         let sched = Scheduler.isRunning(), paused = try DB.kvGet("paused_all").truthy
         var providers: JSON = [:], free: [String] = []
-        for p in ["claude", "codex"] {
+        for p in Providers.names() {
             let s = try Quota.providerState(p)
             if s["eligible"].truthy { free.append(p) }
             providers[p] = ["eligible": s["eligible"], "reason": s["reason"], "until": J(fmtTime(s["until"].optDbl, "EEE HH:mm"))]

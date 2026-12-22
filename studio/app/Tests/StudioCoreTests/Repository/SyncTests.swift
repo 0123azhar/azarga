@@ -81,6 +81,10 @@ final class SyncTests: Base {
         XCTAssertTrue(try DB.leaseAcquire("repo:demo", "work:1"))
         XCTAssertThrowsError(try Sync.run("demo"))
         try DB.leaseRelease("repo:demo", "work:1")
+        let tip = Git.run(wt, "rev-parse", "HEAD")                                                 // a mistyped mode merged instead
+        let out = OwnerMCP().call("sync_app", ["app": "demo", "mode": "undo!"])
+        XCTAssertTrue(out.hasPrefix("FAIL") && out.contains("status, merge, deliver"), out)
+        XCTAssertEqual(Git.run(wt, "rev-parse", "HEAD"), tip)
         XCTAssertTrue(OwnerMCP().call("sync_app", ["app": "demo"]).hasPrefix("OK"))
     }
 
@@ -131,16 +135,16 @@ final class SyncTests: Base {
     }
 
     func testCombineCommitsOwnerFilesSettlesVersionConflictAndDelivers() throws {
-        try commit(repo, "v.json", "{\n  \"version\": \"0.2.3\"\n}\n")
+        try commit(repo, "versión.json", "{\n  \"version\": \"0.2.3\"\n}\n")
         XCTAssertTrue(try Sync.run("demo", .ff).0)
-        try commit(wt, "v.json", "{\n  \"version\": \"0.2.6\"\n}\n")                        // studio bumped further
+        try commit(wt, "versión.json", "{\n  \"version\": \"0.2.6\"\n}\n")                        // studio bumped further
         try commit(wt, "s.txt", "studio")
-        try "{\n  \"version\": \"0.2.4\"\n}\n".write(toFile: Files.join(repo, "v.json"), atomically: true, encoding: .utf8)   // owner: uncommitted
+        try "{\n  \"version\": \"0.2.4\"\n}\n".write(toFile: Files.join(repo, "versión.json"), atomically: true, encoding: .utf8)   // owner: uncommitted
         try "mine".write(toFile: Files.join(repo, "o.txt"), atomically: true, encoding: .utf8)
         XCTAssertEqual(try Sync.status("demo")["mine"].int, 2)
         let (ok, what, notes) = try Sync.combine("demo")
         XCTAssertTrue(ok, what + notes.joined(separator: "|"))
-        XCTAssertTrue((Files.read(Files.join(repo, "v.json")) ?? "").contains("0.2.6"))                 // higher version kept, in the owner's checkout too
+        XCTAssertTrue((Files.read(Files.join(repo, "versión.json")) ?? "").contains("0.2.6"))                 // higher version kept, in the owner's checkout too
         XCTAssertTrue(Files.exists(Files.join(repo, "s.txt")) && Files.exists(Files.join(wt, "o.txt")))
         let st = try Sync.status("demo")
         XCTAssertEqual([st["ahead"].int, st["behind"].int, st["mine"].int], [0, 0, 0])

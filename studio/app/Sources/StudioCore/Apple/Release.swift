@@ -97,7 +97,7 @@ public enum Release {
     static func sameCode(_ workdir: String, _ evCommit: String, _ head: String) -> Bool {
         if evCommit.isEmpty || evCommit == head { return !evCommit.isEmpty }
         if !Sh.run(["git", "-C", workdir, "merge-base", "--is-ancestor", evCommit, head]).ok { return false }
-        return Git.run(workdir, "diff", "--name-only", evCommit, head).lines.filter { !$0.isEmpty }
+        return Git.names(workdir, "diff", "--name-only", "--no-renames", evCommit, head)      // code moved into docs/ is a change of the code
             .allSatisfy { f in nonCode.contains { f.hasPrefix($0) } }
     }
 

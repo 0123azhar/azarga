@@ -3,6 +3,7 @@
 import Foundation
 import XCTest
 @testable import StudioCore
+import SwilChainRAG
 @_spi(Internal) import SwilChainTools
 
 final class RagTests: Base {
@@ -32,6 +33,28 @@ final class RagTests: Base {
         XCTAssertEqual(try Rag.search("project:a", "zebracorn"), [])
         Config.set("rag.employer_terms", ["Initech"])
         XCTAssertEqual(try Rag.ingestText("project:a", "docs/w.md", "Initech roadmap", "requirements"), "excluded: employer material")
+    }
+
+    // git lists "docs/Übersicht.md" in quotes and escaped, so such a file was never found and never indexed.
+    func testFilesWithAnyNameAreIndexed() throws {
+        let p = try Projects.new("Umlaut", parent: tmp, scaffold: false), root = p["workdir"].s
+        try Files.write(Files.join(root, "docs/Übersicht – Ziele.md"), "# Ziele\n\nDer Zaubertrank heilt das Quokka.\n")
+        checkedGit(root, "add", "-A"); checkedGit(root, "commit", "-qm", "docs")
+        _ = try Rag.ingestProject("umlaut")
+        XCTAssertEqual(try Rag.search("project:umlaut", "Zaubertrank Quokka").first?["source"].s.precomposedStringWithCanonicalMapping, "docs/Übersicht – Ziele.md")
+    }
+
+    // The loader for approved sites was wired and shown on the Components page, but nothing called it: the shared sources stayed empty.
+    func testAPageOfAnApprovedSiteCanBeAddedForEveryApp() throws {
+        let page = "<html><head><title>Timers</title></head><body><p>" + String(repeating: "A quokka timer fires once. ", count: 20) + "</p></body></html>"
+        let site = WebDocumentLoader(approvedDomains: { ["docs.swift.org"] }, fetch: { _ in Data(page.utf8) })
+        XCTAssertEqual(try Rag.ingestURL("https://docs.swift.org/timers", from: site), "added")
+        XCTAssertEqual(try Rag.ingestURL("https://docs.swift.org/timers", from: site), "unchanged")
+        try project("a")
+        XCTAssertEqual(try Rag.search("project:a", "quokka timer").first?["source"].s, "https://docs.swift.org/timers")
+        let refused = CLI.main(["rag", "--add", "https://example.com/x"])
+        XCTAssertEqual(refused.code, 1)
+        XCTAssertTrue(refused.out.contains("example.com is not an approved domain") && refused.out.contains("developer.apple.com"), refused.out)
     }
 
     func testExpiry() throws {

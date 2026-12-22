@@ -197,15 +197,20 @@ public enum ChatBot {
         }
     }
 
-    /// Telegram allows 4096 characters per message.
-    static func chunks(_ t: String) -> [String] {
-        var out: [String] = [], cur = ""
-        for line in t.components(separatedBy: "\n") {
-            if cur.count + line.count + 1 > 3900, !cur.isEmpty { out.append(cur); cur = "" }
-            cur += (cur.isEmpty ? "" : "\n") + String(line.prefix(3900))
+    /// Telegram takes 4096 UTF-16 units per message. A longer text is split at line ends, and a longer line wherever it has to be.
+    static func chunks(_ t: String, limit: Int = 3900) -> [String] {
+        var out: [String] = [], rest = Substring(t)
+        while rest.utf16.count > limit {
+            var end = rest.startIndex, used = 0
+            while used + rest[end].utf16.count <= limit { used += rest[end].utf16.count; rest.formIndex(after: &end) }
+            if end == rest.startIndex { rest.formIndex(after: &end) }                  // a single character longer than that
+            if let line = rest[..<end].lastIndex(where: \.isNewline), !rest[end].isNewline { end = line }
+            out.append(String(rest[..<end]))
+            rest = rest[end...]
+            if rest.first?.isNewline == true { rest.removeFirst() }
         }
-        if !cur.isEmpty { out.append(cur) }
-        return out.isEmpty ? [" "] : out
+        out = (out + [String(rest)]).filter { !$0.trimmed.isEmpty }                    // Telegram refuses an empty message
+        return out.isEmpty ? ["(the answer is empty)"] : out
     }
 
     /// One long-poll round: fetch updates after the stored offset, handle each, advance the offset.

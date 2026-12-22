@@ -81,20 +81,9 @@ public enum DesktopDrive {
     }
 
     public static func key(_ combo: String) throws -> String {
+        let k = try UIDrive.chord(combo)
         try ready()
-        var flags: CGEventFlags = [], name = ""
-        for part in combo.lowercased().split(separator: "+").map(String.init) {
-            switch part {
-            case "cmd", "command": flags.insert(.maskCommand)
-            case "shift": flags.insert(.maskShift)
-            case "opt", "option", "alt": flags.insert(.maskAlternate)
-            case "ctrl", "control": flags.insert(.maskControl)
-            default: name = part
-            }
-        }
-        if let code = UIDrive.keys[name] { UIDrive.post(code, flags: flags) }
-        else if name.count == 1 { UIDrive.post(UIDrive.letterCode[name] ?? 0, text: flags.isEmpty ? name : nil, flags: flags) }
-        else { throw StudioError.value("unknown key '\(name)'") }
+        UIDrive.post(k.code, text: k.text, flags: k.flags)
         UIDrive.settle()
         return "pressed \(combo)"
     }

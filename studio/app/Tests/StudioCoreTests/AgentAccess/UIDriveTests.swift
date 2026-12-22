@@ -47,6 +47,33 @@ final class BugHuntQuitTests: Base {
         XCTAssertTrue(app.isRunning)
         XCTAssertTrue(Files.exists(UIDrive.sessionPath("demo")))                         // still reachable by ui_view and ui_quit
     }
+
+    // The tested app had ended, and macOS had given its number to another program: ui_quit quit that one, and taps went to it.
+    func testAnotherProgramWithTheSameNumberIsNotTheTestedApp() throws {
+        _ = try Projects.new("Demo", parent: tmp, scaffold: false)
+        var session: JSON = ["platform": "macos", "own": true]
+        StoredProcess.remember(getpid(), in: &session)
+        try Files.write(UIDrive.sessionPath("demo"), session.dump())
+        XCTAssertEqual(UIDrive.pid("demo"), getpid())
+        session["pid_started"] = .int(session["pid_started"].int - 1_000_000)
+        try Files.write(UIDrive.sessionPath("demo"), session.dump())
+        XCTAssertFalse(UIDrive.alive("demo"))
+        XCTAssertEqual(UIDrive.quit("demo"), .quit)                                      // it is gone, and this process still runs
+        XCTAssertFalse(Files.exists(UIDrive.sessionPath("demo")))
+    }
+}
+
+final class KeyTests: XCTestCase {
+    // A character without a key of its own got the code of "a": cmd+. (stop) selected everything, and the next typed text replaced it.
+    func testACombinationNamesItsOwnKey() throws {
+        func code(_ combo: String) throws -> Int { Int(try UIDrive.chord(combo).code) }
+        XCTAssertEqual(try ["cmd+a", "cmd+.", "cmd+`", "cmd+,", "cmd+s", "ctrl+return"].map(code), [0, 47, 50, 43, 1, 36])
+        XCTAssertEqual(try UIDrive.chord("shift+cmd+z").flags, [.maskShift, .maskCommand])
+        XCTAssertEqual(try UIDrive.chord("é").text, "é")                                  // typed as text: needs no key
+        for unknown in ["cmd+é", "cmd+", "volume"] {
+            XCTAssertThrowsError(try UIDrive.chord(unknown), unknown) { XCTAssertTrue("\($0)".hasPrefix("unknown key"), "\($0)") }
+        }
+    }
 }
 
 final class BugHuntScrollReplyTests: XCTestCase {
