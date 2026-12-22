@@ -585,12 +585,9 @@ public enum CLI {
                     print(line)
                     fflush(stdout)
                 }
-            case "stop":
-                let pid = Int32(Remote.status()["running"].truthy ? Remote.load()["pid"].int : 0)
-                if pid > 0 { kill(pid, SIGTERM) }
-                o.set(true, pid > 0 ? "remote access stopping" : "remote access was not running")
+            case "stop": o.set(true, try Remote.stop() ? "remote access stopping" : "remote access was not running")
             case "status":
-                let st = Remote.status()
+                let st = try Remote.status()
                 o.set(true, st["running"].truthy ? "remote access on: \(st["mcp_url"].s.isEmpty ? "waiting for the tunnel address" : st["mcp_url"].s)" : "remote access off",
                       (st["agent_card_url"].s.isEmpty ? [] : ["A2A agent card: \(st["agent_card_url"].s)"])
                       + st["pending"].arr.map { "sign-in code \($0["code"].s) for \($0["client"].s)" }

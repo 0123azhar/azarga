@@ -410,7 +410,7 @@ public enum AppState {
     }
 
     public static func state() throws -> JSON {
-        let remote = Remote.status()
+        let remote = try Remote.status()
         let dec = try Decide.items(), ids = Set(dec.map { $0["work"]["id"].int })
         return ["running": .bool(Scheduler.isRunning()), "status": J(try Decide.statusLine()), "queued": .int(try Decide.queued()),
                 "paused_all": .bool(try DB.kvGet("paused_all").truthy),

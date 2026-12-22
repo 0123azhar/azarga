@@ -32,10 +32,12 @@ public enum Security {
                     : row("audit", "Audit log was altered", "bad", "The chain breaks at entry \(v.bad ?? 0). Entries from there on cannot be trusted."))
             } else { rows.append(row("audit", "Audit log could not be read", "bad", "The studio database did not answer.")) }
         }
-        let r = Remote.status(), apps = r["clients"].arr.filter { $0["signed_in"].truthy }.count
-        let appsText = apps == 1 ? "1 app is signed in" : "\(apps) apps are signed in"
-        rows.append(!r["running"].truthy ? row("remote", "Remote access is off", "ok", "Nothing outside this Mac can reach the studio. \(appsText).")
-            : row("remote", "Remote access is on", "warn", "\(appsText). Signed-in apps can control the studio over the internet."))
+        if let r = try? Remote.status() {
+            let apps = r["clients"].arr.filter { $0["signed_in"].truthy }.count
+            let appsText = apps == 1 ? "1 app is signed in" : "\(apps) apps are signed in"
+            rows.append(!r["running"].truthy ? row("remote", "Remote access is off", "ok", "Nothing outside this Mac can reach the studio. \(appsText).")
+                : row("remote", "Remote access is on", "warn", "\(appsText). Signed-in apps can control the studio over the internet."))
+        } else { rows.append(row("remote", "Remote access could not be checked", "bad", "The studio database did not answer, so it may be on.")) }
         rows.append(Config.get("security.remote.approvals").truthy
             ? row("remote_approvals", "Remote apps can approve releases", "warn", "A signed-in remote app can approve release, signing and upload steps.")
             : row("remote_approvals", "Release approvals stay on this Mac", "ok", "Remote apps cannot approve release, signing or upload steps."))

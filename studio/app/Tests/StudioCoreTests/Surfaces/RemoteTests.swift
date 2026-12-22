@@ -73,7 +73,7 @@ final class RemoteTests: Base {
         let t2 = j(call("POST", "/token", form: ["grant_type": "refresh_token", "refresh_token": tok["refresh_token"].s]))
         XCTAssertFalse(t2["access_token"].s.isEmpty)
         XCTAssertEqual(call("POST", "/token", form: ["grant_type": "refresh_token", "refresh_token": tok["refresh_token"].s]).status, 400)
-        XCTAssertFalse(Remote.load().dump().contains(t2["access_token"].s))                                  // stored hashed only
+        XCTAssertFalse(try Remote.load().dump().contains(t2["access_token"].s))                                  // stored hashed only
         try Remote.revoke(cid2)
         XCTAssertEqual(call("POST", "/mcp", json: ["jsonrpc": "2.0", "id": 1, "method": "tools/list"],
                             headers: ["authorization": "Bearer \(t2["access_token"].s)"]).status, 401)
@@ -97,6 +97,44 @@ final class RemoteTests: Base {
             XCTAssertNil(try Remote.client(r), "round \(round): the revoked app is signed in again")
             guard try Remote.client(r) == nil else { return }
         }
+    }
+
+    /// Before the tunnel has an address, and while that address cannot be stored, a request for any other host used to be served.
+    func testOnlyThisMacIsAnsweredWithoutAPublishedAddress() throws {
+        func status(_ host: String) -> Int { Remote.serve(.init(method: "GET", path: "/", query: [:], headers: ["host": host], body: Data()), mcp: mcp).status }
+        var log: [String] = []
+        XCTAssertEqual([status("127.0.0.1:8797"), status("evil.example"), status("demo.trycloudflare.com")], [200, 421, 421])
+        try refuseWrites(to: Remote.key)
+        Remote.publish(base) { log.append($0) }
+        XCTAssertEqual(status("demo.trycloudflare.com"), 421)
+        try allowWrites()
+        for _ in 0..<2 { Remote.publish(base) { log.append($0) } }                    // cloudflared can repeat its address
+        XCTAssertEqual([status("demo.trycloudflare.com"), status("evil.example")], [200, 421])
+        XCTAssertEqual(log.count, 2, "\(log)")
+        XCTAssertTrue(log[0].hasPrefix("FAIL: the address \(base) could not be stored"), log[0])
+        XCTAssertEqual(log.last, "OK: studio reachable at \(base)/mcp")
+    }
+
+    /// `studio remote stop` said "not running" and the security checkup "off" when the database could not tell.
+    func testRemoteAccessIsNotReportedOffWhenTheDatabaseDoesNotAnswer() throws {
+        let server = Process()
+        server.executableURL = URL(fileURLWithPath: "/bin/sleep"); server.arguments = ["30"]
+        try server.run()
+        defer { server.terminate() }
+        try Remote.change { $0["pid"] = .int(Int(server.processIdentifier)) }
+        func checkup() -> String { Security.checkup().first { $0["id"].s == "remote" }?["state"].s ?? "" }
+        XCTAssertEqual(checkup(), "warn")
+        try DB.x("ALTER TABLE kv RENAME TO away")
+        for command in ["stop", "status"] { XCTAssertTrue(CLI.main(["remote", command]).out.hasPrefix("FAIL"), command) }
+        XCTAssertEqual(checkup(), "bad")
+        XCTAssertTrue(server.isRunning)
+
+        try DB.x("ALTER TABLE away RENAME TO kv")
+        XCTAssertTrue(CLI.main(["remote", "stop"]).out.contains("remote access stopping"))
+        server.waitUntilExit()
+        XCTAssertEqual(server.terminationStatus, SIGTERM)
+        XCTAssertTrue(CLI.main(["remote", "stop"]).out.contains("was not running"))
+        XCTAssertEqual(checkup(), "ok")
     }
 
     /// An app that gets 401 drops its sign-in, and the owner has to connect it again with a code from the Mac.
@@ -144,7 +182,7 @@ final class RemoteTests: Base {
         let (_, _, l2) = signIn("999999x")
         let d = call("POST", "/authorize", form: ["login": l2, "decision": "deny"])
         XCTAssertEqual(loc(d)["error"], "access_denied")
-        XCTAssertEqual(Remote.status()["pending"].arr.count, 0)
+        XCTAssertEqual(try Remote.status()["pending"].arr.count, 0)
     }
 
     // ---------------------------------------------------------------- A2A

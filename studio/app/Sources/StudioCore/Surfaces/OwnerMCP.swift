@@ -419,7 +419,7 @@ public final class OwnerMCP {
 
     /// MCP link status per outside app for the Home hub diagram: on (a live MCP session right now), off (installed or configured, not live), none (not installed).
     /// Reads config files and Presence (live studio MCP processes); never launches tools.
-    public static func links(home: String = NSHomeDirectory(), remote: JSON = Remote.status(), github: String? = nil) -> JSON {
+    public static func links(home: String = NSHomeDirectory(), remote: JSON, github: String? = nil) -> JSON {
         let sessions = Presence.sessions()
         let signed = remote["clients"].arr.filter { $0["signed_in"].truthy }.count
         let chatgpt: JSON = ["id": "remote", "name": "ChatGPT remote", "kind": "remote", "builtin": true, "active": remote["running"],

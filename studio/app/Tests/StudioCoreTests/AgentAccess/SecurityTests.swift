@@ -47,7 +47,7 @@ final class SecurityTests: Base {
         XCTAssertEqual(evil.headers["X-Frame-Options"], "DENY")
     }
 
-    func testReusedRefreshTokenSignsTheAppOut() {
+    func testReusedRefreshTokenSignsTheAppOut() throws {
         let first = tokens()
         let second = j(call("POST", "/token", form: ["grant_type": "refresh_token", "refresh_token": first["refresh_token"].s]))
         XCTAssertFalse(second["access_token"].s.isEmpty)
@@ -55,15 +55,15 @@ final class SecurityTests: Base {
         XCTAssertEqual(call("POST", "/token", form: ["grant_type": "refresh_token", "refresh_token": first["refresh_token"].s]).status, 400)   // replay
         XCTAssertEqual(call("GET", "/api/v1/actions", headers: ["authorization": "Bearer \(second["access_token"].s)"]).status, 401)
         XCTAssertEqual(call("POST", "/token", form: ["grant_type": "refresh_token", "refresh_token": second["refresh_token"].s]).status, 400)
-        XCTAssertFalse(Remote.status()["clients"].arr.contains { $0["signed_in"].truthy })
+        XCTAssertFalse(try Remote.status()["clients"].arr.contains { $0["signed_in"].truthy })
     }
 
-    func testPendingSignInsAreCappedAndIdleRegistrationsExpire() {
+    func testPendingSignInsAreCappedAndIdleRegistrationsExpire() throws {
         let cid = j(call("POST", "/register", json: ["redirect_uris": [J(redirect)]]))["client_id"].s
         let q = ["response_type": "code", "client_id": cid, "redirect_uri": redirect, "code_challenge": "c"]
         for _ in 0..<10 { XCTAssertEqual(call("GET", "/authorize", query: q).status, 200) }
         XCTAssertEqual(call("GET", "/authorize", query: q).status, 429)
-        var s = Remote.load()
+        var s = try Remote.load()
         s["pending"] = [:]
         s["clients"][cid]["created"] = .double(now() - 2 * 86400)
         Remote.prune(&s)

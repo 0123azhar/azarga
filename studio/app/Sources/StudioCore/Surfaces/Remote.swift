@@ -18,7 +18,8 @@ public enum Remote {
 
     // ---------------------------------------------------------------- stored state
 
-    static func load() -> JSON { (try? DB.kvGet(key)).flatMap { $0.isNull ? nil : $0 } ?? [:] }
+    /// {} before the first start. Throws when the database does not answer: that says nothing about whether remote access is on.
+    static func load() throws -> JSON { let s = try DB.kvGet(key); return s.isNull ? [:] : s }
 
     /// Change the stored state. Requests never write back a copy they read before: that would undo a revocation made in the meantime.
     @discardableResult
@@ -40,11 +41,10 @@ public enum Remote {
     }
 
     /// What the app and `studio remote status` show.
-    public static func status() -> JSON {
-        var s = load()
+    public static func status() throws -> JSON {
+        var s = try load()
         prune(&s)
-        let pid = Int32(s["pid"].int)
-        let running = pid > 0 && kill(pid, 0) == 0
+        let running = server(s) != nil
         let clients: [JSON] = s["clients"].obj.map { id, c in
             let live = s["tokens"].obj.values.contains { $0["client"].s == id && $0["kind"].s != "used" }
             return ["id": J(id), "name": c["name"], "created": c["created"], "last_used": c["last_used"], "signed_in": .bool(live)]
@@ -55,6 +55,18 @@ public enum Remote {
                                                                  "expires": $0["exp"]] }),
                 "clients": .array(clients), "tunnel": J(s["tunnel"].str ?? "quick"),
                 "cloudflared": J(cloudflared() ?? "")]
+    }
+
+    /// The process that serves remote access now, if one does.
+    static func server(_ s: JSON) -> pid_t? {
+        let pid = pid_t(s["pid"].int)
+        return pid > 0 && kill(pid, 0) == 0 ? pid : nil
+    }
+
+    /// Ask the running server to stop. False when none runs.
+    public static func stop() throws -> Bool {
+        guard let pid = server(try load()) else { return false }
+        return kill(pid, SIGTERM) == 0
     }
 
     /// Revoke one client's tokens (and forget it), or every client. Throws when that could not be stored: access is then unchanged.
@@ -91,16 +103,28 @@ public enum Remote {
     /// Headers every answer carries: no sniffing, no framing (clickjacking), no referrer leaks, HTTPS only.
     static let secureHeaders = HTTPServer.secureHeaders
 
-    /// Only the published address and this Mac may be named in Host (stops DNS-rebinding from a web page).
+    /// Only the published address and this Mac may be named in Host (stops DNS-rebinding from a web page). Before the tunnel has an
+    /// address, only this Mac.
     static func hostAllowed(_ r: Request, base: String) -> Bool {
-        guard let h = r.headers["host"]?.lowercased(), !h.isEmpty, !base.isEmpty else { return true }
+        guard let h = r.headers["host"]?.lowercased(), !h.isEmpty else { return true }
         let name = h.hasPrefix("[") ? h : String(h.split(separator: ":").first ?? "")
-        return [URLComponents(string: base)?.host?.lowercased() ?? "", "127.0.0.1", "localhost"].contains(name)
+        return ["127.0.0.1", "localhost", URLComponents(string: base)?.host?.lowercased()].contains(name)
     }
 
     /// Answer a request as the running server does. The published address decides which Host is allowed and where an app signs in, so
     /// nothing is served while the database cannot say what it is.
-    static func serve(_ r: Request, mcp: OwnerMCP) -> Response { handle(r, base: (try? DB.kvGet(key))?["base"].s, mcp: mcp) }
+    static func serve(_ r: Request, mcp: OwnerMCP) -> Response { handle(r, base: (try? load())?["base"].s, mcp: mcp) }
+
+    /// Store the address the tunnel got. Remote apps are refused until it is stored, so a failure is reported.
+    static func publish(_ url: String, log: (String) -> Void) {
+        do {
+            let new = try change { s in
+                defer { s["base"] = J(url) }
+                return s["base"].s != url
+            }
+            if new { log("OK: studio reachable at \(url)/mcp") }
+        } catch { log("FAIL: the address \(url) could not be stored, so remote apps are refused; start remote access again (\(error))") }
+    }
 
     /// `base`: the published address, "" before the tunnel has one, nil when it cannot be read.
     public static func handle(_ r: Request, base: String?, mcp: OwnerMCP) -> Response {
@@ -333,7 +357,7 @@ public enum Remote {
     public static func run(port: UInt16 = defaultPort, tunnel: String? = nil, hostname: String? = nil, log: @escaping (String) -> Void = { print($0) }) throws {
         guard let cf = cloudflared() else { throw StudioError.value("cloudflared is not installed: run `brew install cloudflared`") }
         if (tunnel == nil) != (hostname == nil) { throw StudioError.value("a named tunnel needs both --tunnel and --hostname") }
-        let st = status()
+        let st = try status()
         if st["running"].truthy { throw StudioError.value("remote access is already running (\(st["url"].s))") }
         try change { s in
             s["pid"] = .int(Int(getpid()))
@@ -365,10 +389,7 @@ public enum Remote {
             let text = String(decoding: data, as: UTF8.self)
             if hostname == nil, let r = text.range(of: #"https://[a-z0-9-]+\.trycloudflare\.com"#, options: .regularExpression) {
                 let url = String(text[r])
-                q.async {
-                    guard load()["base"].s != url, (try? change { s in s["base"] = J(url) }) != nil else { return }
-                    log("OK: studio reachable at \(url)/mcp")
-                }
+                q.async { publish(url, log: log) }
             }
         }
         try proc.run()
