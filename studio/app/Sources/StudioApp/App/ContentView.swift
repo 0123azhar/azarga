@@ -1,0 +1,211 @@
+// The window: sidebar, page and Run settings, with the toolbar's device light, pause switch and usage questions.
+@_spi(Internal) import SwilChainCore
+import AppKit
+import StudioCore
+import SwiftUI
+
+/// VS Code-like three panes in Apple's own containers: a resizable sidebar, the page filling the centre, and Run settings as a
+/// resizable inspector (both sides start at the same width; the toolbar toggles each, and the window can go full screen).
+struct ContentView: View {
+    @EnvironmentObject var store: Store
+    @State private var page: Page = .home
+    @AppStorage("runSettingsShown") private var settings = true
+    @State private var columns = NavigationSplitViewVisibility.all
+    @State private var scope = Scope()
+    @State private var focus: String?
+    @AppStorage(Origins.key) private var originsShown = true
+
+    var body: some View {
+        let s = store.state
+        let app = s["apps"].arr.first { if case .app(let slug) = page { return $0["slug"].s == slug }; return false }
+        NavigationSplitView(columnVisibility: $columns) {
+            Rail(page: $page)
+                .navigationSplitViewColumnWidth(min: 200, ideal: 270, max: 420)
+                .sheet(isPresented: $store.newApp) { NewAppSheet { page = .app($0) }.environmentObject(store) }
+        } detail: {
+            detail(s, app)
+                .navigationTitle(app?["name"].s ?? page.title)
+                .inspector(isPresented: $settings) {
+                    RunSettings(page: $page).inspectorColumnWidth(min: 220, ideal: 270, max: 480)
+                }
+                .toolbar { toolbar(s) }
+        }
+        .foregroundStyle(Theme.text)
+        .preferredColorScheme(.dark)
+        .tint(Theme.accent)
+        .frame(minWidth: 760, minHeight: 560)
+        .onChange(of: s["apps"].arr.count) {          // the selected app was removed: fall back to Home
+            if case .app = page, app == nil { page = .home }
+        }
+        .modifier(UsageFallbackAsk())
+        .environment(\.openComponent) { id in focus = id; page = .components }
+    }
+
+    func detail(_ s: JSON, _ app: JSON?) -> some View {
+        VStack(spacing: 0) {
+            if !store.message.isEmpty {
+                HStack {
+                    Image(systemName: "info.circle").foregroundStyle(Theme.accent)
+                    Text(store.message).textSelection(.enabled)
+                    Spacer()
+                    Button { store.message = "" } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
+                }
+                .font(.callout).foregroundStyle(Theme.text)
+                .padding(10).glass(RoundedRectangle(cornerRadius: 14, style: .continuous), tint: Theme.accent.opacity(0.25))
+                .padding(.horizontal, 20).padding(.vertical, 8)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if !s["error"].s.isEmpty { Text(s["error"].s).foregroundStyle(Theme.bad) }
+                    if store.loaded, page != .components { PageOrigins(page: app == nil ? page.id : "app") }
+                    if !store.loaded { ProgressView().frame(maxWidth: .infinity) }
+                    else if page == .components { ComponentsPage(focus: $focus) }
+                    else if let app { AppPage(app: app) { scope = Scope(app: app["slug"].s); page = .specialists } }
+                    else if page == .usage { UsagePage() }
+                    else if page == .specialists { SpecialistsPage(scope: $scope) }
+                    else if page == .remote { RemotePage() }
+                    else if page == .chat { ChatPage() }
+                    else if page == .agent { AgentPage() }
+                    else if page == .security { SecurityPage() }
+                    else if page == .restorePoints { RestorePointsPage() }
+                    else if page == .knowledge { KnowledgePage() }
+                    else if page == .diagnostics { DiagnosticsPage() }
+                    else if page == .guide { GuidePage { page = Page.named($0, firstApp: s["apps"].arr.first?["slug"].s) } }
+                    else { HomePage(page: $page) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20).padding(.vertical, 12)
+            }
+            if let app {
+                Composer(slug: app["slug"].s, oses: app["choices"].arr.filter { $0["on"].truthy }.map { $0["family"].s }).id(app["slug"].s)
+                    .padding(.horizontal, 20).padding(.vertical, 12)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(StudioBackdrop())
+    }
+
+    @ToolbarContentBuilder func toolbar(_ s: JSON) -> some ToolbarContent {
+        ToolbarItemGroup(placement: .primaryAction) {
+            DeviceLight(signal: store.device) { store.refreshDevice() }
+            if case .app(let slug) = page {
+                Button { store.runOnDevices(slug) } label: {
+                    Label(store.deviceRunning ? "Running…" : "Run on iPhone/iPad", systemImage: store.deviceRunning ? "hourglass" : "iphone.and.arrow.forward")
+                }
+                .disabled(store.deviceRunning || store.device["state"].s != "ready")
+                .help("Builds the current scheme and runs it on every connected iPhone and iPad.")
+            }
+            if s["paused_all"].truthy { Chip(text: "ALL PAUSED", color: Theme.warn, filled: true) }
+            MasterPause(store: store, toolbar: true)
+            Button { store.act { ["ok": true, "message": J(try AppState.start())] } } label: { Label("Start studio", systemImage: "play.fill") }
+                .buttonStyle(.borderedProminent).tint(Theme.prominent)
+                .disabled(s["paused_all"].truthy || s["running"].truthy || s["queued"].int == 0)
+                .help("Runs queued work now. \(s["queued"].int) item(s) queued.")
+            Button {
+                store.act {
+                    let d = try RunDump.make()
+                    DispatchQueue.main.async {
+                        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(RunDump.prompt(d), forType: .string)
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: d)])
+                    }
+                    let problems = RunDump.summary(d).filter { $0.hasPrefix("✗") }.count
+                    return ["ok": true, "message": J("Debug bundle exported (its triage found \(problems) problem\(problems == 1 ? "" : "s")); prompt copied")]
+                }
+            } label: { Label("Debug export", systemImage: "stethoscope") }
+                .help("Debug export: a triage, the whole database (secrets redacted), logs, traces and a replay script in one folder for an outside AI agent; shows it in Finder and copies a prompt")
+            Toggle(isOn: $originsShown) { Label("Origins", systemImage: "square.stack.3d.up") }
+                .help(originsShown ? "Hide where each part comes from (Studio, SwilChain, plugin, outside tool)" : "Show where each part comes from (Studio, SwilChain, plugin, outside tool)")
+            Button { settings.toggle() } label: { Label("Run settings", systemImage: "sidebar.trailing") }
+                .help(settings ? "Hide Run settings" : "Show Run settings")
+        }
+    }
+}
+
+/// Top-bar light for the connected iPhones/iPads (each named with its own dot; hover lists the reasons): glows green when a signed device run would work, red with the reason when it
+/// would fail on signing/provisioning, grey when none is connected. Click to re-check now.
+struct DeviceLight: View {
+    let signal: JSON
+    let recheck: () -> Void
+    @State private var pulse = false
+    private func dot(_ c: Color, glow: Bool) -> some View {
+        Circle().fill(c).frame(width: 9, height: 9).shadow(color: glow ? c.opacity(pulse ? 0.95 : 0.4) : .clear, radius: pulse ? 7 : 3)
+    }
+    var body: some View {
+        let st = signal["state"].s
+        let c = st == "ready" ? Theme.good : st == "blocked" ? Theme.bad : Theme.muted
+        Button(action: recheck) {
+            HStack(spacing: 6) {
+                Image(systemName: "iphone").font(.caption)
+                let devs = signal["devices"].arr
+                if devs.isEmpty {
+                    dot(c, glow: st == "ready")
+                    Text(signal.isNull || st.isEmpty ? "Checking device…" : signal["title"].s).font(.caption.weight(.medium)).lineLimit(1)
+                } else {
+                    ForEach(Array(devs.enumerated()), id: \.offset) { _, d in
+                        let ok = d["state"].s == "ready"
+                        dot(ok ? Theme.good : Theme.bad, glow: ok)
+                        Text(d["name"].s).font(.caption.weight(.medium)).lineLimit(1)
+                    }
+                }
+            }
+            .foregroundStyle(st == "none" || st.isEmpty ? Theme.muted : Theme.text)
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(Capsule().fill(c.opacity(0.12)))
+            .overlay(Capsule().stroke(c.opacity(st == "ready" ? 0.8 : 0.4)))
+        }
+        .buttonStyle(.plain)
+        .help(signal["detail"].s.isEmpty ? "Checking the connected device…" : signal["detail"].s + " Click to re-check.")
+        .onAppear { withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) { pulse = true } }
+    }
+}
+
+/// Popup when the free Keychain usage read failed and the owner's fallback setting is "ask".
+struct UsageFallbackAsk: ViewModifier {
+    @EnvironmentObject var store: Store
+    @State private var answered: Set<String> = []
+
+    func body(content: Content) -> some View {
+        let asks = store.state["usage_ask"].obj
+        let p = asks.keys.sorted().first { !answered.contains("\($0):\(asks[$0]!["ts"].dbl)") }
+        let a = p.map { asks[$0]! } ?? .null
+        let name = p == "claude" ? "Claude" : "ChatGPT (Codex)"
+        return content.alert("\(name) usage couldn't be read from the Keychain", isPresented: Binding(get: { p != nil }, set: { _ in })) {
+            if let p {
+                let answer = { (c: String) in
+                    answered.insert("\(p):\(a["ts"].dbl)")
+                    store.act { try Quota.answerFallback(p, c) }
+                }
+                Button("Fall back this time") { answer("once") }
+                Button("Always fall back") { answer("always") }
+                Button("Never fall back") { answer("never") }
+                Button("Not now", role: .cancel) { answer("later") }
+            }
+        } message: {
+            Text("\(a["why"].s)\n\nFall back to \(a["fallback"].s)? You can change this later on the Usage page.")
+        }
+    }
+}
+
+/// Master switch: stops new work, halts running work at its next step and stops background usage probes. ⇧⌘P.
+struct MasterPause: View {
+    @ObservedObject var store: Store
+    var toolbar = false
+    var body: some View {
+        let paused = store.state["paused_all"].truthy
+        Button {
+            store.act { AppState.change(paused ? "Resumed" : "Everything is paused") { try Projects.pauseAll(!paused) } }
+        } label: {
+            Label(paused ? "Resume everything" : "Pause everything", systemImage: paused ? "play.circle.fill" : "pause.circle.fill")
+        }
+        .modifier(PauseStyle(toolbar: toolbar, paused: paused))
+        .keyboardShortcut("p", modifiers: [.command, .shift])
+        .help(paused ? "Resume all studio work" : "Stop new work, halt running work after its current step, stop usage probes")
+    }
+}
+
+private struct PauseStyle: ViewModifier {
+    let toolbar: Bool, paused: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if toolbar { content.labelStyle(.titleAndIcon).foregroundStyle(paused ? Theme.warn : Theme.text) } else { content.buttonStyle(Pill(primary: paused)) }
+    }
+}

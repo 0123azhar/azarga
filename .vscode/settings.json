@@ -1,10 +1,23 @@
 {
-  "workbench.editorAssociations": {
-    "*.md": "vscode.markdown.preview.editor"
-  },
-  "markdown.preview.doubleClickToSwitchToEditor": true,
-  "swift.searchSubfoldersForPackages": true,
-  "github-actions.workflows.pinned.workflows": [
-    ".github/workflows/release.yml"
-  ]
+	"workbench.editorAssociations": {
+		"*.md": "vscode.markdown.preview.editor"
+	},
+	"markdown.preview.doubleClickToSwitchToEditor": true,
+	"swift.searchSubfoldersForPackages": true,
+	"github-actions.workflows.pinned.workflows": [
+		".github/workflows/release.yml"
+	],
+	// Single tests run, debug and show coverage in the Testing view: Studio's through the Swift extension, the toolkit's through
+	// the Python extension. Both use temporary homes, never ~/.game-studio. The full checks are tasks (tasks.json).
+	"swift.excludeFromCodeCoverage": ["studio/app/Tests"],
+	"python.testing.unittestEnabled": true,
+	"python.testing.unittestArgs": ["-s", "plugins/game-studio/tests", "-p", "test_*.py"],
+	"files.insertFinalNewline": true,
+	"files.trimFinalNewlines": true,
+	"files.trimTrailingWhitespace": true,
+	"[swift]": {
+		// Lines are wrapped by hand at up to about 150 columns. A formatter would rewrite most files.
+		"editor.formatOnSave": false,
+		"editor.rulers": [150]
+	}
 }

@@ -10,6 +10,10 @@ let frameworkLibraries = ["SwilChainCore", "SwilChainStore", "SwilChainTrace", "
 let swilchainPath = Context.environment["SWILCHAIN_PATH"] ?? ""
 let swilchainIdentity = swilchainPath.isEmpty ? "swilchain-public" : (swilchainPath.split(separator: "/").last.map { $0.lowercased() } ?? "swilchain")
 
+// check.sh sets STUDIO_STRICT=1: a warning in Studio's own code is then an error. Other builds only show it, so an Xcode with new
+// warnings can still build and install the app.
+let strict: [SwiftSetting] = Context.environment["STUDIO_STRICT"] == "1" ? [.unsafeFlags(["-warnings-as-errors"])] : []
+
 let package = Package(
     name: "Studio",
     platforms: [.macOS(.v14)],
@@ -17,10 +21,10 @@ let package = Package(
         swilchainPath.isEmpty ? .package(url: "https://github.com/0123azhar/swilchain-public.git", exact: "0.4.0") : .package(path: swilchainPath),
     ],
     targets: [
-        .target(name: "StudioCore", dependencies: frameworkLibraries.map { .product(name: $0, package: swilchainIdentity) }),
-        .executableTarget(name: "studio", dependencies: ["StudioCore"]),
-        .executableTarget(name: "StudioApp", dependencies: ["StudioCore"]),
-        .testTarget(name: "StudioCoreTests", dependencies: ["StudioCore"]),
+        .target(name: "StudioCore", dependencies: frameworkLibraries.map { .product(name: $0, package: swilchainIdentity) }, swiftSettings: strict),
+        .executableTarget(name: "studio", dependencies: ["StudioCore"], swiftSettings: strict),
+        .executableTarget(name: "StudioApp", dependencies: ["StudioCore"], swiftSettings: strict),
+        .testTarget(name: "StudioCoreTests", dependencies: ["StudioCore"], swiftSettings: strict),
     ],
     swiftLanguageModes: [.v5]
 )

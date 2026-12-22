@@ -49,11 +49,13 @@ This is a source preview, so there is no automatic updater. Two update paths are
 - **Rebuild from source (recommended):** `git pull`, then `studio/app/build_app.sh --install`. It runs the tests first, keeps the previous app in `~/.game-studio/backups/previous-app` and leaves your data in `~/.game-studio` in place. `~/.game-studio/backups/restore_app.sh previous` puts the previous app back.
 - **Manual DMG install:** on a Mac with the source, `studio/app/build_app.sh --package` makes `dist/Game Studio.dmg`. On the other Mac, quit Game Studio, drag the new app over the old one in Applications and open it. No official DMG is published yet. A self-built DMG is ad-hoc signed, so macOS asks you to allow it once (see [studio/README.md](studio/README.md)).
 
+Versions with the `studio aimem` command could install a background service and a Codex hook, and an update leaves both behind. If you ran `studio aimem install`, remove them once: run `launchctl bootout gui/$(id -u)/com.ai-shared.aimem`, delete `~/Library/LaunchAgents/com.ai-shared.aimem.plist`, and delete the `SessionStart` hook that ends in `aimem context` from `~/.codex/hooks.json`. Your files in `~/.ai-shared` stay.
+
 ## About the toolkit
 
 A Claude Code plugin marketplace with one plugin, **game-studio**. It takes a game from idea to release (Steam, macOS, iOS, iPadOS) using specialist agents. It keeps each project's progress separately, and it is built to use few tokens.
 
-The game code lives in its own repository. This repo holds the agents, skills, scripts and templates, plus the **Studio** Mac app and CLI that builds apps and games autonomously and keeps Claude Code and Codex in sync (see [studio/README.md](studio/README.md)).
+The game code lives in its own repository. This repo holds the agents, skills, scripts and templates, plus the **Studio** Mac app and CLI that builds apps and games autonomously (see [studio/README.md](studio/README.md)).
 
 It works in both **Claude Code** and **OpenAI Codex**. All progress is stored in files, so when one tool runs out of quota you can open the same game folder in the other tool and carry on.
 
