@@ -122,7 +122,7 @@ public enum Captures {
     static func testCommand(_ file: String, source: String) -> (dir: String, command: String) {
         let dir = source.components(separatedBy: "/Sources/StudioCore/")[0]                 // studio/app, wherever this file is below it
         let repo = ((dir as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent
-        let sibling = ["swilchain", "swilchain-public"].map { Files.join((repo as NSString).deletingLastPathComponent, $0) }.first { Files.exists(Files.join($0, "Package.swift")) }
+        let sibling = ["swilchain-public", "swilchain"].map { Files.join((repo as NSString).deletingLastPathComponent, $0) }.first { Files.exists(Files.join($0, "Package.swift")) }
         func q(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
         let local = (ProcessInfo.processInfo.environment["SWILCHAIN_PATH"] ?? sibling).map { "SWILCHAIN_PATH=\(q($0)) " } ?? ""
         return (dir, "cd \(q(dir)) && \(local)SWILCHAIN_CAPTURE=\(q(file)) swift test --filter CaptureDiagnosticsTests/testExportedBuildLogCapture")

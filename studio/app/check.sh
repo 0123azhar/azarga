@@ -1,5 +1,5 @@
 #!/bin/bash
-# Local checks, the same from Terminal and VS Code. Usage: studio/app/check.sh local [SWILCHAIN_DIR] | pinned | toolkit  (local: SwilChain checkout (default ../swilchain or ../swilchain-public beside the repo) + Studio against it; pinned: Studio against Package.resolved; toolkit: plugin scripts, tests and installers)
+# Local checks, the same from Terminal and VS Code. Usage: studio/app/check.sh local [SWILCHAIN_DIR] | pinned | toolkit  (local: SwilChain checkout (default ../swilchain-public beside the repo, else ../swilchain) + Studio against it; pinned: Studio against Package.resolved; toolkit: plugin scripts, tests and installers)
 set -euo pipefail
 cd "$(dirname "$0")"
 REPO="$(cd ../.. && pwd)"
@@ -26,14 +26,10 @@ case "$MODE" in
   local)
     resolved_current
     SW="${2:-${SWILCHAIN_PATH:-}}"
-    if [ -z "$SW" ]; then   # the sibling checkout, ../swilchain or ../swilchain-public (Package.swift takes the package name from the folder)
-      for d in "$REPO/../swilchain" "$REPO/../swilchain-public"; do
-        [ -f "$d/Package.swift" ] || continue
-        [ -z "$SW" ] || fail "both ../swilchain and ../swilchain-public exist; pick one: check.sh local <dir>"
-        SW="$d"
-      done
+    if [ -z "$SW" ]; then   # the sibling checkout, named like the pinned repository, or any clone called swilchain (Captures.testCommand picks the same)
+      for d in "$REPO/../swilchain-public" "$REPO/../swilchain"; do if [ -f "$d/Package.swift" ]; then SW="$d"; break; fi; done
     fi
-    [ -n "$SW" ] && [ -f "$SW/Package.swift" ] || fail "no SwilChain checkout at ${SW:-../swilchain or ../swilchain-public} (clone github.com/0123azhar/swilchain-public beside the repo)"
+    [ -n "$SW" ] && [ -f "$SW/Package.swift" ] || fail "no SwilChain checkout at ${SW:-../swilchain-public or ../swilchain} (clone github.com/0123azhar/swilchain-public beside the repo)"
     SW="$(cd "$SW" && pwd)"
     (cd "$SW" && swift test) > "$LOG" 2>&1 || fail "SwilChain tests in $SW"
     echo "$(basename "$SW") ($(git -C "$SW" rev-parse --short HEAD)$([ -n "$(git -C "$SW" status --porcelain)" ] && echo ' + uncommitted changes')): $(tests)"

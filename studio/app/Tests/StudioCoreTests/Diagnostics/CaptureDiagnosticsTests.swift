@@ -99,7 +99,9 @@ final class CaptureDiagnosticsTests: Base {
         let source = Files.join(tmp, "azarga/studio/app/Sources/StudioCore/Diagnostics/Captures.swift")
         XCTAssertEqual(Captures.testCommand("a.json", source: source).command,
                        "cd '\(tmp)/azarga/studio/app' && SWILCHAIN_CAPTURE='a.json' swift test --filter CaptureDiagnosticsTests/testExportedBuildLogCapture")
-        try Files.write(Files.join(tmp, "swilchain-public/Package.swift"), "")
+        try Files.write(Files.join(tmp, "swilchain/Package.swift"), "")
+        XCTAssertTrue(Captures.testCommand("a.json", source: source).command.contains("&& SWILCHAIN_PATH='\(tmp)/swilchain' "))
+        try Files.write(Files.join(tmp, "swilchain-public/Package.swift"), "")        // the pinned repository's name wins
         XCTAssertTrue(Captures.testCommand("a.json", source: source).command.contains("&& SWILCHAIN_PATH='\(tmp)/swilchain-public' SWILCHAIN_CAPTURE='a.json' "))
     }
 

@@ -176,7 +176,7 @@ Every file starts with a comment that says what it does. The main ones:
 Keep the SwilChain checkout beside this repository (`git clone https://github.com/0123azhar/swilchain-public.git` next to this checkout; a maintainer checkout named `swilchain` works too) and open `game-producer.code-workspace` in VS Code. The same commands run from Terminal (repository root) and from VS Code (Terminal > Run Task):
 
 ```
-studio/app/check.sh local                          # Task "Test with local SwilChain": SwilChain tests, then Studio against ../swilchain or ../swilchain-public
+studio/app/check.sh local                          # Task "Test with local SwilChain": SwilChain tests, then Studio against ../swilchain-public (or ../swilchain)
 env -u SWILCHAIN_PATH studio/app/check.sh pinned   # Task "Verify pinned release": Studio against the release in Package.resolved
 studio/app/check.sh toolkit                        # plugin scripts, unit tests, scaffolding and the Codex install (disposable home; any failed step fails the run)
 studio/app/build_app.sh --package                  # universal DMG in studio/app/dist/ (pinned unless SWILCHAIN_PATH is set)
@@ -189,7 +189,7 @@ For an interactive run, open **Run and Debug**, choose **Debug StudioApp (game-p
 
 The installed-model reference test is opt-in. Set `STUDIO_TEST_EMBED_MODEL` to a directory containing the model, vocabulary and reference `info.json` to include it in a check.
 
-- **Daily:** change either repository and run `check.sh local`. It sets `SWILCHAIN_PATH` for that run only, and fails if `Package.resolved` changed (and puts it back). Without an argument it uses whichever of `../swilchain` and `../swilchain-public` exists; `check.sh local <dir>` or `SWILCHAIN_PATH` takes a checkout in any folder, because `Package.swift` takes the package name from the folder name.
+- **Daily:** change either repository and run `check.sh local`. It sets `SWILCHAIN_PATH` for that run only, and fails if `Package.resolved` changed (and puts it back). Without an argument it uses `../swilchain-public`, or `../swilchain` when that is the only one; `check.sh local <dir>` or `SWILCHAIN_PATH` takes a checkout in any folder, because `Package.swift` takes the package name from the folder name.
 - **Pinned release check** (before committing Studio, packaging or installing): `check.sh pinned`. It ignores any `SWILCHAIN_PATH` and builds exactly the pinned release.
 - **New SwilChain release:** commit and tag it in the SwilChain repository (plain semver, e.g. `0.2.0`), push it yourself, set `exact:` in `app/Package.swift`, run `swift package resolve` in `studio/app` (rewrites `Package.resolved`), then `check.sh pinned`, and commit both files. After any other edit of `app/Package.swift`, delete `Package.resolved` before resolving: it records the manifest's hash, which SwiftPM renews only when the pin changes. `check.sh` fails until it matches.
 - **Offline:** builds use the SwiftPM cache (`~/Library/Caches/org.swift.swiftpm`). Run one online build or `swift package resolve` in `studio/app` after each pin change; after that, fresh worktrees and the studio's own builds work offline. Without the cache the build stops with "cannot get the pinned SwilChain".
