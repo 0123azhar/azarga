@@ -12,7 +12,7 @@ extension Workflow {
     struct Again: Error, CustomStringConvertible { let description = "the owner has changed files meanwhile: this step starts again" }
 
     /// The studio's last commit for the item ("" before the first).
-    private static func tip(_ s: JSON) -> String { firstNonEmpty(s["tip"].s, s["qa"]["head"].s, s["candidate_sha"].s) }
+    static func tip(_ s: JSON) -> String { firstNonEmpty(s["tip"].s, s["qa"]["head"].s, s["candidate_sha"].s) }
 
     /// Where the item goes on after its owner had the chance to change what its agents did.
     static func takeNotice(_ workId: Int) throws {

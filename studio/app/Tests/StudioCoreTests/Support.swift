@@ -171,6 +171,18 @@ class WorkflowBase: GitEnvBase {
         try Config.set("small_fix.enabled", false)      // full-pipeline tests; SmallFixTests turns it on
     }
 
+    /// The next review takes a moment, and this file is there before it ends: a test that QA has added.
+    func qaAdds(_ path: String, _ more: JSON = [:]) throws {
+        try DB.kvSet("sim", ["claude": ["used_pct": 10, "delay_s": 0.6, "data": more], "codex": ["used_pct": 30, "delay_s": 0.6, "data": more]])
+        let writer = Thread {
+            for _ in 0..<600 {
+                if (try? DB.one("SELECT 1 FROM steps WHERE node='qa' AND state='running'")) ?? nil != nil { try? Files.write(path, "a test"); return }
+                usleep(50_000)
+            }
+        }
+        writer.start()
+    }
+
     func steps(_ w: Int) throws -> [String: String] {
         var out: [String: String] = [:]
         for s in try DB.q("SELECT key, provider FROM steps WHERE work_id=? AND state='done'", w) { out[s["key"].s] = s["provider"].s }

@@ -357,6 +357,8 @@ final class FactoryMergeTests: FactoryCase {
     func testAWayBackNeedsTheCheckThatFailed() throws {
         broke(try landed(), "test"); try push("other.txt", "x"); stillBroken(); try round()
         hub.pulls[102]!.checks = [check("spelling", "SUCCESS")]; try round(2)
+        XCTAssertEqual(try state(1), "reverting")                                             // GitHub lists the checks of a commit one by one
+        try DB.x("UPDATE deliveries SET since=since-400"); try round()
         XCTAssertEqual(hub.pulls[102]?.state, "OPEN"); XCTAssertEqual(try state(1), "merged"); XCTAssertEqual(try told().filter { $0.contains("no check runs") }.count, 1)
     }
 

@@ -64,16 +64,8 @@ final class FactoryReviewTests: FactoryCase {
     /// QA adds tests of its own after the checks have run. They have to pass as well, and belong to what was checked.
     func testTheTestsOfTheReviewAreCheckedToo() throws {
         hub.issue(1, "First"); try turn(.auto); try round()
-        try DB.kvSet("sim_checks", ["pass", "fail"])
-        let slow: JSON = ["claude": ["used_pct": 10, "delay_s": 0.6], "codex": ["used_pct": 30, "delay_s": 0.6]]; try DB.kvSet("sim", slow)
-        let path = Files.join(wt, "Tests/New.swift")
-        let writer = Thread {
-            for _ in 0..<600 {
-                if (try? DB.one("SELECT 1 FROM steps WHERE node='qa' AND state='running'")) ?? nil != nil { try? Files.write(path, "a test"); return }
-                usleep(50_000)
-            }
-        }
-        writer.start(); try work(); try qa(rejects: false); try round(3)
+        try DB.kvSet("sim_checks", ["pass", "fail"]); try qaAdds(Files.join(wt, "Tests/New.swift"))
+        try work(); try qa(rejects: false); try round(3)
         let nodes = try DB.q("SELECT node FROM steps ORDER BY id").map { $0["node"].s }
         XCTAssertTrue(nodes.contains("debug"), "\(nodes)"); XCTAssertEqual(try state(1), "landed"); XCTAssertEqual(hub.file("Tests/New.swift"), "a test")
         XCTAssertTrue(try Factory.checked(p, try row(1)["head"].s))

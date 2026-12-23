@@ -10,8 +10,8 @@ final class ReviewTests: WorkflowBase {
     func testAReopenedItemIsReviewedByItsDiffToo() {
         let first = Workflow.whatToReview(["base": "abc123"], [])
         XCTAssertTrue(first.contains("git diff abc123..HEAD") && first.contains("read only code it touches")); XCTAssertFalse(first.contains("earlier review"))
-        let again = Workflow.whatToReview(["base": "abc123", "reopened": true], [lost])
-        for part in ["git diff abc123..HEAD", "reopened", "criteria against the code as it is now", "- P0 Deletes all data (App/A.swift)"] { XCTAssertTrue(again.contains(part), "\(part): \(again)") }
+        let again = Workflow.whatToReview(["base": "abc123", "tip": "def456", "reopened": true], [lost])               // not what others have added since
+        for part in ["git diff abc123..def456`", "reopened", "criteria against the code as it is now", "- P0 Deletes all data (App/A.swift)"] { XCTAssertTrue(again.contains(part), "\(part): \(again)") }
         XCTAssertFalse(again.contains("read only code it touches"))
         XCTAssertFalse(Workflow.whatToReview(["reopened": true], []).contains("git diff"), "it has no change of its own")
         XCTAssertTrue(Workflow.recheckPrompt(["findings": [], "doubts": [lost]], since: "abc123", acc: []).contains("- P0 Deletes all data"))
@@ -37,6 +37,32 @@ final class ReviewTests: WorkflowBase {
         XCTAssertEqual(st["qa"]["doubts"].arr.count, 1, "nothing has changed")
         try Workflow.rerun(w, from: "build"); st = try Workflow.run(w)
         XCTAssertTrue(st["qa"]["passed"].truthy); XCTAssertEqual(st["qa"]["doubts"].arr.count, 0)
+    }
+
+    /// QA's own test fails, and the fix round changes nothing. Neither another try nor an answer about something else makes that a pass.
+    func testAFailingTestOfTheReviewStaysFailing() throws {
+        try DB.kvSet("sim_checks", ["pass", "fail", "fail"])
+        try qaAdds(Files.join(p["workdir"].s, "Tests/New.swift"), ["debug": ["files_changed": [], "fix_summary": "no change"]])
+        let w = try Projects.enqueue(slug, "feature", "Night mode")
+        assertBlocked(w)
+        try Workflow.rerun(w, from: "acceptance_gate"); assertBlocked(w)
+        XCTAssertTrue(try Workflow.reopen(w))
+        let st = try Workflow.run(w), last = try XCTUnwrap(DB.one("SELECT commit_sha, result FROM evidence WHERE work_id=? ORDER BY id DESC LIMIT 1", w))
+        XCTAssertEqual(st["verification"]["status"].s, "passed"); XCTAssertEqual([last["commit_sha"].s, last["result"].s], [Git.head(p["workdir"].s), "pass"])
+    }
+
+    /// The owner tries the rejected version on the phone and answers about something else.
+    func testTheOwnersAnswerSettlesNoOtherFinding() throws {
+        let no: JSON = ["qa": ["verdict": "fail", "findings": [lost]], "debug": ["files_changed": [], "fix_summary": "no change"]]
+        try DB.kvSet("sim", ["claude": ["used_pct": 10, "data": no], "codex": ["used_pct": 30, "data": no]])
+        let w = try Projects.enqueue(slug, "feature", "Alarm", payload: ["acceptance": ["A system alarm rings at the set time on an iPhone"]])
+        assertBlocked(w)
+        try Workflow.ownerVerification(w, passed: false, note: "too quiet", actor: "owner")
+        for step in ["the answer", "a fix round without a change"] {
+            let st = try XCTUnwrap(JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", w)?["state"].str))
+            XCTAssertFalse(st["qa"]["findings"].arr.contains { $0["title"] == lost["title"] }); XCTAssertEqual(Workflow.doubts(st).map { $0["title"].s }, ["Deletes all data"], step)
+            if step == "the answer" { assertBlocked(w) }
+        }
     }
 
     /// The proof gate failed in between. What the review had found before is not forgotten over that.

@@ -171,7 +171,9 @@ extension Factory {
             }
             if try !Git.contains(cwd, head, remote(p)) { return try self.undo(p, repo, row, why, undo["checks"].strings) }
         }
-        let settled = !pr.checks.isEmpty || now() - row["since"].dbl > 300                    // main has checks, so this one gets some too
+        // What failed on main has to pass here. GitHub lists the checks of a new commit one by one, so that one may still be missing.
+        let decisive = undo["checks"].strings.map { id in pr.checks.filter { id.hasSuffix("/\($0.name)") } }
+        let settled = decisive.allSatisfy { !$0.isEmpty } || now() - row["since"].dbl > 300
         switch MergeDecision.next(pr, head: head, base: Sync.base(p), behind: false, reasons: [], answer: .none, settled: exact || settled) {
         case .merged:
             try move(row, "reverted", ["note": "\(why). Taken back with #\(n)"])
@@ -188,8 +190,7 @@ extension Factory {
         default:
             if undo["asked"].truthy { return try giveUp(p, row, why, "GitHub has put #\(n), which takes it back, into its merge queue, which the studio does not follow", url: url) }
             guard mode(p) == .auto else { return try giveUp(p, row, why, "#\(n), which takes it back, waits for you to merge it", url: url) }
-            let mends = undo["checks"].strings.allSatisfy { id in pr.checks.contains { $0.result == .pass && id.hasSuffix("/\($0.name)") } }
-            guard exact || mends else { return try giveUp(p, row, why, "#\(n), which takes it back, is yours: \(Sync.base(p)) has moved on, and no check runs on the two together that tells whether this mends it", url: url) }
+            guard exact || decisive.allSatisfy({ $0.contains { $0.result == .pass } }) else { return try giveUp(p, row, why, "#\(n), which takes it back, is yours: \(Sync.base(p)) has moved on, and no check runs on the two together that tells whether this mends it", url: url) }
             guard let how = try Hub.method(repo) else { return try giveUp(p, row, why, "#\(n), which takes it back, waits for you: the repository merges only by rebase", url: url) }
             guard try allowed(p), try !exact || still() else { return }
             try Hub.merge(repo, n, how, head: head, title: "Revert “\(publicTitle(row, p))”", body: why)

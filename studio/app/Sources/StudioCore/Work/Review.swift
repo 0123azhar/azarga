@@ -11,10 +11,11 @@ extension Workflow {
         return (now + s["qa"]["doubts"].arr).filter { said.insert(Verification.norm($0["title"].s)).inserted }
     }
 
-    /// What a full review reads. That of a reopened item also looks at code that its change does not touch.
+    /// What a full review reads. That of a reopened item also looks at code that its change does not touch, but not at the changes of all the items
+    /// that have come after it on the same branch.
     static func whatToReview(_ s: JSON, _ open: [JSON]) -> String {
-        let base = s["base"].s, again = s["reopened"].truthy
-        return (again && base.isEmpty ? "" : "Review the change, not the repo: start with `git diff \(base.isEmpty ? "HEAD~1" : base)..HEAD` (stat first, then the hunks you need)\(again ? "" : " and read only code it touches"). ")
+        let base = s["base"].s, again = s["reopened"].truthy, end = again ? firstNonEmpty(tip(s), "HEAD") : "HEAD"
+        return (again && base.isEmpty ? "" : "Review the change, not the repo: start with `git diff \(base.isEmpty ? "HEAD~1" : base)..\(end)` (stat first, then the hunks you need)\(again ? "" : " and read only code it touches"). ")
             + (again ? "This item was reopened for a fresh check: judge the acceptance criteria against the code as it is now (locate it with rg, read only what the criteria need). " : "")
             + (open.isEmpty ? "" : "An earlier review of this item found what follows. Look at each point in the code and say whether it still holds. One that does is a finding of yours, "
                 + "at its severity:\n" + lines(open) + "\n")

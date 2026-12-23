@@ -579,8 +579,7 @@ public enum Workflow {
         }
         // QA has added tests after the checks. They go wherever the change goes, so they have to pass as well.
         let tree = Git.head(p["workdir"].s)
-        if tree == s["qa"]["head"].s, s["gate_checks"].s != tree, !Release.sameCode(p["workdir"].s, candidate, tree) {
-            s["gate_checks"] = J(tree)
+        if tree == s["qa"]["head"].s, !Release.sameCode(p["workdir"].s, candidate, tree), try !Proof.ledger(w, criteria: [], report: [:], candidate: tree)["checks_pass"].truthy {
             let res = try runChecks(wid, p)
             if !res["ok"].truthy {
                 return proofFailure(&s, res["results"].arr.map { ["severity": "P1", "title": J("Check fails with the tests that QA added: \($0["target"].s)"),
@@ -893,6 +892,7 @@ public enum Workflow {
             try save(workId, ledger["proven"].truthy || pend["gate"].truthy || resume.isEmpty ? "acceptance_gate" : resume, st)
         } else {
             let finding: JSON = ["severity": "P1", "title": "Physical-device acceptance failed", "detail": J(observation), "file": ""]
+            st["qa"]["doubts"] = .array(doubts(st))               // this answer is about something else
             st["qa"]["passed"] = false
             st["qa"]["findings"] = [finding]
             st["verify"] = ["ok": false, "results": [finding]]
