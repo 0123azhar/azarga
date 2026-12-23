@@ -82,10 +82,20 @@ class FactoryCase: WorkflowBase {
     }
     /// main fails `test` with its newest commit too.
     func stillBroken() { hub.mainChecks[hub.tip("main")] = [run("test", "failure")] }
-    /// The owner runs a work item again, and `step` is what it does. Its commits are those of the item.
-    func rerun(_ id: Int, _ step: @escaping () throws -> Void) throws {
+    /// The owner runs a work item again, and `step` is what it does. Its commits are those of the item, and its review approves them.
+    func rerun(_ id: Int, reviewed: Bool = true, _ step: @escaping () throws -> Void) throws {
         try DB.workSet(id, ["state": "queued"])
-        try Scheduler(maxParallel: 1, runner: { [self] in running = $0; defer { running = nil }; try step() }).drain()
+        try Scheduler(maxParallel: 1, runner: { [self] in
+            running = $0; defer { running = nil }
+            try step()
+            if reviewed { try approve($0) }
+        }).drain()
+    }
+    /// Its review says yes to what is on the branch now.
+    func approve(_ id: Int) throws {
+        var st = JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", id)?["state"].str) ?? ["work_id": .int(id), "project": "demo"]
+        st["qa"] = ["passed": true, "head": J(Git.run(wt, "rev-parse", "HEAD"))]
+        try Workflow.save(id, "", st)
     }
     private var running: Int?
     func add(_ file: String) throws {

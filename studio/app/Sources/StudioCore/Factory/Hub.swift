@@ -95,16 +95,21 @@ enum Hub {
     }
 
     // ---------------------------------------------------------------- git
+    /// The commit of a branch on GitHub now, or "" when there is none.
+    static func tip(_ cwd: String, _ branch: String) throws -> String { try git(cwd, ["ls-remote", "origin", "refs/heads/\(branch)"]).components(separatedBy: "\t")[0].trimmed }
+
     /// git against github.com with the sign-in of `gh`. It never asks: there is nobody at a terminal.
-    static func git(_ cwd: String, _ args: [String]) throws {
+    @discardableResult
+    static func git(_ cwd: String, _ args: [String]) throws -> String {
         let helper = Projects.ghPath.map { ["-c", "credential.https://github.com.helper=", "-c", "credential.https://github.com.helper=!'\($0)' auth git-credential"] } ?? []
         let env = ProcessInfo.processInfo.environment.merging(["GIT_TERMINAL_PROMPT": "0"]) { $1 }
         let r = Sh.run(["git", "-C", cwd] + helper + args, env: env, timeout: 300)
         guard r.ok else { throw StudioError.runtime("git \(args[0]): \(DB.redact(r.err.trimmed).cut(300))") }
+        return r.out
     }
 
     /// Delete a branch of the studio's on GitHub, unless it holds anything but this commit. GitHub may have done it already.
     static func drop(_ cwd: String, _ branch: String, at commit: String) {
-        try? git(cwd, ["push", "-q", "--force-with-lease=refs/heads/\(branch):\(commit)", "origin", ":refs/heads/\(branch)"])
+        _ = try? git(cwd, ["push", "-q", "--force-with-lease=refs/heads/\(branch):\(commit)", "origin", ":refs/heads/\(branch)"])
     }
 }

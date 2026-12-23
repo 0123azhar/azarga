@@ -332,8 +332,8 @@ public enum Workflow {
         s["verified_sha"] = J(sha)
         try proves(wid, since: before, sha)
         try Experts.outcome(r["id"].optInt, "verified", "small fix passed checks")
-        // Explicit acceptance criteria still get an independent review of the checked change.
-        return requestedCriteria(w).isEmpty ? nil : "qa"
+        // Explicit acceptance criteria still get an independent review of the checked change, and so does what the factory merges by itself.
+        return requestedCriteria(w).isEmpty && Factory.mode(p) != .auto ? nil : "qa"
     }
 
     static func verify(_ s: inout JSON) throws -> String? {

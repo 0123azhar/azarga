@@ -69,11 +69,11 @@ With the factory on, a finished item goes to GitHub. `FactoryRound` looks at eac
 2. Somebody else pushed to the branch, it goes into another branch now, or the owner said no: it is the owner's.
 3. Conflict, failed check, or changes requested on the current commit (a review, or a comment that starts with `/fix`): back to the agents as a work item on the same branch.
 4. Something is undecided (a check runs or was stopped, green checks were seen only once, a draft, a required review, work on it that runs again): wait. The owner hears about a wait of more than an hour, once.
-5. Trial mode, a protected file or an open finding of the review: ask the owner, once per change.
+5. Trial mode, a protected file, an open finding of the review, or a commit that the review of its own work has not approved (`Factory.unseen`): ask the owner, once per change.
 6. The base branch has moved: take it in and run the checks again (starts at verify; QA has already seen the change).
-7. Merge, after one more look at the mode, the pause and the base branch. In auto mode the merge commit's checks are watched until all have ended. When one that passed on the commit before fails now, and the newest commit of the base branch does not pass it again, the merge is taken back with a pull request of its own. That one goes in at once while the base branch is still at the merge commit, and waits for its own checks otherwise. It is made anew when the base branch moves again, and stays out when the newest commit passes.
+7. Merge, after one more look at the mode, the pause and the base branch. In auto mode the merge commit's checks are watched until all have ended. When one that passed on the commit before fails now, and the newest commit of the base branch does not pass it again, the merge is taken back with a pull request of its own. That one goes in at once while the base branch is still at the merge commit, and waits for its own checks otherwise. It is made anew when the base branch moves again, stays out when the newest commit passes, and is the owner's when no check runs on it.
 
-What goes out is decided per commit (`Factory.stray`): the work that made it is finished, or the review of finished work has seen it, or it only takes the base branch in and finished work came on top. While the branch holds any other commit, nothing after it is sent and no correction starts.
+What goes out is decided per commit (`Factory.stray`): the work that made it is finished, or the review of finished work has seen it, or it only takes the base branch in and finished work came on top. While the branch holds any other commit, nothing after it is sent, and the pull request waits.
 
 ## What stops each loop
 

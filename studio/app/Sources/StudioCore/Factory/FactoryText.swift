@@ -46,8 +46,8 @@ extension Factory {
         let asked = Workflow.requestedCriteria(w).map { publicText($0, p) }.filter { !$0.isEmpty }
         if !asked.isEmpty { out.append("Asked for:\n" + asked.map { "- \($0)" }.joined(separator: "\n")) }
         var proof = checks.isEmpty ? [] : [publicText("Checks passed: \(checks.map { $0["name"].s.cut(80) }.joined(separator: ", ")).", p)]
-        let open = try findings(row).count
-        if open > 0 { proof.append("The review left \(open) finding\(open == 1 ? "" : "s") open.") } else if st["qa"]["passed"].truthy { proof.append("Reviewed by an agent that did not write it.") }
+        let open = try findings(p, row, row["built"].s).count
+        if open > 0 { proof.append("The review left \(open) finding\(open == 1 ? "" : "s") open.") } else if row["seen"].s == row["built"].s { proof.append("Reviewed by an agent that did not write it.") }
         out.append(proof.joined(separator: " "))
         out.append("Work #\(w["id"].int) of Game Studio.")
         return out.filter { !$0.isEmpty }.joined(separator: "\n\n") + "\n"

@@ -83,28 +83,26 @@ public enum Factory {
 
     private static func has(_ p: JSON, _ ref: String) -> Bool { Sh.run(["git", "-C", p["workdir"].s, "rev-parse", "-q", "--verify", ref]).ok }
 
-    /// Why the owner has to agree before this change is merged. `findings`: how many of the review nobody has fixed.
-    static func reasons(_ mode: Mode, _ p: JSON, _ changed: [String], findings: Int = 0) -> [String] {
+    /// Why the owner has to agree before this change is merged. `findings`: how many of the review nobody has fixed. `unseen`: how many commits no
+    /// review has approved.
+    static func reasons(_ mode: Mode, _ p: JSON, _ changed: [String], findings: Int = 0, unseen: Int = 0) -> [String] {
         let globs = (protected + p["policy"]["factory"]["protected"].strings).map(Git.globRx), hits = changed.filter { f in globs.contains { $0.test(f) } }
         return (mode == .auto ? [] : ["this app is in trial"])
             + (findings == 0 ? [] : ["its review left \(findings) finding\(findings == 1 ? "" : "s") open"])
+            + (unseen == 0 ? [] : ["no review has approved \(unseen) of its commits"])
             + (hits.isEmpty ? [] : ["it changes \(hits.prefix(3).joined(separator: ", "))\(hits.count > 3 ? " and \(hits.count - 3) more" : "")"])
     }
 
-    /// Findings of the review that nobody has fixed, in all the work that went into this pull request: those that a product is packaged with, and
-    /// those of an item that its owner finished against the word of its review.
-    static func findings(_ row: JSON) throws -> [JSON] {
-        try works(row).filter { $0["state"].s == "done" }.flatMap { w -> [JSON] in
-            let qa = try run(w)["qa"], left = qa["unresolved"].arr
-            if left.isEmpty, qa["passed"] == .bool(false) { return qa["findings"].arr.isEmpty ? ["work #\(w["id"].int)"] : qa["findings"].arr.map { $0["title"] } }
-            return try left.filter { try DB.one("SELECT 1 FROM failures WHERE id=? AND state='open'", $0.int) != nil }
-        }
+    /// Findings of the review that nobody has fixed, in all the work that went into this commit. A product is packaged with them.
+    static func findings(_ p: JSON, _ row: JSON, _ tip: String) throws -> [Int] {
+        try works(p, row, tip).flatMap { try run($0)["qa"]["unresolved"].arr.map(\.int) }.filter { try DB.one("SELECT 1 FROM failures WHERE id=? AND state='open'", $0) != nil }
     }
 
-    /// The item and the corrections of its pull request, in the order they were queued.
-    static func works(_ row: JSON) throws -> [JSON] {
-        let id = row["id"].int
-        return try DB.q("SELECT * FROM work WHERE id=? OR payload LIKE ? OR payload LIKE ? ORDER BY id", row["work_id"], "%\"delivery\":\(id),%", "%\"delivery\":\(id)}%")
+    /// The item, the corrections of its pull request, and what else made the commits up to `tip`: work goes on in another pull request at times.
+    static func works(_ p: JSON, _ row: JSON, _ tip: String = "") throws -> [JSON] {
+        let id = row["id"].int, made = try tip.isEmpty ? [] : commits(p, tip).compactMap(\.work)
+        let own = try DB.q("SELECT id FROM work WHERE id=? OR payload LIKE ? OR payload LIKE ?", row["work_id"], "%\"delivery\":\(id),%", "%\"delivery\":\(id)}%").map { $0["id"].int }
+        return try Set(own + made).sorted().compactMap { try DB.work($0) }
     }
     /// How the run of a work item stands.
     static func run(_ w: JSON) throws -> JSON { JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", w["id"])?["state"].str) ?? [:] }
@@ -121,7 +119,7 @@ public enum Factory {
 
     /// The next state, from the one in `row`. Two rounds can look at the same row when the Mac has slept through a lease; only one moves it.
     static func move(_ row: JSON, _ state: String, _ fields: [String: JSONable?] = [:]) throws {
-        let f = fields.merging(["state": state, "waited": 0, "updated": now(), "since": now()]) { $1 }, keys = Array(f.keys)
+        let f = fields.merging(["state": state, "updated": now(), "since": now()]) { $1 }, keys = Array(f.keys)
         guard try DB.x("UPDATE deliveries SET \(keys.map { $0 + "=?" }.joined(separator: ", ")) WHERE id=? AND state=?",
                        args: keys.map { f[$0]! } + [row["id"].int, row["state"].s]).changes == 1 else { throw Moved() }
     }
@@ -164,21 +162,21 @@ public enum Factory {
         if Sync.branch(p) != branch, try !tip.isEmpty && (tip == row["head"].s || !adds(p, tip)) { Git.run(p["workdir"].s, "branch", "-q", "-D", branch) }
     }
 
-    /// The commits up to `tip` that have not gone out, with the work that made each.
-    private static func unsent(_ p: JSON, _ row: JSON, _ tip: String) throws -> [(id: String, work: Int?)] {
-        try Git.read(p["workdir"].s, ["log", "--format=%H %(trailers:key=Studio-Work,valueonly,separator=%x20)", tip, "--not", remote(p)] + [row["head"].s, row["built"].s].filter { !$0.isEmpty })
+    /// The commits up to `tip` that the base branch lacks, with the work that made each.
+    static func commits(_ p: JSON, _ tip: String, not known: [String] = []) throws -> [(id: String, work: Int?)] {
+        try Git.read(p["workdir"].s, ["log", "--format=%H %(trailers:key=Studio-Work,valueonly,separator=%x20)", tip, "--not", remote(p)] + known.filter { !$0.isEmpty })
             .lines.filter { !$0.isEmpty }.map { let l = $0.components(separatedBy: " "); return (l[0], l.dropFirst().compactMap { Int($0) }.last) }
     }
 
     /// Why `tip` must not go out, or nil. A commit may when the work that made it is finished, when the review of finished work has seen it, or
     /// when it only takes the base branch in and finished work came on top. Any other comes from a run that was rejected, cancelled or cut off,
-    /// or from somebody's own hand, and nobody has reviewed it, or checked it together with the base branch.
+    /// or from somebody's own hand.
     static func stray(_ p: JSON, _ row: JSON, _ tip: String) throws -> String? {
         guard !tip.isEmpty else { return nil }
-        let cwd = p["workdir"].s, new = try unsent(p, row, tip)
+        let cwd = p["workdir"].s, new = try commits(p, tip, not: [row["head"].s, row["built"].s])
         guard !new.isEmpty else { return nil }
         var seen = Set<String>()
-        for w in try works(row) where w["state"].s == "done" {
+        for w in try works(p, row) where w["state"].s == "done" {
             let s = try run(w), from = s["base"].s, to = s["qa"]["head"].s
             if s["qa"]["passed"].truthy, !from.isEmpty, !to.isEmpty { seen.formUnion(Git.run(cwd, "rev-list", "\(from)..\(to)").lines) }
         }
@@ -194,18 +192,34 @@ public enum Factory {
             return "from work #\(id), which is \(AppState.stateWords[st] ?? st)"
         }
         return "its branch \(row["branch"].s) has \(bad.count) commit\(bad.count == 1 ? "" : "s") that no finished work explains (\(whose.joined(separator: "; "))). They stay on this Mac, and nothing goes "
-            + "out after them, until you take them off the branch in \(cwd) or run work #\(row["work_id"].int) again from Build, whose review sees them"
+            + "out after them, until you run work #\(row["work_id"].int) again from Build, whose review sees them"
+            + (over.contains(row["state"].s) ? "" : ", or take them off the branch in \(cwd)")
     }
 
-    /// Whether `tip` may go out. If not, the owner hears why, once, and it goes on by itself when that is settled.
+    /// Whether `tip` may go out. If not, the owner hears why, once for the same commits, and it goes on by itself when that is settled.
     static func maySend(_ p: JSON, _ row: JSON, _ tip: String) throws -> Bool {
         guard let why = try stray(p, row, tip) else { return true }
-        try update(row, ["note": why, "waited": toldStray])
-        if row["waited"].int != toldStray {
+        try update(row, ["note": why, "told": tip])
+        if row["told"].s != tip {
             try Notify.send(p["slug"].s, "Not sent", Notify.body("“\(row["title"].s)”\(row["pr"].isNull ? "" : " (#\(row["pr"].int))"): \(why).",
                 recommended: "look at `git log \(row["branch"].s)`", costOfWaiting: "it stays as it is; other work goes on"), urgency: "blocking")
         }
         return false
+    }
+
+    /// The commits up to `tip` that no review has approved, after `seen`, up to which all were. Each one needs the yes of the review of the very work
+    /// that made it, and that work has to be finished. Everything else needs the owner's yes in every mode, also what nobody has thought of here.
+    static func unseen(_ p: JSON, _ row: JSON, _ tip: String) throws -> [String] {
+        let cwd = p["workdir"].s, base = remote(p)
+        return try commits(p, tip, not: [row["seen"].s]).filter { c in
+            if try merged(cwd, base, c.id) != nil { return false }                            // the base branch and nothing else
+            guard let id = c.work, let w = try DB.work(id), w["state"].s == "done" else { return true }
+            let qa = try run(w)["qa"]
+            if qa["passed"].truthy, Sh.run(["git", "-C", cwd, "merge-base", "--is-ancestor", c.id, qa["head"].s]).ok { return false }
+            // Here the studio itself has settled the version numbers that both sides had raised (`takeBase`).
+            let parents = try Git.read(cwd, "rev-list", "--parents", "-n", "1", c.id).components(separatedBy: " ").dropFirst()
+            return try !(w["payload"]["reviewed"].truthy && parents.count == 2 && Git.contains(cwd, base, parents.last!))
+        }.map(\.id)
     }
 
     /// The first parent of a merge that took the base branch in and that git did alone, without anything written by hand. nil for any other commit.
@@ -227,8 +241,9 @@ public enum Factory {
         if last == nil || done, mode(p) == .off { try leave(p); return false }
         var row = last ?? .null
         if last == nil { row = try add(p, w) } else if let last, done {
-            let old = try tip(p, last["branch"].s), goesOn = try !old.isEmpty && last["state"].s != "closed" && unsent(p, last, old).contains { $0.work == work }
+            let old = try tip(p, last["branch"].s), goesOn = try !old.isEmpty && last["state"].s != "closed" && commits(p, old, not: [last["head"].s]).contains { $0.work == work }
             row = try add(p, w, issue: last["issue"].optInt, start: goesOn || last["state"].s == "closed" ? old : "")
+            try update(row, ["seen": last["seen"], "title": w["payload"]["delivery"].isNull ? row["title"] : last["title"]])
             if goesOn { Git.run(p["workdir"].s, "branch", "-m", last["branch"].s, row["branch"].s) }                           // else it is made from `start`
         }
         try checkOut(p, row["branch"].s) {
@@ -281,44 +296,50 @@ public enum Factory {
         guard done.ok else { throw StudioError.runtime("git commit: \(done.err.trimmed.cut(200))") }
     }
 
-    /// The work is done: what is on its branch now can go to GitHub, if all of it is explained. A step that ran again after the pull request was
-    /// open has something new for it.
+    /// The work is done: what is on its branch now can go to GitHub, if all of it is explained.
     static func finished(work: Int) throws {
         guard let w = try DB.work(work), let row = try delivery(of: w), let p = try DB.project(row["project"].s) else { return }
+        try settle(p, row, by: work)
+    }
+
+    /// Finished work has ended with something new on the branch. A step that ran again after the pull request was open has something for that one.
+    static func settle(_ p: JSON, _ row: JSON, by work: Int? = nil) throws {
         let state = row["state"].s, branch = row["branch"].s, tip = try tip(p, branch), new = ![row["head"].s, ""].contains(tip)
         if over.contains(state) {
             guard new, tip != row["built"].s, mode(p) != .off, try adds(p, tip), try maySend(p, row, tip) else { return }
-            if state != "closed" { return try carryOn(p, row, w, tip) }
+            if state != "closed" { return try carryOn(p, row, tip) }
             try update(row, ["built": tip, "note": "finished after its pull request was closed: its commits are on \(branch)"])
             try Notify.send(p["slug"].s, "Finished too late", Notify.body("“\(row["title"].s)” was finished after its pull request was closed. Its commits are on the branch \(branch).",
                 recommended: "run the item again if you want them in a new pull request"))
             return
         }
-        let mine = state == "fixing" && row["followup"].int == work
+        let mine = state == "fixing" && row["followup"].optInt == work
         guard ["working", "ready"].contains(state) || mine || (["open", "yours", "fixing"].contains(state) && new) else { return }
-        guard try maySend(p, row, tip) else {
-            if mine { try move(row, "open", ["followup": nil]); try update(row, ["waited": toldStray]) }
-            return
-        }
-        if state == "fixing", !mine { return try update(row, ["built": tip]) }                 // goes out with the correction
-        if let left = try w["payload"]["conflicts"].strings.first(where: { try marked(w, $0) }) { return try hold(p, row, "\(left) still has conflict marks") }
-        try move(row, "ready", ["note": "", "built": tip])
+        guard try maySend(p, row, tip) else { return try mine ? move(row, "open", ["followup": nil]) : () }
+        // What was approved is noted now: the item can run again and end otherwise.
+        let seen = try unseen(p, row, tip).isEmpty ? tip : row["seen"].s
+        if state == "fixing", !mine { return try update(row, ["built": tip, "seen": seen]) }  // goes out with the correction
+        try move(row, "ready", ["note": "", "built": tip, "seen": seen])
     }
 
     /// Finished work came too late for its pull request, which is merged. It goes on in the next one, on a branch of its own.
-    static func carryOn(_ p: JSON, _ row: JSON, _ w: JSON, _ tip: String) throws {
+    static func carryOn(_ p: JSON, _ row: JSON, _ tip: String) throws {
+        guard let w = try DB.work(row["work_id"].int) else { return }
+        let seen = try unseen(p, row, tip).isEmpty ? tip : row["seen"].s
         try DB.tx {
             let next = try add(p, w, issue: row["issue"].optInt)
             try Git.check(p["workdir"].s, "branch", "-m", row["branch"].s, next["branch"].s)
-            try move(next, "ready", ["title": row["title"], "built": tip])
+            try move(next, "ready", ["title": row["title"], "built": tip, "seen": seen])
         }
     }
 
-    private static func marked(_ w: JSON, _ file: String) throws -> Bool {
-        guard let p = try DB.project(w["project"].s), let row = try delivery(of: w) else { return false }
-        let cwd = p["workdir"].s, branch = row["branch"].s
-        guard try !Git.read(cwd, "--literal-pathspecs", "ls-tree", "--name-only", branch, "--", file).isEmpty else { return false }       // resolved by deleting it
-        return try Rx("(^|\\n)(<<<<<<<|>>>>>>>) ").test(Git.read(cwd, "show", "\(branch):\(file)"))
+    /// A file with conflict marks that a correction was to remove, whoever has ended the work since.
+    static func marked(_ p: JSON, _ row: JSON, _ tip: String) throws -> String? {
+        let cwd = p["workdir"].s
+        return try Set(works(p, row, tip).flatMap { $0["payload"]["conflicts"].strings }).sorted().first { file in
+            guard try !Git.read(cwd, "--literal-pathspecs", "ls-tree", "--name-only", tip, "--", file).isEmpty else { return false }       // resolved by deleting it
+            return try Rx("(^|\n)(<<<<<<<|>>>>>>>) ").test(Git.read(cwd, "show", "\(tip):\(file)"))
+        }
     }
 
     // ---------------------------------------------------------------- what the owner sees

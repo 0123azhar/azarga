@@ -210,7 +210,7 @@ final class FactoryMergeTests: FactoryCase {
     func testMarksThatAnAgentLeftGoToTheOwner() throws {
         _ = try opened()
         try push("docs/sim/build.md", "the colleague's version\n"); try round()
-        try Scheduler(maxParallel: 1, runner: { _ in }).drain()
+        try Scheduler(maxParallel: 1, runner: { _ in }).drain(); try round()
         XCTAssertEqual(try state(1), "yours"); XCTAssertTrue(try told().contains { $0.contains("conflict marks") })
     }
 
@@ -303,6 +303,55 @@ final class FactoryMergeTests: FactoryCase {
         XCTAssertNotEqual(hub.tip("factory/revert-101"), old); XCTAssertEqual(hub.pulls[102]?.state, "OPEN")       // made anew, on top of the push
         hub.pulls[102]!.checks = [check("test", "SUCCESS")]; try round()
         XCTAssertEqual(try state(1), "reverted"); XCTAssertEqual(hub.pulls.count, 2)
+    }
+
+    /// Its pull request gets no check, because they run only on main. Nothing has looked at the two together then.
+    func testAWayBackThatNothingChecksIsTheOwners() throws {
+        broke(try landed(), "test"); try push("other.txt", "x"); stillBroken(); try round(2)
+        try DB.x("UPDATE deliveries SET since=since-400"); try round()
+        XCTAssertEqual(hub.pulls[102]?.state, "OPEN"); XCTAssertEqual(try state(1), "merged"); XCTAssertEqual(try told().filter { $0.contains("no check runs") }.count, 1)
+    }
+
+    /// Somebody pushes to the branch of the way back while the studio makes it anew.
+    func testAWayBackIsNotForcedOverSomebodysCommit() throws {
+        broke(try landed(), "test"); try push("other.txt", "x"); stillBroken()
+        try round(); hub.pulls[102]!.checks = [check("test", "")]; try round()
+        try push("more.txt", "y"); stillBroken()
+        checkedGit(repo, "fetch", "-q", "origin", "factory/revert-101"); checkedGit(repo, "switch", "-q", "--detach", "FETCH_HEAD"); try commit("mine.txt", "mine")
+        let mine = Git.run(repo, "rev-parse", "HEAD"); checkedGit(repo, "switch", "-q", "main")
+        var done = false
+        intercept { [self] a, real in
+            let r = real(a)
+            if a.starts(with: ["pr", "view", "102"]), !done { done = true; checkedGit(repo, "push", "-q", "origin", "\(mine):refs/heads/factory/revert-101") }
+            return r
+        }
+        try round()
+        XCTAssertEqual(hub.tip("factory/revert-101"), mine); XCTAssertEqual(try state(1), "merged")
+    }
+
+    /// The studio pushed a new way back and got no answer. That push is its own, not somebody else's.
+    func testAWayBackPushedWithoutAnAnswerIsItsOwn() throws {
+        broke(try landed(), "test"); try push("other.txt", "x"); stillBroken(); try round()
+        try push("more.txt", "y"); stillBroken(); let old = hub.tip("factory/revert-101")
+        intercept { a, real in a.contains { $0.contains("/pulls?head=") } ? .init(code: 1, out: "", err: "timeout") : real(a) }
+        try round(); direct()
+        XCTAssertNotEqual(hub.tip("factory/revert-101"), old)
+        hub.pulls[102]!.checks = [check("test", "SUCCESS")]; try round(2)
+        XCTAssertEqual(try state(1), "reverted")
+    }
+
+    /// GitHub still shows the commit before for a moment.
+    func testAWayBackThatGitHubShowsLateIsItsOwn() throws {
+        broke(try landed(), "test"); try push("other.txt", "x"); stillBroken(); try round()
+        try push("more.txt", "y"); stillBroken(); let old = hub.tip("factory/revert-101")
+        intercept { a, real in
+            var r = real(a)
+            if a.starts(with: ["pr", "view", "102"]), var j = JSON.parse(r.out) { j["headRefOid"] = J(old); r = .init(code: 0, out: j.dump(), err: "") }
+            return r
+        }
+        try round(2); XCTAssertEqual(try state(1), "reverting"); direct()
+        hub.pulls[102]!.checks = [check("test", "SUCCESS")]; try round(2)
+        XCTAssertEqual(try state(1), "reverted")
     }
 
     /// The studio's own way back waits for its checks when somebody is quicker.

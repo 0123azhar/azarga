@@ -14,7 +14,7 @@ extension Factory {
         guard let how = try Hub.method(repo) else { return try hold(p, row, "the repository merges only by rebase, which leaves no commit that the studio could watch or take back") }
         try fetch(p)
         let base = try Git.read(cwd, "rev-parse", remote(p))
-        guard try allowed(p), try underWay(row) == nil, try Git.contains(cwd, head, base),
+        guard try allowed(p), try underWay(p, row) == nil, try Git.contains(cwd, head, base),
               try DB.one("SELECT 1 FROM deliveries WHERE id=? AND state='open' AND head=?", row["id"], head) != nil else { return }       // the next round decides anew
         try agreed()
         try update(row, ["asked": 1, "onto": base])                                           // before the call: its answer can get lost
@@ -58,8 +58,8 @@ extension Factory {
         try? fetch(p)
         let tip = try tip(p, branch)
         guard try ![head, ""].contains(tip) && adds(p, tip) else { try drop(p, row); return "" }
-        if try stray(p, row, tip) == nil, let w = try works(row).last(where: { $0["state"].s == "done" }) {
-            try carryOn(p, row, w, tip)
+        if try stray(p, row, tip) == nil {
+            try carryOn(p, row, tip)
             return "What was finished after it comes with the next pull request"
         }
         let late = "\(branch) has commits that are not in it"
@@ -138,11 +138,16 @@ extension Factory {
         let r = Sh.run(["git", "-C", at, "-c", "user.name=game-studio", "-c", "user.email=studio@localhost", "revert", "--no-edit"] + (parents > 1 ? ["-m", "1"] : []) + [merged])
         guard r.ok else { return try giveUp(p, row, why, "It cannot be taken back by itself: git finds something else in its place now") }
         guard try allowed(p) else { return }
-        let tip = try Git.read(at, "rev-parse", "HEAD")
-        try Hub.git(cwd, ["push", "-q", "--force", "origin", "\(tip):refs/heads/\(branch)"])
+        // Only over what the studio itself has pushed there. The new commit is noted first, because the answer to the push can get lost.
+        let tip = try Git.read(at, "rev-parse", "HEAD"), there = try Hub.tip(cwd, branch)
+        var undo = JSON.parse(row["undo"].s) ?? [:]
+        guard ["", undo["head"].s, undo["next"].s].contains(there) else { return try giveUp(p, row, why, "Somebody else has pushed to \(branch), which would take it back", url: undo["url"].s) }
+        undo["next"] = J(tip)
+        try update(row, ["undo": undo.dump()])
+        try Hub.git(cwd, ["push", "-q", "--force-with-lease=refs/heads/\(branch):\(there)", "origin", "\(tip):refs/heads/\(branch)"])
         let pull = try Hub.pull(repo, head: branch, base: Sync.base(p), title: "Revert “\(publicTitle(row, p))”", body: "\(why).\n\nWork #\(row["work_id"].int) of Game Studio.\n")
         // From here on this one pull request is followed. A second try would make a second one.
-        try move(row, "reverting", ["note": why, "undo": (["pr": .int(pull.number), "url": J(pull.url), "head": J(tip), "branch": J(branch), "why": J(why), "checks": J(checks)] as JSON).dump()])
+        try move(row, "reverting", ["note": why, "undo": (["pr": .int(pull.number), "url": J(pull.url), "head": J(tip), "was": J(there), "branch": J(branch), "why": J(why), "checks": J(checks)] as JSON).dump()])
         if let row = try DB.one("SELECT * FROM deliveries WHERE id=?", row["id"]) { try takeBack(p, repo, row) }
     }
 
@@ -151,8 +156,10 @@ extension Factory {
     /// more when somebody has mended the base branch.
     static func takeBack(_ p: JSON, _ repo: String, _ row: JSON) throws {
         var undo = JSON.parse(row["undo"].s) ?? [:]
-        let n = undo["pr"].int, head = undo["head"].s, why = undo["why"].s, url = undo["url"].s, cwd = p["workdir"].s
-        let pr = try Hub.view(repo, n)
+        let n = undo["pr"].int, why = undo["why"].s, url = undo["url"].s, cwd = p["workdir"].s, pr = try Hub.view(repo, n)
+        if !pr.head.isEmpty, pr.head == undo["next"].s { undo["head"] = undo["next"] }         // pushed without an answer
+        let head = undo["head"].s
+        if pr.state == "OPEN", pr.head != head, !pr.head.isEmpty, pr.head == undo["was"].s { throw StudioError.runtime("GitHub does not show the new commit of #\(n) yet") }
         let still = { try fetch(p); return try Git.read(cwd, "rev-parse", remote(p)) == row["merged"].s }, exact = try still()
         if !exact, pr.state == "OPEN", pr.head == head, !undo["asked"].truthy, mode(p) == .auto {
             if try takenBack(p, repo, row) { return try move(row, "reverted", ["note": "\(why). Somebody has taken it back already, so close #\(n)"]) }
@@ -180,6 +187,7 @@ extension Factory {
         default:
             if undo["asked"].truthy { return try giveUp(p, row, why, "GitHub has put #\(n), which takes it back, into its merge queue, which the studio does not follow", url: url) }
             guard mode(p) == .auto else { return try giveUp(p, row, why, "#\(n), which takes it back, waits for you to merge it", url: url) }
+            guard exact || !pr.checks.isEmpty else { return try giveUp(p, row, why, "#\(n), which takes it back, is yours: \(Sync.base(p)) has moved on, and no check runs on the two together", url: url) }
             guard let how = try Hub.method(repo) else { return try giveUp(p, row, why, "#\(n), which takes it back, waits for you: the repository merges only by rebase", url: url) }
             guard try allowed(p), try !exact || still() else { return }
             try Hub.merge(repo, n, how, head: head, title: "Revert “\(publicTitle(row, p))”", body: why)

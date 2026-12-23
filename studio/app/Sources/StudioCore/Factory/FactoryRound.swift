@@ -89,15 +89,12 @@ extension Factory {
             recommended: row["url"].s.isEmpty ? "see to it on the app's page" : "look at \(row["url"].s)", costOfWaiting: "other work goes on"), urgency: "blocking")
     }
 
-    /// In the column `waited`, where the start of a wait is otherwise: the owner has heard about it, or about commits that must not go out.
-    static let told = -1, toldStray = -2
-
     /// The item waits for something. When that takes more than an hour, the owner hears about it, once: nobody else may know that it is their turn.
     private static func wait(_ p: JSON, _ row: JSON, _ what: String) throws {
         let note = "waits for \(what)", since = row["waited"].dbl
         if row["note"].s != note || since == 0 { return try update(row, ["note": note, "waited": now()]) }
         guard since > 0, now() - since > 3600 else { return }
-        try update(row, ["waited": told])
+        try update(row, ["waited": -1])                                                       // said
         try Notify.send(p["slug"].s, "Pull request #\(row["pr"].int) waits", Notify.body("“\(row["title"].s)” has been waiting for more than an hour for \(what).",
             recommended: "look at \(row["url"].s)", costOfWaiting: "it stays open; other work goes on"))
     }
@@ -143,6 +140,7 @@ extension Factory {
         guard try adds(p, tip) else {
             return try new ? move(row, "closed", ["note": "it changed no file"]) : hold(p, row, "\(Sync.base(p)) has all of it already")
         }
+        if let file = try marked(p, row, tip) { return try hold(p, row, "\(file) still has conflict marks") }
         do { try Hub.git(cwd, ["push", "-q", "origin", "\(tip):refs/heads/\(branch)"]) } catch where "\(error)".contains("[rejected]") {
             return try hold(p, row, "somebody else has pushed to its branch")
         }
@@ -157,7 +155,7 @@ extension Factory {
     }
 
     /// Work on this pull request that is under way: the owner runs a step of the item or of a correction again. What it adds belongs into it.
-    static func underWay(_ row: JSON) throws -> JSON? { try works(row).first { !["done", "failed", "cancelled"].contains($0["state"].s) } }
+    static func underWay(_ p: JSON, _ row: JSON) throws -> JSON? { try works(p, row).first { !["done", "failed", "cancelled"].contains($0["state"].s) } }
 
     private static func follow(_ p: JSON, _ repo: String, _ row: JSON) throws {
         let n = row["pr"].int, head = row["head"].s, cwd = p["workdir"].s, base = remote(p)
@@ -166,17 +164,18 @@ extension Factory {
         if pr.state == "OPEN" {
             if row["state"].s == "yours" { return }
             if row["asked"].int == queued { return try hold(p, row, "GitHub has put it into its merge queue, which the studio does not follow") }
-            if let w = try underWay(row) {
+            if let w = try underWay(p, row) {
                 let what = "work #\(w["id"].int), which runs again"
                 return try w["state"].s == "running" ? update(row, ["note": "waits for \(what)"]) : wait(p, row, what)
             }
-            // Finished while the last commit went out, or right before the studio was closed.
+            // The branch here has more. Finished work goes out: it ended while the last commit was sent, or right before the studio was closed. With
+            // anything else on the branch the pull request waits, because what the owner has asked for may be below it.
             let tip = try tip(p, row["branch"].s)
-            if ![head, ""].contains(tip), try stray(p, row, tip) == nil, let last = try works(row).last(where: { $0["state"].s == "done" }) { return try finished(work: last["id"].int) }
+            if ![head, ""].contains(tip) { return try maySend(p, row, tip) ? settle(p, row) : () }
         }
-        let open = try findings(row)
+        let open = try findings(p, row, head), unseen = try unseen(p, row, head)
         let changed = try Git.read(cwd, "diff", "-z", "--name-only", "--no-renames", "\(base)...\(head)").components(separatedBy: "\0").filter { !$0.isEmpty }
-        let why = reasons(mode(p), p, changed, findings: open.count)
+        let why = reasons(mode(p), p, changed, findings: open.count, unseen: unseen.count)
         var scope: JSON = ["repo": J(repo), "pr": .int(n), "base": J(Sync.base(p)), "change": J(try change(cwd, base, head))]
         if !open.isEmpty { scope["findings"] = J(open) }
         // GitHub lists the checks of a new commit one by one, and none at first.
@@ -249,7 +248,6 @@ extension Factory {
 
     /// Queue a correction as work on the same branch, ahead of new tickets. `round`: it counts against `factory.max_rounds`.
     private static func queue(_ p: JSON, _ row: JSON, _ title: String, _ pay: JSON, kind: String = "feature", round: Bool = false, heard: String? = nil) throws {
-        guard try maySend(p, row, tip(p, row["branch"].s)) else { return }                    // nobody would review them in a correction
         try DB.tx {                                                                           // both or neither: a second round finds the row moved on
             var pay = pay
             pay["by"] = "factory"; pay["delivery"] = row["id"]
