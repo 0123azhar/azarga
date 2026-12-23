@@ -52,6 +52,14 @@ The first-version suggestion is a feature: it starts at build and QA checks the 
 
 **Run this step** in an app's flow window runs a step that an item skipped, and the steps after it again. The owner tool `run_work_step` and the Studio agent do that from any step. Earlier results stay in the item's history. A step that lacks what an earlier one makes goes back to it first: decide to research, gate and release to package.
 
+**The owner changed it meanwhile.** An item that you stop goes on at the step it was in, and that step starts again. First, the studio compares the item's changes with what git has now (`Workflow.takeNotice`):
+
+- You corrected something that the studio had committed for the item: it goes back to verify, and then to QA. This also holds after QA's verdict.
+- Nothing is left of what the studio had committed: the item goes back to quick_fix or build.
+- Nothing is left of what an agent had changed and nobody had committed: the agent does the step again.
+
+None of this uses up a fix round, and commits of other items do not count. An item that had ended after QA keeps its place when you answer it or ask for another try, because your word is about the code as it is now.
+
 ## What stops each loop
 
 Every cycle has its own limit, so a stuck item ends with the owner instead of burning tokens.

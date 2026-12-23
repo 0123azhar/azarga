@@ -22,7 +22,7 @@ extension Spans {
     }
 
     /// A stop that is not a failure: the run waits for the owner, a quota reset or a resume and continues later.
-    static func waiting(_ e: Error) -> Bool { (e as? StudioError)?.isSuspension ?? false }
+    static func waiting(_ e: Error) -> Bool { (e as? StudioError)?.isSuspension ?? (e is Workflow.Again) }
 
     /// Run `body` inside a span that becomes the parent of spans opened meanwhile. Waits (approval, quota, pause) close it ok
     /// with a "waiting:" note, so they are not counted as failures and the resumed step is not counted as a retry.

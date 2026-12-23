@@ -105,6 +105,8 @@ public enum Experts {
         if let why { throw why }
         return try OwnerEdits.goOn(p, work: workId)
     }
+    /// The same within a step: what it has found out before no longer holds then, so it starts again.
+    static func goOn(_ workId: Int) throws { if try control(workId) { throw Workflow.Again() } }
 
     /// Verified successes and attempts for a specialist on a provider: benchmark results plus live verification outcomes.
     static func stats(_ specialist: String, _ provider: String) throws -> (Int, Int) {
@@ -356,7 +358,7 @@ public enum Experts {
         var orphan = try DB.one("SELECT * FROM steps WHERE work_id=? AND key=? AND state IN ('running','paused') ORDER BY id DESC", workId, key)
         var tried: [String] = [], signedOut: [String] = [], failures = 0, tier = tier, switchWhy = "", lastFailure: String? = nil
         while true {
-            try control(workId)                                   // also before another agent takes the task over
+            try goOn(workId)                                      // also before another agent takes the task over
             guard let w = try DB.work(workId), let p = try DB.project(w["project"].str) else { throw StudioError.value("unknown work \(workId)") }
             let cwd = p["workdir"].s, project = w["project"].s
             // A failed provider call can spend tokens before Studio switches provider or raises the tier.
@@ -508,7 +510,7 @@ public enum Experts {
             Board.record(workId, project: project, node: node, provider: prov, cwd: cwd, data["notes"])
             r["scope_violations"] = J(bad)
             r["session"] = ["provider": J(prov), "specialist": J(s.name), "id": J(res.sessionId), "tier": r["tier"], "model": r["model"]]
-            try control(workId)                                   // stopped meanwhile: the next run goes on with this result
+            try goOn(workId)                                      // stopped meanwhile: the next run goes on with this result
             return (data, r)
         }
     }

@@ -172,18 +172,20 @@ public enum Git {
         }
     }
 
-    /// `tree` as a commit on top of HEAD that no branch has yet.
-    static func snapshot(_ cwd: String, _ message: String, _ tree: String) throws -> String {
-        let head = run(cwd, "rev-parse", "-q", "--verify", "HEAD")
+    /// `tree` as a commit on top of HEAD, or of `parent`, that no branch has yet.
+    static func snapshot(_ cwd: String, _ message: String, _ tree: String, on parent: String? = nil) throws -> String {
+        let head = parent ?? run(cwd, "rev-parse", "-q", "--verify", "HEAD")
         let r = Sh.run(["git", "-C", cwd, "commit-tree", tree] + (head.isEmpty ? [] : ["-p", head]) + ["-m", message])
         guard r.ok else { throw StudioError.runtime("git commit-tree: \(r.err.trimmed.cut(200))") }
         return r.out.trimmed
     }
 
-    /// Commit everything in the work tree. Returns the new short sha, or nil when there was nothing to commit.
-    public static func commit(_ cwd: String, _ message: String, trailers: [(String, String)] = []) throws -> String? {
+    /// Commit everything in the work tree. Returns the new short sha, or nil when there was nothing to commit. Reading a large folder takes a
+    /// while: `look` runs after that, when nothing more can get into the commit, and stops it by throwing.
+    public static func commit(_ cwd: String, _ message: String, trailers: [(String, String)] = [], look: () throws -> Void = {}) throws -> String? {
         if changed(cwd).isEmpty { return nil }
         try check(cwd, "add", "-A")
+        do { try look() } catch { run(cwd, "reset", "-q"); throw error }
         let msg = message + (trailers.isEmpty ? "" : "\n\n" + trailers.map { "\($0.0): \($0.1)" }.joined(separator: "\n"))
         try check(cwd, "commit", "-q", "-m", msg)
         return head(cwd)
@@ -196,10 +198,12 @@ public enum Checks {
     public static func commands(_ p: JSON) -> [JSON] { p["policy"]["checks"].arr }
 
     /// Run the project's checks (or the one called `name`) in its workdir. Records evidence; returns workflow-style results.
-    public static func run(_ p: JSON, _ workId: Int?, name: String? = nil) throws -> [JSON] {
+    /// `before` runs before each and ends it by throwing.
+    public static func run(_ p: JSON, _ workId: Int?, name: String? = nil, before: () throws -> Void = {}) throws -> [JSON] {
         var results: [JSON] = []
         for c in commands(p) {
             if let n = name, c["name"].s != n { continue }
+            try before()
             let cmd = c["cmd"].strings
             let r = Sh.run(cmd, cwd: Files.join(p["workdir"].s, c["cwd"].s), timeout: c["timeout"].optDbl ?? 900)
             // a timeout keeps the output: its last lines show where the run hung

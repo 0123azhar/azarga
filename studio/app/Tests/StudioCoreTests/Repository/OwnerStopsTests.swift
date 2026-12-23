@@ -60,6 +60,17 @@ final class OwnerStopsTests: WorkflowBase {
     }
     private func reading() throws { try until("the folder is read") { Files.exists(at("reading")) } }
 
+    /// The checks count from 1 again, and none may go on yet.
+    private func newChecks() { for f in ["n"] + (1...6).flatMap({ ["checking.\($0)", "go.\($0)"] }) { unlink(at(f)) } }
+    private func openChecks() throws { for n in 1...6 { try Files.write(at("go.\(n)"), "") } }
+    private func agents(taking s: Double) throws { try DB.kvSet("sim", ["claude": ["used_pct": 10, "delay_s": .double(s)], "codex": ["used_pct": 30, "delay_s": .double(s)]]) }
+    private func state(_ w: Int) throws -> JSON { JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", w)?["state"].str) ?? [:] }
+    /// The item has come through its checks and QA. A simulated plan can still ask for a real device.
+    private func assertThrough(_ w: Int, _ what: String, line: UInt = #line) throws {
+        let row = try XCTUnwrap(DB.work(w))
+        XCTAssertTrue(row["state"].s == "done" || row["blocker"].s.hasPrefix("verification needed"), "\(what): \(row["state"].s) \(row["blocker"].s) \(Activity.tail(w))", line: line)
+    }
+
     private func smallFix(_ more: JSON = [:]) throws -> Int {
         try Projects.enqueue(slug, "fix", "Timer label wrong", payload: Config.merge(["pipeline": "small"], more))
     }
@@ -200,7 +211,7 @@ final class OwnerStopsTests: WorkflowBase {
             XCTAssertFalse(Git.changed(repo).contains(corrected), what)
             XCTAssertEqual(Git.run(repo, "for-each-ref", "refs/studio-taken"), "", what)
             // QA is told to review what follows `base`
-            let st = JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", w)?["state"].str) ?? [:]
+            let st = try state(w)
             XCTAssertTrue(Set(Git.differ(repo, st["base"].s, st["candidate_sha"].s)).isSuperset(of: [fixed, corrected]), "\(what): \(Activity.tail(w))")
         }
     }
@@ -209,7 +220,7 @@ final class OwnerStopsTests: WorkflowBase {
     // once more from the start, and a debug round counted as one that changed nothing: the item was given up with its fix in the branch.
     func testAFixThatItsOwnerCommitsIsCheckedAndReviewed() throws {
         for (node, corrected, during) in [("quick_fix", true, false), ("quick_fix", false, false), ("quick_fix", false, true), ("debug", false, false)] {
-            for f in ["n"] + (1...6).flatMap({ ["checking.\($0)", "go.\($0)"] }) { unlink(at(f)) }
+            newChecks()
             let debug = node == "debug", path = "docs/sim/\(node).md", what = "\(node) \(corrected) \(during)"
             try slowChecks(passes: debug ? "[ $i -gt 1 ]" : "true")
             if debug { try Files.write(at("go.1"), "") }
@@ -223,39 +234,176 @@ final class OwnerStopsTests: WorkflowBase {
                 try check(debug ? 2 : 1); try Projects.setWorkState(w, "pause")
                 if during { try commit() }
             }
-            for n in 1...6 { try Files.write(at("go.\(n)"), "") }
+            try openChecks()
             if !during { try commit() }
             try Scheduler(maxParallel: 1).drain()
-            let row = try XCTUnwrap(DB.work(w))
-            XCTAssertTrue(row["state"].s == "done" || row["blocker"].s.hasPrefix("verification needed"),      // the simulated plan asks for a device
-                          "\(what): \(row["state"].s) \(row["blocker"].s) \(Activity.tail(w))")
+            try assertThrough(w, what)
             XCTAssertEqual(checks(), debug ? 4 : during ? 1 : 2, what)
             XCTAssertEqual(try DB.q("SELECT 1 FROM steps WHERE work_id=? AND node IN ('quick_fix','build')", w).count, 1, what)
             XCTAssertEqual(commits(of: path).first, "owner: \(what)")
             XCTAssertEqual(file("NOTES.md"), "an hour of writing\n", what)
             XCTAssertEqual(Git.run(repo, "for-each-ref", "refs/studio-taken"), "", what)
-            let st = JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", w)?["state"].str) ?? [:]
+            let st = try state(w)
             XCTAssertTrue(Git.differ(repo, st["base"].s, st["candidate_sha"].s).contains(path), "\(what): \(Activity.tail(w))")
         }
     }
 
-    // One that the owner throws away instead is no fix: the item is not done with it.
-    func testAFixThatItsOwnerThrowsAwayIsNone() throws {
-        for (n, back) in ["mine", "committed"].enumerated() {
-            for f in ["n"] + (1...6).flatMap({ ["checking.\($0)", "go.\($0)"] }) { unlink(at(f)) }
-            try write(fixed, "committed \(n)\n"); checkedGit(repo, "add", "-A"); checkedGit(repo, "commit", "-qm", "owner: \(n)")
-            try write(fixed, "mine \(n)\n")
-            try slowChecks()
-            let w = try smallFix()
-            try whileRunning(w) { try check(1); try Projects.setWorkState(w, "pause") }
-            XCTAssertTrue(try XCTUnwrap(file(fixed)).contains("quick_fix by"), back)
-            try write(fixed, "\(back) \(n)\n")
-            for n in 1...6 { try Files.write(at("go.\(n)"), "") }
-            try Projects.setWorkState(w, "resume")
+    // The owner throws away what the agents did, before or after the studio has committed it. The item was done without any fix, or its small fix
+    // became a whole build. Now the agent does the step again.
+    func testAStepWhoseChangesItsOwnerThrowsAwayIsDoneAgain() throws {
+        enum When { case atThePause, duringTheCheck, afterACorrection, whileTheAgentWorked, afterTheCommit }
+        let cases: [(String, When, String?)] = [("quick_fix", .atThePause, "mine"), ("quick_fix", .atThePause, "committed"), ("quick_fix", .duringTheCheck, "mine"),
+                                                ("quick_fix", .afterACorrection, "mine"), ("build", .whileTheAgentWorked, nil), ("debug", .duringTheCheck, nil), ("build", .afterTheCommit, nil)]
+        for (n, (node, when, back)) in cases.enumerated() {
+            newChecks()
+            let path = "docs/sim/\(node).md", what = "\(node) \(when) \(back ?? "")", small = node == "quick_fix", last = node == "debug" ? 2 : 1
+            unlink(Files.join(repo, path))
+            if small { try write(path, "committed \(n)\n") }
+            checkedGit(repo, "add", "-A"); checkedGit(repo, "commit", "-qm", "owner: \(n)", "--allow-empty")
+            if small { try write(path, "mine \(n)\n") }
+            try slowChecks(passes: node == "debug" ? "[ $i -gt 1 ]" : "true")
+            if node == "debug" { try Files.write(at("go.1"), "") }
+            let w = try smallFix(["pipeline": small ? "small" : "full"])
+            func throwAway() throws {
+                XCTAssertNotNil(file(path), what)
+                if when == .afterTheCommit { checkedGit(repo, "reset", "-q", "--hard", "HEAD~1") } else if let back { try write(path, "\(back) \(n)\n") } else { unlink(Files.join(repo, path)) }
+                try Projects.setWorkState(w, "resume")
+            }
+            if when == .whileTheAgentWorked { try agents(taking: 0.5) }
+            try whileRunning(w) {
+                if when == .whileTheAgentWorked { try until("an agent works") { try DB.one("SELECT 1 FROM steps WHERE work_id=? AND state='running'", w) != nil } } else { try check(last) }
+                try Projects.setWorkState(w, "pause")
+                if when == .duringTheCheck { try throwAway(); try openChecks() }
+            }
+            try agents(taking: 0)
+            if when == .afterACorrection {
+                try write(path, "by the owner \(n)\n"); try Projects.setWorkState(w, "resume"); unlink(at("go.2"))
+                try whileRunning(w) { try check(2); try Projects.setWorkState(w, "pause") }
+            }
+            try openChecks()
+            if when != .duringTheCheck { try throwAway() }
             try Scheduler(maxParallel: 1).drain()
-            XCTAssertEqual(try DB.q("SELECT 1 FROM steps WHERE work_id=? AND node='build'", w).count, 1, "\(back): \(Activity.tail(w))")
-            XCTAssertEqual(Git.run(repo, "for-each-ref", "refs/studio-taken"), "", back)
+            try assertThrough(w, what)
+            XCTAssertEqual(try DB.q("SELECT 1 FROM steps WHERE work_id=? AND node=?", w, node).count, 2, "\(what): \(Activity.tail(w))")
+            XCTAssertTrue(Git.run(repo, "show", "HEAD:\(path)").contains("\(node) by"), "\(what): \(Activity.tail(w))")
+            if small { XCTAssertNil(try DB.one("SELECT 1 FROM steps WHERE work_id=? AND node='build'", w), what) }
         }
+    }
+
+    // The owner corrects what the studio has committed already, while its checks or QA are stopped. The check passed on files that no commit
+    // had, QA had judged the older ones, and the item was done with the branch as broken as before.
+    func testWhatItsOwnerCorrectsAfterTheStudiosCommitIsCheckedCommittedAndReviewed() throws {
+        for (n, (node, during, commits)) in [("verify", true, false), ("verify", false, false), ("verify", false, true), ("qa", false, false), ("qa", false, true)].enumerated() {
+            newChecks()
+            let small = node == "qa", path = small ? fixed : "docs/sim/build.md", what = "\(node) \(during) \(commits)", theirs = "by the owner \(n)"
+            try slowChecks(passes: small ? "true" : "grep -q 'by the owner \(n)' docs/sim/build.md")           // the build is broken until they repair it
+            let w = try small ? smallFix(["acceptance": ["The label says Start"]]) : smallFix(["pipeline": "full"])
+            func correct() throws {
+                try write(path, theirs + "\n")
+                if commits { checkedGit(repo, "add", path); checkedGit(repo, "commit", "-qm", "owner: \(what)") }
+                try Projects.setWorkState(w, "resume")
+            }
+            if small { try openChecks(); try agents(taking: 0.5) }
+            try whileRunning(w) {
+                if small { try until("QA works") { try DB.one("SELECT 1 FROM steps WHERE work_id=? AND node='qa' AND state='running'", w) != nil } } else { try check(1) }
+                try Projects.setWorkState(w, "pause")
+                if during { try correct(); try openChecks() }
+            }
+            try agents(taking: 0)
+            try openChecks()
+            if !during { try correct() }
+            try Scheduler(maxParallel: 1).drain()
+            try assertThrough(w, what)
+            XCTAssertEqual(checks(), 2, "\(what): what the owner has changed has to be checked, once")
+            XCTAssertEqual(Git.run(repo, "show", "HEAD:\(path)"), theirs, what)
+            XCTAssertFalse(Git.changed(repo).contains(path), what)
+            XCTAssertEqual(try DB.q("SELECT 1 FROM steps WHERE work_id=? AND node='qa'", w).count, small ? 2 : 1, "\(what): \(Activity.tail(w))")
+            XCTAssertNil(try DB.one("SELECT 1 FROM steps WHERE work_id=? AND node='debug'", w), what)
+            let st = try state(w)
+            XCTAssertEqual(Git.run(repo, "show", "\(st["candidate_sha"].s):\(path)"), theirs, "\(what): QA has not seen it")
+            XCTAssertTrue(Git.differ(repo, st["base"].s, st["candidate_sha"].s).contains(path), what)
+        }
+    }
+
+    // While an item waits, another one changes the same files, or the owner does before they answer that it works. Neither sends it through its
+    // checks and QA once more, nor asks its owner again.
+    func testWhatOthersCommitMeanwhileIsNotTheOwnersCorrection() throws {
+        newChecks()
+        try slowChecks(); try openChecks()
+        let path = "docs/sim/build.md", qa = { (w: Int) in try DB.q("SELECT 1 FROM steps WHERE work_id=? AND node='qa'", w).count }
+        let a = try smallFix(["pipeline": "full", "acceptance": ["A system alarm rings at the set time on an iPhone"]])
+        try agents(taking: 0.5)
+        try whileRunning(a) {
+            try until("QA works") { try DB.one("SELECT 1 FROM steps WHERE work_id=? AND node='qa' AND state='running'", a) != nil }
+            try Projects.setWorkState(a, "pause")
+        }
+        try agents(taking: 0)
+        let b = try Projects.enqueue(slug, "feature", "Add a timer")
+        try Scheduler(maxParallel: 1).drain()
+        try assertThrough(b, "the other item")
+        XCTAssertEqual(commits(of: path), ["feat: Add a timer", "fix: Timer label wrong"])
+        XCTAssertEqual(checks(), 2)
+        try Projects.setWorkState(a, "resume")
+        try Scheduler(maxParallel: 1).drain()
+        XCTAssertTrue(try XCTUnwrap(DB.work(a))["blocker"].s.hasPrefix("verification needed"), Activity.tail(a))
+        XCTAssertEqual([checks(), try qa(a)], [2, 1], Activity.tail(a))
+
+        try write(path, "tuned by the owner\n"); checkedGit(repo, "commit", "-qm", "owner: tuned", path)
+        try Workflow.ownerVerification(a, passed: true, actor: "owner")
+        try Scheduler(maxParallel: 1).drain()
+        XCTAssertEqual(try DB.work(a)?["state"].s, "done", Activity.tail(a))
+        XCTAssertEqual([checks(), try qa(a)], [2, 1], Activity.tail(a))
+    }
+
+    // A fix that failed its check stays uncommitted for the next round. When it passes after all, it was in no commit, or in the one of QA's tests.
+    func testAFixThatPassesOnlyAtTheNextCheckIsCommitted() throws {
+        try DB.kvSet("sim_checks", ["fail", "fail", "pass"])
+        let w = try smallFix(["pipeline": "full"])
+        try Scheduler(maxParallel: 1).drain()
+        try assertThrough(w, "flaky")
+        XCTAssertEqual(commits(of: "docs/sim/debug.md"), ["fix: Timer label wrong"], Activity.tail(w))
+    }
+
+    // Reading a large folder takes a while. When the owner stopped the item in that time, what they wrote next was in the studio's commit, or was
+    // undone together with a failed fix.
+    func testAStopWhileTheStudioCommitsOrUndoesKeepsWhatFollowsIt() throws {
+        try Config.set("small_fix.fails_to_escalate", 1)
+        for passes in [true, false] {
+            newChecks()
+            for f in ["armed", "reading", "go"] { try? FileManager.default.removeItem(atPath: at(f)) }
+            try slowRead("A.md")
+            try slowChecks(passes: "\(passes)")
+            let w = try smallFix()
+            try whileRunning(w) {
+                try check(1)
+                try write("A.md", "an hour of writing, and more \(passes)\n")
+                try Files.write(at("armed"), ""); try Files.write(at("go.1"), "")
+                try reading()
+                try Projects.setWorkState(w, "pause")
+                try write("NOTES.md", "after the stop \(passes)\n"); try write("App/New.swift", "owner \(passes)\n")
+            }
+            XCTAssertEqual(["NOTES.md", "App/New.swift"].map { file($0) }, ["after the stop \(passes)\n", "owner \(passes)\n"], Activity.tail(w))
+            XCTAssertEqual(commits(of: "App/New.swift"), [], "passes \(passes)")
+            XCTAssertEqual(Git.run(repo, "diff", "--cached", "--name-only"), "", "the studio leaves nothing staged")
+            try Projects.setWorkState(w, "cancel")
+            XCTAssertEqual(["NOTES.md", "App/New.swift", fixed].map { file($0) }, ["after the stop \(passes)\n", "owner \(passes)\n", nil], Activity.tail(w))
+            unlink(Files.join(repo, "App/New.swift"))
+        }
+    }
+
+    // An app with two checks: the second one still started after a stop in the first, and its result was thrown away.
+    func testNoFurtherCheckStartsAfterAStop() throws {
+        try Config.set("workflow.checks", "")
+        let first = "touch '\(at("checking.1"))'; while [ ! -e '\(at("go"))' ]; do sleep 0.02; done", second = "touch '\(at("checking.2"))'"
+        try DB.x("UPDATE projects SET policy=? WHERE slug=?",
+                 (["checks": .array([("lint", first), ("unit", second)].map { ["name": J($0.0), "cmd": ["/bin/sh", "-c", J($0.1)], "timeout": 20] })] as JSON).dump(), slug)
+        let w = try smallFix()
+        try whileRunning(w) { try check(1); try Projects.setWorkState(w, "pause") }
+        XCTAssertFalse(Files.exists(at("checking.2")))
+        try Projects.setWorkState(w, "resume")
+        try Scheduler(maxParallel: 1).drain()
+        XCTAssertTrue(Files.exists(at("checking.2")))
+        XCTAssertEqual(commits(of: fixed), ["fix: Timer label wrong"], Activity.tail(w))
     }
 
     // What an agent wrote where it may not was put back by the studio. After a stop that looked like a correction by the owner.
