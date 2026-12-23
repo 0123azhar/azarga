@@ -458,6 +458,7 @@ public enum Workflow {
             s["verify"] = ["ok": true, "results": []]
             return "acceptance_gate"
         }
+        let open = doubts(s), before = Git.head(p["workdir"].s), changed = s["qa"]["head"].s != before
         s["proof_failure"] = .null                               // findings from here on are QA's own
         // Every QA after the first reviews only the diff since the last report plus its open findings, at qa.recheck_tier.
         let since = firstNonEmpty(s["qa"]["head"].s, s["qa"]["commit"].s), cause = firstNonEmpty(s["latest_cause"].s, s["build"]["root_cause"].s)
@@ -478,11 +479,7 @@ public enum Workflow {
         s["qa_runs"] = .int(s["qa_runs"].int + 1)
         let (data, r) = try Experts.dispatch(wid, "qa", "qa", "Independent QA: \(w["title"].s)",
                                              pick.recheck ? recheckPrompt(s["qa"], since: since, acc: acc)
-                                                + (fixing ? "\nREPORTED PROBLEM: \(problem.cut(300))\n" : "\n") + scope : scope + (s["reopened"].truthy
-                                              ? "This item was reopened for a fresh check. Judge the "
-                                                + "acceptance criteria against the current code (locate it with rg, read only what the criteria need). "
-                                              : "Review the change, not the repo: start with `git diff \(s["base"].s.isEmpty ? "HEAD~1" : s["base"].s)..HEAD` "
-                                                + "(stat first, then the hunks you need) and read only code it touches. ") + checkAdvice + "If a check hangs or "
+                                                + (fixing ? "\nREPORTED PROBLEM: \(problem.cut(300))\n" : "\n") + scope : scope + whatToReview(s, open) + checkAdvice + "If a check hangs or "
                                              + "times out, report it as a P1 finding with its last output instead of rerunning or working around it. "
                                              + (Checks.commands(p).isEmpty ? "" : "This project is verified by project_check only (it has no Xcode project): "
                                                 + "the apple_* and ui_* tools do not apply here, so do not call them and do not fail the verdict for their absence. ")
@@ -495,6 +492,7 @@ public enum Workflow {
                                              + "Files changed: \(s["build"]["files"].strings.joined(separator: ", "))", Schemas.qaReport,
                                              risk: Verification.risk(wid, kind: w["kind"].s), acceptance: acc, avoidProvider: s["build"]["provider"].str,
                                              tier: pick.tier, attempt: s["debug_round"].int)
+        s["reopened"] = .null
         try commit(p, &s, "qa", r, "test: QA for work \(wid)")
         let qaHead = Git.head(p["workdir"].s)                    // QA's own test commit: the next re-check diffs from here
         // Proof gaps are not code defects: the proof gate collects device runs and owner checks for them, so a debug round
@@ -530,7 +528,8 @@ public enum Workflow {
         try Experts.outcome(r["id"].optInt, "verified", passed ? "pass" : "fail")
         s["qa"] = ["passed": .bool(passed), "provider": r["provider"], "findings": .array(blocking), "acceptance_checks": data["acceptance_checks"],
                    "proof_gaps": .array(inScope.filter { $0["kind"].s == "proof-gap" } + accGaps), "follow_ups": .array(outOfScope),
-                   "gaps_only": .bool(gapsOnly), "commit": J(candidate), "head": J(qaHead), "cause": J(cause), "recheck": .bool(pick.recheck)]
+                   "gaps_only": .bool(gapsOnly), "commit": J(candidate), "head": J(qaHead), "cause": J(cause), "recheck": .bool(pick.recheck),
+                   "doubts": .array(changed ? [] : open)]        // the same code again: the owner has the last word on what an earlier review found in it
         s["verify"] = ["ok": .bool(passed), "results": .array(blocking)]
         if passed { Lessons.confirm(&s, p["slug"].s, "qa") }
         if !passed {
@@ -545,43 +544,10 @@ public enum Workflow {
         return "acceptance_gate"
     }
 
-    /// Lines and files changed between two commits (numstat; binary files count as one line).
-    static func diffSize(_ cwd: String, _ from: String, _ to: String) -> (lines: Int, files: Int) {
-        let rows = Git.run(cwd, "diff", "--numstat", "\(from)..\(to)").lines.filter { !$0.trimmed.isEmpty }
-        return (rows.reduce(0) { n, l in let c = l.split(separator: "\t"); return n + (Int(c.first ?? "") ?? 1) + (c.count > 1 ? Int(c[1]) ?? 0 : 0) }, rows.count)
-    }
-
-    /// QA model choice. The first QA (or one after the owner reopened the item) is a full review at the routed tier (one up for
-    /// high risk). Every later QA is a re-check: only the diff since the last report plus its open findings, at qa.recheck_tier
-    /// (default standard: sonnet/medium on Claude) and never bumped for risk. Work 23 ran six full top-tier QAs (opus/high, ~45k fresh each).
-    static func qaRoute(prior: JSON, diff: (lines: Int, files: Int)) -> (recheck: Bool, tier: String?, why: String) {
-        guard !prior["commit"].s.isEmpty, !prior["passed"].isNull else { return (false, nil, "first review of this change") }
-        guard diff.files > 0 else { return (false, nil, "full review: nothing to diff against the last report") }
-        let tier = Config.get("qa")["recheck_tier"].str ?? "standard"
-        return (true, tier, "re-check of \(diff.lines) lines in \(diff.files) file(s) since the last QA report, at the \(tier) tier")
-    }
-
     /// The candidate's automated proof is complete: its checks pass and `report` meets every criterion's automated need.
     static func automatedProofComplete(_ w: JSON, _ acc: [String], _ report: JSON, _ candidate: String) throws -> Bool {
         let l = try Proof.ledger(w, criteria: acc, report: report, candidate: candidate)
         return l["checks_pass"].truthy && l["failed"].arr.isEmpty && !l["items"].arr.contains { $0["missing"].strings.contains("automated") }
-    }
-
-    /// Prompt for a re-check: the earlier report, and only the diff since it.
-    static func recheckPrompt(_ prior: JSON, since: String, acc: [String]) -> String {
-        let open = prior["findings"].arr.prefix(8).map { "- \($0["severity"].s) \($0["title"].s.cut(160))" + ($0["file"].s.isEmpty ? "" : " (\($0["file"].s))") }
-        let checks = prior["acceptance_checks"].arr.prefix(12).map { c in
-            "- \(c["criterion"].s.cut(100)): \(c["passed"].truthy ? "passed" : "not passed") [\(c["method"].s)] \(c["evidence"].s.cut(160))"
-        }
-        return "RE-CHECK. QA already reviewed this work at \(prior["commit"].s.cut(10)) and its report stands except where the fix since then changes it. "
-            + "Review only `git diff \(since.cut(12))..HEAD`; do not re-read the rest of the change.\nEarlier open findings:\n"
-            + (open.isEmpty ? "- none\n" : open.joined(separator: "\n") + "\n")
-            + "Earlier acceptance checks:\n" + (checks.isEmpty ? "- none\n" : checks.joined(separator: "\n") + "\n")
-            + "Say for each earlier finding whether the diff fixes it; report only new defects the diff introduces. The studio's build and tests "
-            + "already passed at this commit: do not rerun the full suite; run only a test that covers the diff when it needs fresh evidence. "
-            + "Re-check with fresh evidence only the acceptance criteria this diff can affect; copy every other check from the earlier report unchanged, "
-            + "its evidence prefixed 'carried from QA at \(prior["commit"].s.cut(10)):'. A simulator is not real-device evidence. Mark each finding kind "
-            + "defect or proof-gap, and explains_report when it alone could cause the reported problem."
     }
 
     /// Proof gate. A passing agent verdict is not completion: every criterion needs evidence of the classes it requires, recorded
@@ -610,6 +576,16 @@ public enum Workflow {
             }
             ledger = try Proof.ledger(w, criteria: acc, report: s["qa"], candidate: candidate, extraOwner: extra)
             _ = try? Adaptive.recordLedger(ledger, work: w, project: p)
+        }
+        // QA has added tests after the checks. They go wherever the change goes, so they have to pass as well.
+        let tree = Git.head(p["workdir"].s)
+        if tree == s["qa"]["head"].s, s["gate_checks"].s != tree, !Release.sameCode(p["workdir"].s, candidate, tree) {
+            s["gate_checks"] = J(tree)
+            let res = try runChecks(wid, p)
+            if !res["ok"].truthy {
+                return proofFailure(&s, res["results"].arr.map { ["severity": "P1", "title": J("Check fails with the tests that QA added: \($0["target"].s)"),
+                                                                  "detail": J($0["summary"].s.cut(600)), "file": ""] }, origin: "tests")
+            }
         }
         s["proof"] = ["commit": J(candidate), "lines": J(Proof.lines(ledger))]
         // A check that still fails at this candidate (the gate already ran them here) is a defect, not a proof gap: "owner
@@ -661,6 +637,7 @@ public enum Workflow {
     /// Failed proof is a real defect: like a QA finding it gets its own fix rounds (the owner gets it when a round changed nothing
     /// or the rounds are used up). The lesson from its fix is saved only once the proof gate passes.
     static func proofFailure(_ s: inout JSON, _ findings: [JSON], origin: String) -> String {
+        s["qa"]["doubts"] = .array(doubts(s))
         s["qa"]["passed"] = false
         s["qa"]["findings"] = .array(findings)
         s["verify"] = ["ok": false, "results": .array(findings)]

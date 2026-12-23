@@ -84,18 +84,23 @@ public enum Factory {
     private static func has(_ p: JSON, _ ref: String) -> Bool { Sh.run(["git", "-C", p["workdir"].s, "rev-parse", "-q", "--verify", ref]).ok }
 
     /// Why the owner has to agree before this change is merged. `findings`: how many of the review nobody has fixed. `unseen`: how many commits no
-    /// review has approved.
-    static func reasons(_ mode: Mode, _ p: JSON, _ changed: [String], findings: Int = 0, unseen: Int = 0) -> [String] {
+    /// review has approved. `checked`: whether the app's own checks have passed on its last commit.
+    static func reasons(_ mode: Mode, _ p: JSON, _ changed: [String], findings: Int = 0, unseen: Int = 0, checked: Bool = true) -> [String] {
         let globs = (protected + p["policy"]["factory"]["protected"].strings).map(Git.globRx), hits = changed.filter { f in globs.contains { $0.test(f) } }
         return (mode == .auto ? [] : ["this app is in trial"])
             + (findings == 0 ? [] : ["its review left \(findings) finding\(findings == 1 ? "" : "s") open"])
             + (unseen == 0 ? [] : ["no review has approved \(unseen) of its commits"])
+            + (checked ? [] : ["the app's checks have not passed on its last commit"])
             + (hits.isEmpty ? [] : ["it changes \(hits.prefix(3).joined(separator: ", "))\(hits.count > 3 ? " and \(hits.count - 3) more" : "")"])
     }
 
-    /// Findings of the review that nobody has fixed, in all the work that went into this commit. A product is packaged with them.
-    static func findings(_ p: JSON, _ row: JSON, _ tip: String) throws -> [Int] {
-        try works(p, row, tip).flatMap { try run($0)["qa"]["unresolved"].arr.map(\.int) }.filter { try DB.one("SELECT 1 FROM failures WHERE id=? AND state='open'", $0) != nil }
+    /// Findings of the review that nobody has settled, in all the work that went into this commit. A product is packaged with them, and an owner
+    /// can have the same code reviewed again until somebody says yes.
+    static func findings(_ p: JSON, _ row: JSON, _ tip: String) throws -> [String] {
+        try works(p, row, tip).flatMap { w in
+            let qa = try run(w)["qa"], left = try qa["unresolved"].arr.map(\.int).filter { try DB.one("SELECT 1 FROM failures WHERE id=? AND state='open'", $0) != nil }
+            return left.map { "failure \($0)" } + qa["doubts"].arr.map { "#\(w["id"].int) \($0["title"].s)" }
+        }
     }
 
     /// The item, the corrections of its pull request, and what else made the commits up to `tip`: work goes on in another pull request at times.
@@ -162,9 +167,9 @@ public enum Factory {
         if Sync.branch(p) != branch, try !tip.isEmpty && (tip == row["head"].s || !adds(p, tip)) { Git.run(p["workdir"].s, "branch", "-q", "-D", branch) }
     }
 
-    /// The commits up to `tip` that the base branch lacks, with the work that made each.
+    /// The commits up to `tip` that the base branch lacks, with the work that made each. Of the `known` ones git may have thrown some away since.
     static func commits(_ p: JSON, _ tip: String, not known: [String] = []) throws -> [(id: String, work: Int?)] {
-        try Git.read(p["workdir"].s, ["log", "--format=%H %(trailers:key=Studio-Work,valueonly,separator=%x20)", tip, "--not", remote(p)] + known.filter { !$0.isEmpty })
+        try Git.read(p["workdir"].s, ["log", "--format=%H %(trailers:key=Studio-Work,valueonly,separator=%x20)", tip, "--not", remote(p)] + known.filter { !$0.isEmpty && has(p, "\($0)^{commit}") })
             .lines.filter { !$0.isEmpty }.map { let l = $0.components(separatedBy: " "); return (l[0], l.dropFirst().compactMap { Int($0) }.last) }
     }
 
@@ -222,6 +227,18 @@ public enum Factory {
         }.map(\.id)
     }
 
+    /// Whether the app's checks have passed on this commit, each with its last result, or on the one before when only documents came after it.
+    static func checked(_ p: JSON, _ commit: String) throws -> Bool {
+        let rows = try DB.q("SELECT commit_sha, kind, check_name, target, result FROM evidence WHERE project=? AND commit_sha<>'' AND check_name<>'launch' "
+            + "AND kind IN (\(Proof.checkKinds.sorted().map { "'\($0)'" }.joined(separator: ","))) ORDER BY id DESC", p["slug"])
+        for c in try [commit] + commits(p, commit).map(\.id) {
+            var last = Set<[String]>()
+            let ran = rows.filter { c.hasPrefix($0["commit_sha"].s) && last.insert([$0["kind"].s, $0["check_name"].s, $0["target"].s]).inserted }
+            if !ran.isEmpty { return ran.allSatisfy { $0["result"].s == "pass" } && Release.sameCode(p["workdir"].s, c, commit) }
+        }
+        return false
+    }
+
     /// The first parent of a merge that took the base branch in and that git did alone, without anything written by hand. nil for any other commit.
     static func merged(_ cwd: String, _ base: String, _ commit: String) throws -> String? {
         let parents = try Git.read(cwd, "rev-list", "--parents", "-n", "1", commit).components(separatedBy: " ").dropFirst()
@@ -234,14 +251,14 @@ public enum Factory {
 
     /// Before a run, with the app's lease: put the studio's copy on the branch of this item, made from the base branch as GitHub has it. An
     /// item keeps its branch when the factory is turned off meanwhile. One whose pull request is over gets a new one: on top of main or, when it
-    /// was closed or this item has made more commits since, of what is on the old one. Returns false for an app without a factory.
+    /// was closed or left something behind, of what is on the old one. Returns false for an app without a factory.
     static func begin(_ p: JSON, work: Int) throws -> Bool {
         guard Sync.adopted(p), let w = try DB.work(work) else { return false }
         let last = try delivery(of: w), done = last.map { over.contains($0["state"].s) } ?? false
         if last == nil || done, mode(p) == .off { try leave(p); return false }
         var row = last ?? .null
         if last == nil { row = try add(p, w) } else if let last, done {
-            let old = try tip(p, last["branch"].s), goesOn = try !old.isEmpty && last["state"].s != "closed" && commits(p, old, not: [last["head"].s]).contains { $0.work == work }
+            let old = try tip(p, last["branch"].s), goesOn = try !old.isEmpty && last["state"].s != "closed" && adds(p, old) && !commits(p, old, not: [last["head"].s]).isEmpty
             row = try add(p, w, issue: last["issue"].optInt, start: goesOn || last["state"].s == "closed" ? old : "")
             try update(row, ["seen": last["seen"], "title": w["payload"]["delivery"].isNull ? row["title"] : last["title"]])
             if goesOn { Git.run(p["workdir"].s, "branch", "-m", last["branch"].s, row["branch"].s) }                           // else it is made from `start`

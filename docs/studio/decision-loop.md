@@ -30,7 +30,7 @@ flowchart TD
   qa -->|P0/P1, fix rounds left| debug
   qa -->|same findings, rounds used up, or last fix changed nothing| unresolved
   qa -.->|out-of-scope findings| followups[[suggest_work follow-ups]]
-  gate_acc{acceptance_gate: proof ledger} -->|check or observed behavior fails| debug
+  gate_acc{acceptance_gate: proof ledger} -->|check, test that QA added or observed behavior fails| debug
   gate_acc -->|real device needed, once per commit| device
   gate_acc -->|agent-made proof, once per commit| audit
   gate_acc -->|proven: product / release| package
@@ -88,7 +88,7 @@ Every cycle has its own limit, so a stuck item ends with the owner instead of bu
 | qa cost | `qa.recheck_tier` | Re-QA reviews only the diff since the last report, at standard tier, no full suite. |
 | acceptance_gate → device / audit | once per commit | Results stored with the candidate SHA; never repeated for that commit. |
 | quick_fix retry | `small_fix.fails_to_escalate` | Revert, then the full pipeline takes over at build. |
-| owner reopen | resets counters | `studio resume` clears `qa_runs` and `qa_fix_round`, giving full budgets. |
+| owner reopen | resets counters | `studio resume` clears `qa_runs` and `qa_fix_round`, giving full budgets. The next review is told what the last one has found. |
 | pull request → correction → pull request | `factory.max_rounds` | It stays open and is the owner's. Taking in the base branch does not count. |
 | a step that GitHub refuses | none, once per round | The owner hears about it after ten rounds, once; an app that cannot be reached, after an hour. |
 | scheduler restart → same step cut off again | `max_attempts` | An item whose run is cut off again before it finished a step counts as a failed attempt; it fails like any other, and the other items go on. |

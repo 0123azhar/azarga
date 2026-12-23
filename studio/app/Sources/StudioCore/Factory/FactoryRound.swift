@@ -169,13 +169,14 @@ extension Factory {
                 return try w["state"].s == "running" ? update(row, ["note": "waits for \(what)"]) : wait(p, row, what)
             }
             // The branch here has more. Finished work goes out: it ended while the last commit was sent, or right before the studio was closed. With
-            // anything else on the branch the pull request waits, because what the owner has asked for may be below it.
+            // unfinished work on it the pull request waits, because what the owner has asked for may be below that. A file that somebody or a check
+            // has left there is not about this pull request.
             let tip = try tip(p, row["branch"].s)
-            if ![head, ""].contains(tip) { return try maySend(p, row, tip) ? settle(p, row) : () }
+            if try ![head, ""].contains(tip) && commits(p, tip, not: [head]).contains(where: { $0.work != nil }) { return try maySend(p, row, tip) ? settle(p, row) : () }
         }
         let open = try findings(p, row, head), unseen = try unseen(p, row, head)
         let changed = try Git.read(cwd, "diff", "-z", "--name-only", "--no-renames", "\(base)...\(head)").components(separatedBy: "\0").filter { !$0.isEmpty }
-        let why = reasons(mode(p), p, changed, findings: open.count, unseen: unseen.count)
+        let why = try reasons(mode(p), p, changed, findings: open.count, unseen: unseen.count, checked: checked(p, head))
         var scope: JSON = ["repo": J(repo), "pr": .int(n), "base": J(Sync.base(p)), "change": J(try change(cwd, base, head))]
         if !open.isEmpty { scope["findings"] = J(open) }
         // GitHub lists the checks of a new commit one by one, and none at first.
@@ -222,7 +223,7 @@ extension Factory {
         try Approvals.withdraw(row["work_id"].int, "the change is another one now")
         let base = Sync.base(p), (id, _) = try Approvals.request(p["slug"].s, action, scope, workId: row["work_id"].int,
             summary: "Merge pull request #\(row["pr"].int) “\(row["title"].s.cut(80))” into \(base)", evidence: [row["url"].s],
-            recommended: "read it on GitHub first. You are asked because \(reasons.joined(separator: "; ")). Its checks passed",
+            recommended: "read it on GitHub first. You are asked because \(reasons.joined(separator: "; "))",
             deferConsequence: "the pull request stays open; other work goes on", ttlS: 7 * 86400)
         try update(row, ["approval": id, "note": "waits for your answer"])
     }

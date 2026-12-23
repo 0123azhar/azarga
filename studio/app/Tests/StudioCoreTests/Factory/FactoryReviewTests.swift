@@ -61,6 +61,88 @@ final class FactoryReviewTests: FactoryCase {
         XCTAssertTrue(onMain(bad))
     }
 
+    /// QA adds tests of its own after the checks have run. They have to pass as well, and belong to what was checked.
+    func testTheTestsOfTheReviewAreCheckedToo() throws {
+        hub.issue(1, "First"); try turn(.auto); try round()
+        try DB.kvSet("sim_checks", ["pass", "fail"])
+        let slow: JSON = ["claude": ["used_pct": 10, "delay_s": 0.6], "codex": ["used_pct": 30, "delay_s": 0.6]]; try DB.kvSet("sim", slow)
+        let path = Files.join(wt, "Tests/New.swift")
+        let writer = Thread {
+            for _ in 0..<600 {
+                if (try? DB.one("SELECT 1 FROM steps WHERE node='qa' AND state='running'")) ?? nil != nil { try? Files.write(path, "a test"); return }
+                usleep(50_000)
+            }
+        }
+        writer.start(); try work(); try qa(rejects: false); try round(3)
+        let nodes = try DB.q("SELECT node FROM steps ORDER BY id").map { $0["node"].s }
+        XCTAssertTrue(nodes.contains("debug"), "\(nodes)"); XCTAssertEqual(try state(1), "landed"); XCTAssertEqual(hub.file("Tests/New.swift"), "a test")
+        XCTAssertTrue(try Factory.checked(p, try row(1)["head"].s))
+    }
+
+    /// Approved, but no checks have run on it: the owner decides, also without any on GitHub.
+    func testWhatNothingHasCheckedNeedsAYes() throws {
+        let n = try opened(), item = try row(1)["work_id"].int; hub.pulls[n]!.checks = [check("t", "")]
+        try rerun(item, checked: false) { [self] in try add("c2.txt") }; hub.pulls[n]!.checks = []; try round(3)
+        XCTAssertNil(hub.file("c2.txt")); XCTAssertTrue(try told().last!.contains("checks have not passed"))
+        try answer(Decide.approve); try round()
+        XCTAssertEqual(hub.file("c2.txt"), "c2.txt")
+    }
+
+    /// The last result of each check counts, whoever ran it.
+    func testAFailureAfterwardsCounts() throws {
+        _ = try opened(); let head = try row(1)["head"].s, p = try DB.project("demo")!
+        XCTAssertTrue(try Factory.checked(p, head))
+        for (result, ok) in [("fail", false), ("pass", true)] {
+            try DB.x("INSERT INTO evidence(ts,project,kind,check_name,target,result,commit_sha) VALUES(?,'demo','simulated','xcode.test','sim',?,?)", now(), result, String(head.prefix(10)))
+            XCTAssertEqual(try Factory.checked(p, head), ok, result)
+        }
+    }
+
+    /// Two reviews disagree about the same commit. The second one hears what the first has found, and the owner has the last word.
+    func testASecondOpinionIsNoApproval() throws {
+        for (i, again) in ["retry", "qa"].enumerated() {
+            hub.issue(i + 1, ["First", "Second"][i]); try turn(.auto); try turnAround()
+            let n = try row(i + 1)["pr"].int, item = try row(i + 1)["work_id"].int, branch = try row(i + 1)["branch"].s; hub.pulls[n]!.checks = [check("t", "")]
+            try qa(rejects: true); _ = AppState.runStep(item, "build"); try work(); try qa(rejects: false)
+            let bad = Git.run(repo, "rev-parse", branch)
+            if again == "retry" { _ = try Projects.setWorkState(item, "resume", actor: "owner") } else { _ = AppState.runStep(item, "qa") }
+            try work(); XCTAssertEqual(try DB.work(item)!["state"].s, "done")
+            hub.pulls[n]!.checks = []; try round(3)
+            XCTAssertFalse(onMain(bad), again); XCTAssertTrue(try told().last!.contains("left 1 finding open"), again)
+            // An answer to it in the code, and a review that knows of it: that is settled.
+            hub.pulls[n]!.checks = [check("t", "")]; try round(); _ = AppState.runStep(item, "build"); try work(); hub.pulls[n]!.checks = []; try round(3)
+            XCTAssertTrue(onMain(bad), again)
+        }
+    }
+
+    /// `/fix` was answered, a commit by hand holds the answer back, and the owner merges on GitHub. The next pull request has the answer.
+    func testAHeldBackAnswerComesWithTheNextOne() throws {
+        let n = try opened(), item = try row(1)["work_id"].int; hub.pulls[n]!.checks = [check("t", "")]
+        hub.pulls[n]!.comments.append(["author": ["login": "me"], "authorAssociation": "OWNER", "createdAt": "2026-12-23T10:03:00Z", "body": "/fix Call it Night mode"])
+        try round()
+        try rerun(try row(1)["followup"].int) { [self] in try add("night.txt"); try commitByHand("left.txt") }
+        try round(); hub.land(n); try round(2)
+        _ = AppState.runStep(item, "build"); try work(); try round()
+        XCTAssertEqual(hub.pulls.count, 2); XCTAssertEqual(hub.file("night.txt", on: try row(1)["branch"].s), "night.txt")
+    }
+
+    /// The checks of an item leave a file behind, and the next item starts. That is not about the pull request of the first.
+    func testAFileLeftBehindDoesNotHoldTheMerge() throws {
+        let n = try opened(); hub.pulls[n]!.checks = [check("t", "")]; try round()
+        try Files.write(Files.join(wt, "Package.resolved"), "generated"); hub.issue(2, "Second"); try round(); try work(); try round()
+        XCTAssertNotEqual(tip(), try row(1)["head"].s)
+        hub.pulls[n]!.checks = []; try round(2)
+        XCTAssertEqual(hub.pulls[n]?.state, "MERGED"); XCTAssertNil(hub.file("Package.resolved")); XCTAssertTrue(try told().contains { $0.contains("has commits that are not in it") })
+    }
+
+    /// git throws old commits away after a while.
+    func testAnItemWhoseOldCommitsAreGoneRunsAgain() throws {
+        hub.squash = true; _ = try opened(); let item = try row(1)["work_id"].int; try round(2)
+        try DB.x("UPDATE deliveries SET state='merged', seen=?", String(repeating: "1", count: 40))
+        _ = AppState.runStep(item, "build"); try work(); try round()
+        XCTAssertEqual(hub.pulls.count, 2)
+    }
+
     /// The owner lets an item go on after its review said no. That is their word on the item, not yet on the merge.
     func testWorkThatWentOnAgainstItsReviewNeedsAYes() throws {
         let n = try opened(), item = try row(1)["work_id"].int

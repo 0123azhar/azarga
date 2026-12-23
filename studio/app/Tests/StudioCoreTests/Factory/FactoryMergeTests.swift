@@ -340,6 +340,26 @@ final class FactoryMergeTests: FactoryCase {
         XCTAssertEqual(try state(1), "reverted")
     }
 
+    /// And the next push after that one did not get through at all.
+    func testAWayBackAfterTwoLostAnswersIsStillItsOwn() throws {
+        broke(try landed(), "test"); try push("other.txt", "x"); stillBroken(); try round(); let old = hub.tip("factory/revert-101")
+        intercept { a, real in a.contains { $0.contains("/pulls?head=") } ? .init(code: 1, out: "", err: "timeout") : real(a) }
+        try push("more.txt", "y"); stillBroken(); try round()
+        let second = hub.tip("factory/revert-101"); XCTAssertNotEqual(second, old)
+        let hook = Files.join(hub.bare, "hooks/pre-receive")
+        try push("evenmore.txt", "z"); stillBroken(); try Files.write(hook, "#!/bin/sh\nexit 1\n"); chmod(hook, 0o755); try round()
+        XCTAssertEqual(hub.tip("factory/revert-101"), second)
+        unlink(hook); direct(); try round(); hub.pulls[102]!.checks = [check("test", "SUCCESS")]; try round(2)
+        XCTAssertEqual(try state(1), "reverted")
+    }
+
+    /// Something passes on it, but not what main has failed.
+    func testAWayBackNeedsTheCheckThatFailed() throws {
+        broke(try landed(), "test"); try push("other.txt", "x"); stillBroken(); try round()
+        hub.pulls[102]!.checks = [check("spelling", "SUCCESS")]; try round(2)
+        XCTAssertEqual(hub.pulls[102]?.state, "OPEN"); XCTAssertEqual(try state(1), "merged"); XCTAssertEqual(try told().filter { $0.contains("no check runs") }.count, 1)
+    }
+
     /// GitHub still shows the commit before for a moment.
     func testAWayBackThatGitHubShowsLateIsItsOwn() throws {
         broke(try landed(), "test"); try push("other.txt", "x"); stillBroken(); try round()

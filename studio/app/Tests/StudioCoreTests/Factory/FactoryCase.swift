@@ -82,12 +82,13 @@ class FactoryCase: WorkflowBase {
     }
     /// main fails `test` with its newest commit too.
     func stillBroken() { hub.mainChecks[hub.tip("main")] = [run("test", "failure")] }
-    /// The owner runs a work item again, and `step` is what it does. Its commits are those of the item, and its review approves them.
-    func rerun(_ id: Int, reviewed: Bool = true, _ step: @escaping () throws -> Void) throws {
+    /// The owner runs a work item again, and `step` is what it does. Its commits are those of the item, its checks pass, and its review approves them.
+    func rerun(_ id: Int, checked: Bool = true, reviewed: Bool = true, _ step: @escaping () throws -> Void) throws {
         try DB.workSet(id, ["state": "queued"])
         try Scheduler(maxParallel: 1, runner: { [self] in
             running = $0; defer { running = nil }
             try step()
+            if checked { _ = try Workflow.runChecks($0, p) }
             if reviewed { try approve($0) }
         }).drain()
     }

@@ -142,6 +142,7 @@ extension Factory {
         let tip = try Git.read(at, "rev-parse", "HEAD"), there = try Hub.tip(cwd, branch)
         var undo = JSON.parse(row["undo"].s) ?? [:]
         guard ["", undo["head"].s, undo["next"].s].contains(there) else { return try giveUp(p, row, why, "Somebody else has pushed to \(branch), which would take it back", url: undo["url"].s) }
+        if !there.isEmpty { undo["head"] = J(there) }
         undo["next"] = J(tip)
         try update(row, ["undo": undo.dump()])
         try Hub.git(cwd, ["push", "-q", "--force-with-lease=refs/heads/\(branch):\(there)", "origin", "\(tip):refs/heads/\(branch)"])
@@ -187,7 +188,8 @@ extension Factory {
         default:
             if undo["asked"].truthy { return try giveUp(p, row, why, "GitHub has put #\(n), which takes it back, into its merge queue, which the studio does not follow", url: url) }
             guard mode(p) == .auto else { return try giveUp(p, row, why, "#\(n), which takes it back, waits for you to merge it", url: url) }
-            guard exact || !pr.checks.isEmpty else { return try giveUp(p, row, why, "#\(n), which takes it back, is yours: \(Sync.base(p)) has moved on, and no check runs on the two together", url: url) }
+            let mends = undo["checks"].strings.allSatisfy { id in pr.checks.contains { $0.result == .pass && id.hasSuffix("/\($0.name)") } }
+            guard exact || mends else { return try giveUp(p, row, why, "#\(n), which takes it back, is yours: \(Sync.base(p)) has moved on, and no check runs on the two together that tells whether this mends it", url: url) }
             guard let how = try Hub.method(repo) else { return try giveUp(p, row, why, "#\(n), which takes it back, waits for you: the repository merges only by rebase", url: url) }
             guard try allowed(p), try !exact || still() else { return }
             try Hub.merge(repo, n, how, head: head, title: "Revert “\(publicTitle(row, p))”", body: why)
