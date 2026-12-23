@@ -30,7 +30,7 @@ struct FactoryCard: View {
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
             ForEach(waiting, id: \.["issue"].int) { i in
-                line("#\(i["issue"].int)", i["title"].s, "An issue by \(i["by"].s), who is not on your team. Read it before you let agents work on it.", color: Theme.warn, url: i["url"].s) {
+                line("#\(i["issue"].int)", i["title"].s, "Waits, because \(i["who"].s). Read it\(i["changed"].truthy ? " again, it was changed," : "") before you let agents work on it.", color: Theme.warn, url: i["url"].s) {
                     Button { store.act { AppState.takeIssue(slug, i["issue"].int) } } label: { Label("Take", systemImage: "tray.and.arrow.down") }.buttonStyle(Pill())
                         .accessibilityLabel("Take issue #\(i["issue"].int)")
                 }
@@ -64,7 +64,7 @@ struct FactoryCard: View {
     private func color(_ state: String) -> Color {
         switch state {
         case "merged", "landed": Theme.good
-        case "yours", "reverted": Theme.warn
+        case "yours", "reverting", "reverted": Theme.warn
         case "closed": Theme.muted
         default: Theme.accent
         }

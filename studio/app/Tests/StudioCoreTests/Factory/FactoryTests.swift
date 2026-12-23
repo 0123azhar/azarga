@@ -4,49 +4,7 @@ import Foundation
 @testable import StudioCore
 import XCTest
 
-final class FactoryTests: WorkflowBase {
-    private var hub: FakeGitHub!
-    private var repo = ""                                                                     // the owner's checkout
-    private var wt: String { p["workdir"].s }
-
-    override func setUpWithError() throws {
-        try super.setUpWithError()
-        let starter = Decide.starter, gh = Projects.gh
-        Decide.starter = {}
-        addTeardownBlock { Decide.starter = starter; Projects.gh = gh }
-        let bare = Files.join(tmp, "github.git")
-        try Files.write(Files.join(tmp, "gitconfig"), "[init]\n    defaultBranch = main\n[url \"\(bare)\"]\n    insteadOf = https://github.com/acme/demo.git\n")
-        repo = try gitRepo()
-        try commit("app.txt", "one\ntwo\nthree\n")
-        checkedGit(tmp, "clone", "-q", "--bare", repo, bare)
-        checkedGit(repo, "remote", "add", "origin", "https://github.com/acme/demo.git")
-        checkedGit(repo, "fetch", "-q", "origin")
-        hub = FakeGitHub(bare: bare)
-        Projects.gh = { [hub] in hub!.run($0, $1) }
-        p = try Projects.adopt(repo, "Demo")
-    }
-
-    private func commit(_ path: String, _ text: String) throws {
-        try Files.write(Files.join(repo, path), text)
-        checkedGit(repo, "add", "-A"); checkedGit(repo, "commit", "-qm", "owner: \(path)")
-    }
-    /// The owner's commit reaches GitHub.
-    private func push(_ path: String, _ text: String) throws { checkedGit(repo, "pull", "-q", "--rebase", "origin", "main"); try commit(path, text); checkedGit(repo, "push", "-q", "origin", "HEAD:main") }
-    private func turn(_ mode: Factory.Mode) throws { try Factory.set("demo", mode: mode) }
-    private func round() throws { XCTAssertTrue(try Factory.round()) }
-    private func work() throws { try Scheduler(maxParallel: 1).drain() }
-    /// Look at GitHub, work, and look again, as the scheduler does.
-    private func turnAround(_ n: Int = 1) throws { for _ in 0..<n { try round(); try work(); try round() } }
-    private func row(_ issue: Int? = nil) throws -> JSON {
-        try XCTUnwrap(try DB.q("SELECT * FROM deliveries ORDER BY id DESC").first { issue == nil || $0["issue"].optInt == issue })
-    }
-    private func answer(_ choice: String) throws {
-        let item = try XCTUnwrap(try Decide.items().first { $0["approval"].truthy })
-        XCTAssertTrue(Decide.offers(item, choice))
-        XCTAssertTrue(Decide.recorded(try Decide.apply(item, choice)))
-    }
-    private func titles() throws -> [String] { try DB.q("SELECT title FROM work WHERE project='demo' ORDER BY id").map { $0["title"].s } }
-
+final class FactoryTests: FactoryCase {
     // ---------------------------------------------------------------- the whole way
     func testALabelledIssueIsMergedAndClosed() throws {
         try turn(.auto)
@@ -317,7 +275,8 @@ final class FactoryTests: WorkflowBase {
         try turnAround(); try round()
         let sha = try row(1)["merged"].s
         XCTAssertEqual(try row(1)["state"].s, "landed"); XCTAssertNotNil(hub.file("docs/sim/build.md"))
-        hub.mainChecks[sha] = [["name": "test", "status": "completed", "conclusion": "failure"]]
+        hub.mainChecks[sha] = [run("test", "failure"), run("lint", "success")]
+        hub.mainChecks[Git.run(hub.bare, "rev-parse", "\(sha)^")] = [run("test", "success"), run("lint", "failure")]
         try round()
         XCTAssertEqual(try row(1)["state"].s, "reverted"); XCTAssertNil(hub.file("docs/sim/build.md"))
         XCTAssertEqual(hub.pulls.count, 2); XCTAssertTrue(hub.pulls.values.allSatisfy { $0.state == "MERGED" })
@@ -325,11 +284,11 @@ final class FactoryTests: WorkflowBase {
 
     func testMainThatWasRedBeforeIsNotBlamedOnTheMerge() throws {
         try turn(.auto)
-        let red: JSON = [["name": "test", "status": "completed", "conclusion": "failure"]]
-        hub.mainChecks[hub.tip("main")] = red.arr
+        let red = [run("test", "failure")]
+        hub.mainChecks[hub.tip("main")] = red
         hub.issue(1, "First")
         try turnAround(); try round()
-        hub.mainChecks[try row(1)["merged"].s] = red.arr
+        hub.mainChecks[try row(1)["merged"].s] = red
         try round()
         XCTAssertEqual(try row(1)["state"].s, "merged"); XCTAssertNotNil(hub.file("docs/sim/build.md"))
     }
@@ -394,7 +353,8 @@ final class FactoryTests: WorkflowBase {
         XCTAssertTrue(CLI.main(["factory", "demo", "--mode", "trial"]).out.hasPrefix("OK"))
         try round()
         XCTAssertTrue(CLI.main(["factory", "demo"]).out.contains("#1"))
-        XCTAssertTrue(OwnerMCP().call("factory", ["app": "demo", "take": 1]).hasPrefix("OK"))
+        XCTAssertTrue(CLI.main(["factory", "demo", "--take", "#1"]).out.hasPrefix("OK"))
+        XCTAssertTrue(OwnerMCP().call("factory", ["app": "demo"]).hasPrefix("OK"))
         XCTAssertEqual(try titles(), ["First"])
         let refused = OwnerMCP().call("factory", ["app": "demo", "mode": "auto"])             // merging without asking is the owner's to allow, on the Mac
         XCTAssertTrue(refused.hasPrefix("FAIL"), refused); XCTAssertEqual(Factory.mode(try DB.project("demo")!), .trial)

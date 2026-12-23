@@ -137,7 +137,7 @@ public enum CLI {
         try Factory.set(slug, mode: mode, label: a["label"], protected: a["protect"].map { $0.components(separatedBy: ",").map(\.trimmed).filter { !$0.isEmpty } })
         if let t = a["take"] {
             guard let n = Int(t.hasPrefix("#") ? String(t.dropFirst()) : t) else { throw StudioError.value("--take needs an issue number") }
-            _ = try Factory.take(slug, issue: n)
+            try Factory.take(slug, issue: n)
         }
         if a.has("check"), try !Factory.round(slug) { return o.set(false, "the studio is looking at GitHub right now; try again in a moment") }
         guard let p = try DB.project(slug) else { throw StudioError.value("unknown app \(slug)") }

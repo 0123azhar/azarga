@@ -6,7 +6,7 @@ import XCTest
 
 final class MergeDecisionTests: XCTestCase {
     private func pull(_ change: (inout JSON) -> Void = { _ in }) -> PullRequest {
-        var j: JSON = ["state": "OPEN", "headRefOid": "h1", "mergeable": "MERGEABLE", "isDraft": false, "statusCheckRollup": [], "reviews": []]
+        var j: JSON = ["state": "OPEN", "headRefOid": "h1", "baseRefName": "main", "mergeable": "MERGEABLE", "isDraft": false, "statusCheckRollup": [], "reviews": []]
         change(&j)
         return PullRequest(j)
     }
@@ -16,8 +16,8 @@ final class MergeDecisionTests: XCTestCase {
     private func review(_ who: String, _ state: String, on commit: String = "h1", as role: String = "MEMBER", at: String = "2026-01-01") -> JSON {
         ["author": ["login": J(who)], "authorAssociation": J(role), "state": J(state), "body": "Rename it.", "submittedAt": J(at), "commit": ["oid": J(commit)]]
     }
-    private func next(_ pr: PullRequest, behind: Bool = false, reasons: [String] = [], answer: MergeDecision.Answer = .none) -> MergeDecision.Step {
-        MergeDecision.next(pr, head: "h1", behind: behind, reasons: reasons, answer: answer)
+    private func next(_ pr: PullRequest, behind: Bool = false, reasons: [String] = [], answer: MergeDecision.Answer = .none, heard: String = "", settled: Bool = true) -> MergeDecision.Step {
+        MergeDecision.next(pr, head: "h1", base: "main", behind: behind, reasons: reasons, answer: answer, heard: heard, settled: settled)
     }
 
     func testAChangeThatHoldsUpIsMerged() {
@@ -71,9 +71,39 @@ final class MergeDecisionTests: XCTestCase {
 
     /// GitHub needs a moment until it lists the checks of a new commit. An empty list then says nothing.
     func testNoChecksYetIsNotNoChecks() {
-        let d = { MergeDecision.next($0, head: "h1", behind: false, reasons: [], answer: .none, starting: true) }
-        guard case .wait = d(pull()) else { return XCTFail() }
-        XCTAssertEqual(d(pull { $0["statusCheckRollup"] = [self.check("test", "SUCCESS")] }), .merge)
+        for pr in [pull(), pull { $0["statusCheckRollup"] = [self.check("test", "SUCCESS")] }] {
+            guard case .wait = next(pr, reasons: ["trial"], settled: false) else { return XCTFail() }
+        }
+        guard case .fix = next(pull { $0["statusCheckRollup"] = [self.check("test", "FAILURE")] }, settled: false) else { return XCTFail("a failure is one, however early") }
+    }
+
+    /// GitHub lists every run of a commit, also those that a later one has replaced.
+    func testOnlyTheLastRunOfACheckCounts() {
+        func at(_ j: JSON, _ from: String, _ to: String, in workflow: String = "CI") -> JSON {
+            var j = j; j["startedAt"] = J(from); j["completedAt"] = J(to); j["workflowName"] = J(workflow); return j
+        }
+        let runs = { (list: [JSON]) in self.next(self.pull { $0["statusCheckRollup"] = .array(list) }) }
+        let pass = check("test", "SUCCESS"), fail = check("test", "FAILURE"), stop = check("test", "CANCELLED")
+        XCTAssertEqual(runs([at(stop, "10:00", "10:02"), at(pass, "10:01", "10:05")]), .merge)
+        XCTAssertEqual(runs([at(fail, "10:00", "10:02"), at(pass, "10:03", "10:05")]), .merge)
+        guard case .fix = runs([at(pass, "10:00", "10:02"), at(fail, "10:03", "10:05")]) else { return XCTFail("the last one fails") }
+        guard case .fix = runs([at(fail, "10:00", "10:04"), at(pass, "10:00", "10:05")]) else { return XCTFail("both ran at once, for two events") }
+        guard case .fix = runs([at(fail, "10:00", "10:02"), at(pass, "10:03", "10:05", in: "Docs")]) else { return XCTFail("another workflow has a check of the same name") }
+        guard case .fix = runs([at(fail, "10:00", "10:02"), at(stop, "10:03", "10:05")]) else { return XCTFail("a stopped run proves nothing") }
+        guard case .wait = runs([at(fail, "10:00", "10:02"), at(check("test", "", status: "QUEUED"), "0001-01-01", "0001-01-01")]) else { return XCTFail("it runs again") }
+    }
+
+    /// It would merge into a branch that it was never checked with.
+    func testAnotherBaseHandsItToTheOwner() {
+        guard case .leave(let why) = next(pull { $0["baseRefName"] = "release" }) else { return XCTFail() }
+        XCTAssertTrue(why.contains("release"), why)
+    }
+
+    func testTheTeamCanAskByComment() {
+        func say(_ text: String, _ at: String, as role: String = "OWNER") -> JSON { ["author": ["login": "me"], "authorAssociation": J(role), "body": J(text), "createdAt": J(at)] }
+        let asked = pull { $0["comments"] = [say("/fix Rename it", "10:00"), say("/fixes nothing", "10:01"), say("/fix leave", "10:02", as: "NONE"), say("thanks", "10:03")] }
+        XCTAssertEqual(next(asked), .fix(.review(["me: Rename it"])))
+        XCTAssertEqual(next(asked, heard: "10:00"), .merge)
     }
 
     func testTheOwnerIsAskedOnceAndTheAnswerHolds() {

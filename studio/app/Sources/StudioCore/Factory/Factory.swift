@@ -1,11 +1,12 @@
 // The factory: an issue with the app's label becomes work, finished work becomes a pull request, and one that holds up gets merged.
 // Why it is built like this: docs/adr/0003-factory.md.
 //
-// This file: the settings per app, the branch of each item, and what the window and the commands show. FactoryRound looks at GitHub and acts,
-// MergeDecision decides, Hub is the only way out. One row in `deliveries` follows each item:
+// This file: the settings per app, the branch of each item, and what the window and the commands show. FactoryTickets takes issues in,
+// FactoryRound looks at GitHub and acts, FactoryWatch follows a merge, MergeDecision decides, FactoryText cleans what comes in and goes out,
+// Hub is the only way out. One row in `deliveries` follows each item:
 //
 //   working -> ready -> open -> landed -> merged        landed: merged by the studio, which still watches the base branch
-//                ^        |        `----> reverted
+//                ^        |        `----> reverting -> reverted
 //                `- fixing     (a correction is an ordinary work item on the same branch)
 //   closed: ended without a merge.  yours: the studio leaves the pull request to its owner.
 @_spi(Internal) import SwilChainCore
@@ -20,7 +21,9 @@ public enum Factory {
     static let trusted: Set<String> = ["OWNER", "MEMBER", "COLLABORATOR"]
     /// Files that decide what runs or what agents are told. An agent's change to them needs the owner in every mode.
     static let protected = [".github/**", ".claude/**", ".codex/**", "**/AGENTS.md", "**/CLAUDE.md"]
-    static let live = ["working", "ready", "open", "fixing", "yours", "landed"]
+    static let live = ["working", "ready", "open", "fixing", "yours", "landed", "reverting"]
+    /// The item's pull request is done with. If the item runs again, that is a new one.
+    static let over = ["closed", "landed", "merged", "reverting", "reverted"]
 
     // ---------------------------------------------------------------- settings
     public static func mode(_ p: JSON) -> Mode { Mode(rawValue: p["policy"]["factory"]["mode"].s) ?? .off }
@@ -55,6 +58,7 @@ public enum Factory {
     /// What keeps the factory from working on this app, each with what to do.
     static func problems(_ p: JSON, _ mode: Mode) -> [String] {
         let slug = p["slug"].s
+        if let t = AppFolder.trouble(p) { return ["\(t.why) \(t.fix)"] }
         guard Sync.adopted(p) else { return ["The studio works in your own folder. Give it a copy of its own first: “Switch to separate copy” under Folders & sync, or `studio folder \(slug) --separate`."] }
         guard (try? GitHubBridge.repo(p)) != nil else { return ["The app's repository has no GitHub remote called origin. Put it on GitHub first."] }
         var out: [String] = []
@@ -79,48 +83,87 @@ public enum Factory {
 
     private static func has(_ p: JSON, _ ref: String) -> Bool { Sh.run(["git", "-C", p["workdir"].s, "rev-parse", "-q", "--verify", ref]).ok }
 
-    /// Why the owner has to agree before this change is merged.
-    static func reasons(_ mode: Mode, _ p: JSON, _ changed: [String]) -> [String] {
-        if mode != .auto { return ["this app is in trial"] }
+    /// Why the owner has to agree before this change is merged. `findings`: how many of the review nobody has fixed.
+    static func reasons(_ mode: Mode, _ p: JSON, _ changed: [String], findings: Int = 0) -> [String] {
         let globs = (protected + p["policy"]["factory"]["protected"].strings).map(Git.globRx), hits = changed.filter { f in globs.contains { $0.test(f) } }
-        return hits.isEmpty ? [] : ["it changes \(hits.prefix(3).joined(separator: ", "))\(hits.count > 3 ? " and \(hits.count - 3) more" : "")"]
+        return (mode == .auto ? [] : ["this app is in trial"])
+            + (findings == 0 ? [] : ["its review left \(findings) finding\(findings == 1 ? "" : "s") open"])
+            + (hits.isEmpty ? [] : ["it changes \(hits.prefix(3).joined(separator: ", "))\(hits.count > 3 ? " and \(hits.count - 3) more" : "")"])
+    }
+
+    /// Findings of the review that nobody has fixed, in all the work that went into this pull request. A product is packaged with them.
+    static func findings(_ row: JSON) throws -> [Int] {
+        let id = row["id"].int
+        return try DB.q("SELECT state FROM wf WHERE work_id=? OR work_id IN (SELECT id FROM work WHERE payload LIKE ? OR payload LIKE ?)", row["work_id"], "%\"delivery\":\(id),%", "%\"delivery\":\(id)}%")
+            .flatMap { (JSON.parse($0["state"].s) ?? [:])["qa"]["unresolved"].arr.map(\.int) }
+            .filter { try DB.one("SELECT 1 FROM failures WHERE id=? AND state='open'", $0) != nil }
     }
 
     // ---------------------------------------------------------------- one branch per item
+    /// What the row says. Its state changes only by `move`.
     static func update(_ row: JSON, _ fields: [String: JSONable?]) throws {
         let f = fields.merging(["updated": now()]) { $1 }, keys = Array(f.keys)
         try DB.x("UPDATE deliveries SET \(keys.map { $0 + "=?" }.joined(separator: ", ")) WHERE id=?", args: keys.map { f[$0]! } + [row["id"].int])
     }
 
-    /// The row that follows this work item: its own or, for a correction, that of the pull request.
-    static func delivery(of w: JSON) throws -> JSON? {
-        if let id = w["payload"]["delivery"].optInt { return try DB.one("SELECT * FROM deliveries WHERE id=?", id) }
-        return try DB.one("SELECT * FROM deliveries WHERE work_id=?", w["id"].int)
+    /// Another process has moved the row on since this one read it.
+    struct Moved: Error {}
+
+    /// The next state, from the one in `row`. Two rounds can look at the same row when the Mac has slept through a lease; only one moves it.
+    static func move(_ row: JSON, _ state: String, _ fields: [String: JSONable?] = [:]) throws {
+        let f = fields.merging(["state": state, "updated": now(), "since": now()]) { $1 }, keys = Array(f.keys)
+        guard try DB.x("UPDATE deliveries SET \(keys.map { $0 + "=?" }.joined(separator: ", ")) WHERE id=? AND state=?",
+                       args: keys.map { f[$0]! } + [row["id"].int, row["state"].s]).changes == 1 else { throw Moved() }
     }
 
-    /// Follow a work item. Its branch says what it is about, and no other item has the same one.
+    /// The row that follows this work item: its own, the newest one, or for a correction that of the pull request.
+    static func delivery(of w: JSON) throws -> JSON? {
+        if let own = try DB.one("SELECT * FROM deliveries WHERE work_id=? ORDER BY id DESC LIMIT 1", w["id"].int) { return own }
+        guard let id = w["payload"]["delivery"].optInt else { return nil }
+        return try DB.one("SELECT * FROM deliveries WHERE id=?", id)
+    }
+
+    /// Follow a work item. Its branch says what it is about, and no other pull request has the same one. `label`: what brought the issue in; none by hand.
     @discardableResult
-    static func add(_ p: JSON, _ w: JSON, issue: Int? = nil) throws -> JSON {
+    static func add(_ p: JSON, _ w: JSON, issue: Int? = nil, label: String = "") throws -> JSON {
         let id = w["id"].int, words = Projects.slugify(w["title"].s).cut(40).trimmingCharacters(in: .init(charactersIn: "-"))
-        var branch = prefix + [issue.map(String.init) ?? "w\(id)", words].filter { !$0.isEmpty }.joined(separator: "-")
-        if try DB.one("SELECT 1 FROM deliveries WHERE project=? AND branch=?", p["slug"], branch) != nil { branch += "-w\(id)" }
-        let row = try DB.x("INSERT INTO deliveries(project,issue,work_id,title,state,branch,created,updated) VALUES(?,?,?,?,'working',?,?,?)",
-                           p["slug"], issue, id, w["title"], branch, now(), now()).lastRowId
+        let name = prefix + [issue.map(String.init) ?? "w\(id)", words].filter { !$0.isEmpty }.joined(separator: "-")
+        let free = try ([name, "\(name)-w\(id)"] + (2...99).map { "\(name)-w\(id)-\($0)" }).first {
+            try DB.one("SELECT 1 FROM deliveries WHERE project=? AND branch=?", p["slug"], $0) == nil
+        }
+        let row = try DB.x("INSERT INTO deliveries(project,issue,work_id,title,state,branch,label,created,updated,since) VALUES(?,?,?,?,'working',?,?,?,?,?)",
+                           p["slug"], issue, id, w["title"], free ?? "\(name)-\(randomHex(4))", label, now(), now(), now()).lastRowId
         return try DB.one("SELECT * FROM deliveries WHERE id=?", row)!
+    }
+
+    /// The commit of one of the studio's branches, or "" when there is none.
+    static func tip(_ p: JSON, _ branch: String) throws -> String {
+        try Git.read(p["workdir"].s, "for-each-ref", "--format=%(objectname)", "refs/heads/\(branch)")
+    }
+
+    /// Delete the item's branch here when all of it went out with the pull request. Commits that came later stay where they are.
+    static func drop(_ p: JSON, _ row: JSON) throws {
+        let branch = row["branch"].s
+        if Sync.branch(p) != branch, try tip(p, branch) == row["head"].s { Git.run(p["workdir"].s, "branch", "-q", "-D", branch) }
     }
 
     static func fetch(_ p: JSON) throws { try Hub.git(p["workdir"].s, ["fetch", "-q", "origin", "+refs/heads/\(Sync.base(p)):\(remote(p))"]) }
 
     /// Before a run, with the app's lease: put the studio's copy on the branch of this item, made from the base branch as GitHub has it. An
-    /// item keeps its branch when the factory is turned off meanwhile. Returns false for an app without a factory.
+    /// item keeps its branch when the factory is turned off meanwhile. One whose pull request is over gets a new one, on top of main or, after
+    /// one that was closed, of the commits in it. Returns false for an app without a factory.
     static func begin(_ p: JSON, work: Int) throws -> Bool {
         guard Sync.adopted(p), let w = try DB.work(work) else { return false }
-        var row = try delivery(of: w)
-        if row == nil, mode(p) == .off { try leave(p); return false }
-        if row == nil { row = try add(p, w) }
-        let branch = row!["branch"].s
-        try checkOut(p, branch) { _ = try? fetch(p); return remote(p) }                       // offline: from what GitHub had last
-        if w["payload"]["take_base"].truthy, try DB.one("SELECT 1 FROM wf WHERE work_id=?", work) == nil { try takeBase(p, w, row!) }
+        let last = try delivery(of: w), done = last.map { over.contains($0["state"].s) } ?? false
+        if last == nil || done, mode(p) == .off { try leave(p); return false }
+        let row = try done || last == nil ? add(p, w, issue: last?["issue"].optInt) : last!
+        let kept = try done && last!["state"].s == "closed" ? tip(p, last!["branch"].s) : ""
+        try checkOut(p, row["branch"].s) {
+            if !kept.isEmpty { return kept }
+            _ = try? fetch(p)                                                                 // offline: from what GitHub had last
+            return remote(p)
+        }
+        if w["payload"]["take_base"].truthy, try DB.one("SELECT 1 FROM wf WHERE work_id=?", work) == nil { try takeBase(p, w, row) }
         return true
     }
 
@@ -138,7 +181,7 @@ public enum Factory {
         if has(p, "refs/heads/\(branch)") { try Git.check(cwd, "switch", "-q", branch) }
         else { try Git.check(cwd, "switch", "-q", "--no-track", "-c", branch, start()) }
         // git keeps a branch that is checked out, so one that was merged meanwhile goes now.
-        if try DB.one("SELECT 1 FROM deliveries WHERE project=? AND branch=? AND state IN ('landed','merged','reverted')", p["slug"], old) != nil { Git.run(cwd, "branch", "-q", "-D", old) }
+        if let row = try DB.one("SELECT * FROM deliveries WHERE project=? AND branch=? AND state IN ('landed','merged','reverting','reverted')", p["slug"], old) { try drop(p, row) }
     }
 
     /// Merge the base branch into the item's. When both changed the same lines, an agent gets the files with both versions in them.
@@ -165,18 +208,21 @@ public enum Factory {
         guard done.ok else { throw StudioError.runtime("git commit: \(done.err.trimmed.cut(200))") }
     }
 
-    /// The work is done: its branch can go to GitHub.
+    /// The work is done: its branch can go to GitHub. A step that ran again after the pull request was open has something new for it.
     static func finished(work: Int) throws {
-        guard let w = try DB.work(work), let row = try delivery(of: w) else { return }
-        if let left = try w["payload"]["conflicts"].strings.first(where: { try marked(w, $0) }) {
-            return try update(row, ["state": "yours", "note": "\(left) still has conflict marks"])
-        }
-        try DB.x("UPDATE deliveries SET state='ready', note='', updated=? WHERE id=? AND state IN ('working','fixing')", now(), row["id"].int)
+        guard let w = try DB.work(work), let row = try delivery(of: w), let p = try DB.project(row["project"].s) else { return }
+        let state = row["state"].s
+        guard ["working", "open", "yours"].contains(state) || (state == "fixing" && row["followup"].int == work) else { return }
+        if let left = try w["payload"]["conflicts"].strings.first(where: { try marked(w, $0) }) { return try hold(p, row, "\(left) still has conflict marks") }
+        if ["open", "yours"].contains(state) { guard try ![row["head"].s, ""].contains(tip(p, row["branch"].s)) else { return } }
+        try move(row, "ready", ["note": ""])
     }
 
     private static func marked(_ w: JSON, _ file: String) throws -> Bool {
         guard let p = try DB.project(w["project"].s), let row = try delivery(of: w) else { return false }
-        return Rx("(^|\\n)(<<<<<<<|>>>>>>>) ").test(Sh.run(["git", "-C", p["workdir"].s, "show", "\(row["branch"].s):\(file)"]).out)
+        let cwd = p["workdir"].s, branch = row["branch"].s
+        guard try !Git.read(cwd, "--literal-pathspecs", "ls-tree", "--name-only", branch, "--", file).isEmpty else { return false }       // resolved by deleting it
+        return try Rx("(^|\\n)(<<<<<<<|>>>>>>>) ").test(Git.read(cwd, "show", "\(branch):\(file)"))
     }
 
     // ---------------------------------------------------------------- what the owner sees
@@ -196,6 +242,7 @@ public enum Factory {
         case "ready": return "finished, going to GitHub"
         case "open": return "open"
         case "landed": return "merged, watching the base branch"
+        case "reverting": return "being taken back"
         case "yours": return "left to you"
         default: return row["state"].s
         }
@@ -205,7 +252,7 @@ public enum Factory {
     static func lines(_ p: JSON) throws -> [String] {
         let v = try view(p)
         return (v["trouble"].s.isEmpty ? [] : ["TROUBLE: \(v["trouble"].s)"])
-            + v["waiting"].arr.map { "#\($0["issue"].int) “\($0["title"].s)” by \($0["by"].s), who is not on the team: read it, then --take \($0["issue"].int)" }
+            + v["waiting"].arr.map { "#\($0["issue"].int) “\($0["title"].s)” waits: \($0["who"].s). Read it\($0["changed"].truthy ? " again, it was changed" : ""), then --take \($0["issue"].int)" }
             + v["rows"].arr.map { r in
                 [r["issue"].isNull ? "work #\(r["work"].int)" : "#\(r["issue"].int)", "“\(r["title"].s.cut(80))”", r["words"].s + (r["note"].s.isEmpty ? "" : " (\(r["note"].s))"), r["url"].s]
                     .filter { !$0.isEmpty }.joined(separator: "  ")
@@ -225,7 +272,7 @@ public enum Factory {
     public static func view(_ p: JSON) throws -> JSON {
         let slug = p["slug"].s, live = Factory.live.map { "'\($0)'" }.joined(separator: ",")
         let rows = try DB.q("SELECT * FROM deliveries WHERE project=? ORDER BY state IN (\(live)) DESC, id DESC LIMIT 12", slug)
-        return ["mode": J(mode(p).rawValue), "label": J(label(p)), "base": J(Sync.adopted(p) ? Sync.base(p) : ""), "trouble": J(mode(p) == .off ? "" : try DB.kvGet(troubleKey(slug)).s),
+        return ["mode": J(mode(p).rawValue), "label": J(label(p)), "base": J(Sync.adopted(p) ? Sync.base(p) : ""), "trouble": J(mode(p) == .off ? "" : try DB.kvGet(troubleKey(slug))["why"].s),
                 "waiting": mode(p) == .off ? [] : .array(try DB.kvGet(waitingKey(slug)).arr),
                 "rows": .array(try rows.map { ["id": $0["id"], "issue": $0["issue"], "title": $0["title"], "state": $0["state"], "words": J(try words($0)), "note": $0["note"],
                                                "pr": $0["pr"], "url": $0["url"], "branch": $0["branch"], "work": $0["work_id"]] })]

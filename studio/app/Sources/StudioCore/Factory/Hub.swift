@@ -1,5 +1,5 @@
-// What the factory reads from and writes to GitHub, through the owner's signed-in `gh` (`Projects.gh`, the test seam) and git. Nothing else in
-// the studio pushes, opens, merges or closes anything there.
+// What the factory reads from and writes to GitHub, through the owner's signed-in `gh` (`Projects.gh`, the test seam) and git. No other code
+// pushes, merges or deletes a branch there by itself.
 @_spi(Internal) import SwilChainCore
 import Foundation
 
@@ -44,20 +44,26 @@ enum Hub {
     }
 
     static func view(_ repo: String, _ n: Int) throws -> PullRequest {
-        PullRequest(try json(["pr", "view", "\(n)", "-R", repo, "--json", "state,headRefOid,mergeable,isDraft,reviewDecision,mergeCommit,statusCheckRollup,reviews"]))
+        PullRequest(try json(["pr", "view", "\(n)", "-R", repo, "--json", "state,headRefOid,baseRefName,mergeable,isDraft,reviewDecision,mergeCommit,statusCheckRollup,reviews,comments"]))
     }
 
     /// What the team wrote at single lines of this commit.
     static func comments(_ repo: String, _ n: Int, on commit: String) throws -> [String] {
-        try json(["api", "repos/\(repo)/pulls/\(n)/comments?per_page=100"]).arr
+        try json(["api", "--paginate", "--slurp", "repos/\(repo)/pulls/\(n)/comments?per_page=100"]).arr.flatMap(\.arr)
             .filter { Factory.trusted.contains($0["author_association"].s) && $0["commit_id"].s == commit }
             .map { "\($0["user"]["login"].s) at \($0["path"].s):\($0["line"].optInt ?? $0["original_line"].int): \($0["body"].s)" }
     }
 
+    /// How the repository lets a pull request be merged, as an option of `gh pr merge`. nil: only by rebase, which leaves no single commit to
+    /// watch or to take back.
+    static func method(_ repo: String) throws -> String? {
+        let r = try json(["api", "repos/\(repo)"])
+        return r["allow_squash_merge"] != .bool(false) ? "--squash" : r["allow_merge_commit"] != .bool(false) ? "--merge" : nil
+    }
+
     /// Merge exactly this commit. GitHub refuses when the branch holds another one by now.
-    static func merge(_ repo: String, _ n: Int, head: String, title: String, body: String) throws {
-        let squash = try json(["api", "repos/\(repo)"])["allow_squash_merge"] != .bool(false)
-        _ = try gh(["pr", "merge", "\(n)", "-R", repo, squash ? "--squash" : "--merge", "--match-head-commit", head, "--subject", "\(title) (#\(n))", "--body", body])
+    static func merge(_ repo: String, _ n: Int, _ method: String, head: String, title: String, body: String) throws {
+        _ = try gh(["pr", "merge", "\(n)", "-R", repo, method, "--match-head-commit", head, "--subject", "\(title) (#\(n))", "--body", body])
     }
 
     /// The end of what the failed steps of a run printed.
@@ -66,8 +72,10 @@ enum Hub {
         return r.ok ? DB.redact(r.out).trimmed.tail(6000) : ""
     }
 
+    /// The checks of a commit on the base branch: check runs, and the statuses that other services report.
     static func checks(_ repo: String, _ commit: String) throws -> [PullRequest.Check] {
-        try json(["api", "repos/\(repo)/commits/\(commit)/check-runs?per_page=100"])["check_runs"].arr.map(PullRequest.Check.init)
+        let runs = try json(["api", "--paginate", "--slurp", "repos/\(repo)/commits/\(commit)/check-runs?per_page=100"]).arr.flatMap { $0["check_runs"].arr }
+        return PullRequest.Check.current(runs + (try json(["api", "repos/\(repo)/commits/\(commit)/status?per_page=100"])["statuses"].arr))
     }
 
     // ---------------------------------------------------------------- git
@@ -77,5 +85,10 @@ enum Hub {
         let env = ProcessInfo.processInfo.environment.merging(["GIT_TERMINAL_PROMPT": "0"]) { $1 }
         let r = Sh.run(["git", "-C", cwd] + helper + args, env: env, timeout: 300)
         guard r.ok else { throw StudioError.runtime("git \(args[0]): \(DB.redact(r.err.trimmed).cut(300))") }
+    }
+
+    /// Delete a branch of the studio's on GitHub, unless it holds anything but this commit. GitHub may have done it already.
+    static func drop(_ cwd: String, _ branch: String, at commit: String) {
+        try? git(cwd, ["push", "-q", "--force-with-lease=refs/heads/\(branch):\(commit)", "origin", ":refs/heads/\(branch)"])
     }
 }

@@ -2,12 +2,17 @@
 // Token: GITHUB_PERSONAL_ACCESS_TOKEN if set, else `gh auth token` (never stored by the studio). Toolsets: repos, issues, pull_requests, actions.
 // Each role gets a curated subset (GitHubBridge.roleTools): reading code, commits, issues, PRs and CI runs for everyone; opening PRs and
 // commenting for engineers; filing issues for QA and the owner. Never exposed: pushing files, merging, branch/repo admin, secrets.
+// GitHub shows the owner as the author of what an agent writes, because the token is theirs. So agents only create issues, without labels, and
+// everything they write carries `mark`: the factory does not take it for an order of the owner.
 // The studio pins every call to the app's own repo (from `git remote get-url origin`): `owner`/`repo` are injected and search queries get
 // `repo:OWNER/REPO` appended. The owner server picks the app per call with `app`.
 @_spi(Internal) import SwilChainCore
 import Foundation
 
 public enum GitHubBridge {
+    /// At the end of what an agent writes on GitHub. GitHub does not show it.
+    static let mark = "<!-- studio:agent -->"
+
     public static let roleTools: [String: [String]] = {
         // Both older and newer tool names of github-mcp-server; only those the installed server lists are offered.
         let read = ["get_file_contents", "list_commits", "get_commit", "list_branches", "search_code",
@@ -80,13 +85,15 @@ public enum GitHubBridge {
     /// Studio tools wrapping the GitHub tools this role may use, for `project` (nil = owner: picks an app per call).
     static func tools(role: String, project: JSON?) -> [MCPServer.Tool] {
         guard let allowed = roleTools[role], status() == "on", let listed = try? shared.tools() else { return [] }
-        return listed.filter { allowed.contains($0["name"].s) }.map { t in
+        // With the factory on, the studio opens the pull requests and follows them. One more would be nobody's.
+        let taken: Set<String> = project.map { Factory.mode($0) != .off } == true ? ["create_pull_request"] : []
+        return listed.filter { allowed.contains($0["name"].s) && !taken.contains($0["name"].s) }.map { t in
             let name = t["name"].s
             var schema = t["inputSchema"]
             var props = schema["properties"].obj
             props.removeValue(forKey: "owner")
             props.removeValue(forKey: "repo")
-            if project == nil { props["app"] = ["type": "string", "description": "studio app slug"] }
+            if project == nil { props["app"] = ["type": "string", "description": "studio app slug"] } else { props.removeValue(forKey: "labels") }
             schema["properties"] = .object(props)
             var req = schema["required"].strings.filter { $0 != "owner" && $0 != "repo" }
             if project == nil { req.append("app") }
@@ -105,6 +112,11 @@ public enum GitHubBridge {
         }
         let (owner, repo) = try self.repo(p!)
         var args = JSON.object(given.obj.filter { !["app", "owner", "repo"].contains($0.key) })
+        if project != nil, ["create_issue", "issue_write", "add_issue_comment", "create_pull_request"].contains(name) {       // an agent writes
+            guard name != "issue_write" || args["method"].s == "create" else { throw StudioError.value("agents only create issues (method create); add a comment to one that exists") }
+            args = .object(args.obj.filter { $0.key != "labels" })
+            args["body"] = J("\(args["body"].s)\n\n\(mark)".trimmed)
+        }
         if name.hasPrefix("search_") {
             // GitHub reads two repo: qualifiers as "in either", and an OR frees the other half of the query from the one added here.
             guard !Rx(#"\b(?i:repo|org|user|owner|enterprise):\S|\bOR\b"#).test(args["query"].s) else {

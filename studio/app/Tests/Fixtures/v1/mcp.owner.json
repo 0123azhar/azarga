@@ -895,7 +895,7 @@
             "openWorldHint": true,
             "readOnlyHint": false
           },
-          "description": "GitHub issues with the app's label become pull requests. Shows the app's items, their pull requests and the issues that wait. mode: off or trial (the owner merges each pull request); only the owner sets auto, on the Mac. take: start one issue by its number, for example one that waits because its author is not on the team: only when the owner asks for it.",
+          "description": "GitHub issues with the app's label become pull requests. Shows the app's items, their pull requests and the issues that wait. mode: off or trial (the owner merges each pull request); only the owner sets auto, on the Mac. take: start one issue by its number, for example one without the label or to try one again: only when the owner asks for it. One that waits because its author is not on the team is the owner's to read and to take, on the Mac.",
           "inputSchema": {
             "properties": {
               "app": {

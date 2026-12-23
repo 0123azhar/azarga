@@ -66,12 +66,12 @@ None of this uses up a fix round, and commits of other items do not count. An it
 With the factory on, a finished item goes to GitHub. `FactoryRound` looks at each open pull request once a minute and does the one step that `MergeDecision.next` names. The rules, first match wins:
 
 1. Merged or closed by somebody: done.
-2. Somebody else pushed to the branch, or the owner said no: it is the owner's.
-3. Conflict, failed check, or changes requested on the current commit: back to the agents as a work item on the same branch.
-4. Something is undecided (a check runs or was stopped, a draft, a required review): wait.
-5. Trial mode or a protected file: ask the owner, once per change.
+2. Somebody else pushed to the branch, it goes into another branch now, or the owner said no: it is the owner's.
+3. Conflict, failed check, or changes requested on the current commit (a review, or a comment that starts with `/fix`): back to the agents as a work item on the same branch.
+4. Something is undecided (a check runs or was stopped, green checks were seen only once, a draft, a required review): wait.
+5. Trial mode, a protected file or an open finding of the review: ask the owner, once per change.
 6. The base branch has moved: take it in and run the checks again (starts at verify; QA has already seen the change).
-7. Merge. In auto mode the merge commit's checks are watched, and a new failure is taken back.
+7. Merge, after one more look at the mode, the pause and the base branch. In auto mode the merge commit's checks are watched. One that passed on the commit before and fails now is taken back with a pull request of its own, which is followed the same way.
 
 ## What stops each loop
 
@@ -88,4 +88,5 @@ Every cycle has its own limit, so a stuck item ends with the owner instead of bu
 | quick_fix retry | `small_fix.fails_to_escalate` | Revert, then the full pipeline takes over at build. |
 | owner reopen | resets counters | `studio resume` clears `qa_runs` and `qa_fix_round`, giving full budgets. |
 | pull request → correction → pull request | `factory.max_rounds` | It stays open and is the owner's. Taking in the base branch does not count. |
+| a step that GitHub refuses | none, once per round | The owner hears about it after ten rounds, once; an app that cannot be reached, after an hour. |
 | scheduler restart → same step cut off again | `max_attempts` | An item whose run is cut off again before it finished a step counts as a failed attempt; it fails like any other, and the other items go on. |
