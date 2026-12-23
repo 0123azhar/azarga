@@ -91,13 +91,23 @@ public enum Factory {
             + (hits.isEmpty ? [] : ["it changes \(hits.prefix(3).joined(separator: ", "))\(hits.count > 3 ? " and \(hits.count - 3) more" : "")"])
     }
 
-    /// Findings of the review that nobody has fixed, in all the work that went into this pull request. A product is packaged with them.
-    static func findings(_ row: JSON) throws -> [Int] {
-        let id = row["id"].int
-        return try DB.q("SELECT state FROM wf WHERE work_id=? OR work_id IN (SELECT id FROM work WHERE payload LIKE ? OR payload LIKE ?)", row["work_id"], "%\"delivery\":\(id),%", "%\"delivery\":\(id)}%")
-            .flatMap { (JSON.parse($0["state"].s) ?? [:])["qa"]["unresolved"].arr.map(\.int) }
-            .filter { try DB.one("SELECT 1 FROM failures WHERE id=? AND state='open'", $0) != nil }
+    /// Findings of the review that nobody has fixed, in all the work that went into this pull request: those that a product is packaged with, and
+    /// those of an item that its owner finished against the word of its review.
+    static func findings(_ row: JSON) throws -> [JSON] {
+        try works(row).filter { $0["state"].s == "done" }.flatMap { w -> [JSON] in
+            let qa = try run(w)["qa"], left = qa["unresolved"].arr
+            if left.isEmpty, qa["passed"] == .bool(false) { return qa["findings"].arr.isEmpty ? ["work #\(w["id"].int)"] : qa["findings"].arr.map { $0["title"] } }
+            return try left.filter { try DB.one("SELECT 1 FROM failures WHERE id=? AND state='open'", $0.int) != nil }
+        }
     }
+
+    /// The item and the corrections of its pull request, in the order they were queued.
+    static func works(_ row: JSON) throws -> [JSON] {
+        let id = row["id"].int
+        return try DB.q("SELECT * FROM work WHERE id=? OR payload LIKE ? OR payload LIKE ? ORDER BY id", row["work_id"], "%\"delivery\":\(id),%", "%\"delivery\":\(id)}%")
+    }
+    /// How the run of a work item stands.
+    static func run(_ w: JSON) throws -> JSON { JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", w["id"])?["state"].str) ?? [:] }
 
     // ---------------------------------------------------------------- one branch per item
     /// What the row says. Its state changes only by `move`.
@@ -111,7 +121,7 @@ public enum Factory {
 
     /// The next state, from the one in `row`. Two rounds can look at the same row when the Mac has slept through a lease; only one moves it.
     static func move(_ row: JSON, _ state: String, _ fields: [String: JSONable?] = [:]) throws {
-        let f = fields.merging(["state": state, "updated": now(), "since": now()]) { $1 }, keys = Array(f.keys)
+        let f = fields.merging(["state": state, "waited": 0, "updated": now(), "since": now()]) { $1 }, keys = Array(f.keys)
         guard try DB.x("UPDATE deliveries SET \(keys.map { $0 + "=?" }.joined(separator: ", ")) WHERE id=? AND state=?",
                        args: keys.map { f[$0]! } + [row["id"].int, row["state"].s]).changes == 1 else { throw Moved() }
     }
@@ -154,34 +164,79 @@ public enum Factory {
         if Sync.branch(p) != branch, try !tip.isEmpty && (tip == row["head"].s || !adds(p, tip)) { Git.run(p["workdir"].s, "branch", "-q", "-D", branch) }
     }
 
-    /// Commits on the item's branch here that no finished work explains. They must not go out with the next correction, which nobody would review
-    /// for them. nil: the branch is what the studio delivered or what finished work has left there since.
-    static func stray(_ p: JSON, _ row: JSON) throws -> String? {
-        let branch = row["branch"].s, head = row["head"].s, tip = try tip(p, branch)
-        guard ![head, row["built"].s, ""].contains(tip) else { return nil }
-        let n = try Git.read(p["workdir"].s, "rev-list", "--count", "\(head)..\(tip)")
-        return "its branch \(branch) has \(n) commit\(n == "1" ? "" : "s") in the studio's copy that no finished work explains, from a run that was cancelled or failed or by your own hand. "
-            + "Run the item again to its end, or take them off the branch"
+    /// The commits up to `tip` that have not gone out, with the work that made each.
+    private static func unsent(_ p: JSON, _ row: JSON, _ tip: String) throws -> [(id: String, work: Int?)] {
+        try Git.read(p["workdir"].s, ["log", "--format=%H %(trailers:key=Studio-Work,valueonly,separator=%x20)", tip, "--not", remote(p)] + [row["head"].s, row["built"].s].filter { !$0.isEmpty })
+            .lines.filter { !$0.isEmpty }.map { let l = $0.components(separatedBy: " "); return (l[0], l.dropFirst().compactMap { Int($0) }.last) }
+    }
+
+    /// Why `tip` must not go out, or nil. A commit may when the work that made it is finished, when the review of finished work has seen it, or
+    /// when it only takes the base branch in and finished work came on top. Any other comes from a run that was rejected, cancelled or cut off,
+    /// or from somebody's own hand, and nobody has reviewed it, or checked it together with the base branch.
+    static func stray(_ p: JSON, _ row: JSON, _ tip: String) throws -> String? {
+        guard !tip.isEmpty else { return nil }
+        let cwd = p["workdir"].s, new = try unsent(p, row, tip)
+        guard !new.isEmpty else { return nil }
+        var seen = Set<String>()
+        for w in try works(row) where w["state"].s == "done" {
+            let s = try run(w), from = s["base"].s, to = s["qa"]["head"].s
+            if s["qa"]["passed"].truthy, !from.isEmpty, !to.isEmpty { seen.formUnion(Git.run(cwd, "rev-list", "\(from)..\(to)").lines) }
+        }
+        let bad = try new.filter { c in
+            if seen.contains(c.id) { return false }
+            if let id = c.work, try DB.work(id)?["state"].s == "done" { return false }
+            return try c.id == tip || merged(cwd, remote(p), c.id) == nil
+        }
+        guard !bad.isEmpty else { return nil }
+        let whose = try Set(bad.map(\.work)).sorted { $0 ?? 0 < $1 ?? 0 }.map { id in
+            guard let id else { return "from no work item" }
+            let st = try DB.work(id)?["state"].s ?? "gone"
+            return "from work #\(id), which is \(AppState.stateWords[st] ?? st)"
+        }
+        return "its branch \(row["branch"].s) has \(bad.count) commit\(bad.count == 1 ? "" : "s") that no finished work explains (\(whose.joined(separator: "; "))). They stay on this Mac, and nothing goes "
+            + "out after them, until you take them off the branch in \(cwd) or run work #\(row["work_id"].int) again from Build, whose review sees them"
+    }
+
+    /// Whether `tip` may go out. If not, the owner hears why, once, and it goes on by itself when that is settled.
+    static func maySend(_ p: JSON, _ row: JSON, _ tip: String) throws -> Bool {
+        guard let why = try stray(p, row, tip) else { return true }
+        try update(row, ["note": why, "waited": toldStray])
+        if row["waited"].int != toldStray {
+            try Notify.send(p["slug"].s, "Not sent", Notify.body("“\(row["title"].s)”\(row["pr"].isNull ? "" : " (#\(row["pr"].int))"): \(why).",
+                recommended: "look at `git log \(row["branch"].s)`", costOfWaiting: "it stays as it is; other work goes on"), urgency: "blocking")
+        }
+        return false
+    }
+
+    /// The first parent of a merge that took the base branch in and that git did alone, without anything written by hand. nil for any other commit.
+    static func merged(_ cwd: String, _ base: String, _ commit: String) throws -> String? {
+        let parents = try Git.read(cwd, "rev-list", "--parents", "-n", "1", commit).components(separatedBy: " ").dropFirst()
+        guard parents.count == 2, let mine = parents.first, let theirs = parents.last, try Git.contains(cwd, base, theirs) else { return nil }
+        let both = Sh.run(["git", "-C", cwd, "merge-tree", "--write-tree", mine, theirs])
+        return try both.ok && both.out.trimmed == Git.read(cwd, "rev-parse", "\(commit)^{tree}") ? mine : nil
     }
 
     static func fetch(_ p: JSON) throws { try Hub.git(p["workdir"].s, ["fetch", "-q", "origin", "+refs/heads/\(Sync.base(p)):\(remote(p))"]) }
 
     /// Before a run, with the app's lease: put the studio's copy on the branch of this item, made from the base branch as GitHub has it. An
-    /// item keeps its branch when the factory is turned off meanwhile. One whose pull request is over gets a new one, on top of main or, after
-    /// one that was closed, of the commits in it. Returns false for an app without a factory.
+    /// item keeps its branch when the factory is turned off meanwhile. One whose pull request is over gets a new one: on top of main or, when it
+    /// was closed or this item has made more commits since, of what is on the old one. Returns false for an app without a factory.
     static func begin(_ p: JSON, work: Int) throws -> Bool {
         guard Sync.adopted(p), let w = try DB.work(work) else { return false }
         let last = try delivery(of: w), done = last.map { over.contains($0["state"].s) } ?? false
         if last == nil || done, mode(p) == .off { try leave(p); return false }
-        let row = try done || last == nil ? add(p, w, issue: last?["issue"].optInt, start: last?["state"].s == "closed" ? tip(p, last!["branch"].s) : "") : last!
-        let first = try DB.one("SELECT 1 FROM wf WHERE work_id=?", work) == nil
-        if first, !w["payload"]["delivery"].isNull, !row["head"].s.isEmpty, let why = try stray(p, row) { throw StudioError.blocked(why) }
+        var row = last ?? .null
+        if last == nil { row = try add(p, w) } else if let last, done {
+            let old = try tip(p, last["branch"].s), goesOn = try !old.isEmpty && last["state"].s != "closed" && unsent(p, last, old).contains { $0.work == work }
+            row = try add(p, w, issue: last["issue"].optInt, start: goesOn || last["state"].s == "closed" ? old : "")
+            if goesOn { Git.run(p["workdir"].s, "branch", "-m", last["branch"].s, row["branch"].s) }                           // else it is made from `start`
+        }
         try checkOut(p, row["branch"].s) {
             if let there = [row["head"].s, row["start"].s].first(where: { !$0.isEmpty }) { return there }
             _ = try? fetch(p)                                                                 // offline: from what GitHub had last
             return remote(p)
         }
-        if first, w["payload"]["take_base"].truthy { try takeBase(p, w, row) }
+        if w["payload"]["take_base"].truthy, try DB.one("SELECT 1 FROM wf WHERE work_id=?", work) == nil { try takeBase(p, w, row) }
         return true
     }
 
@@ -206,7 +261,7 @@ public enum Factory {
     private static func takeBase(_ p: JSON, _ w: JSON, _ row: JSON) throws {
         let cwd = p["workdir"].s, base = Sync.base(p), me = ["-c", "user.name=game-studio", "-c", "user.email=studio@localhost"]
         try fetch(p)
-        let r = Sh.run(["git", "-C", cwd] + me + ["-c", "merge.conflictStyle=merge", "merge", "-q", "--no-edit", remote(p), "-m", "Merge \(base) into \(row["branch"].s)"])
+        let r = Sh.run(["git", "-C", cwd] + me + ["-c", "merge.conflictStyle=merge", "merge", "-q", "--no-edit", remote(p), "-m", "Merge \(base) into \(row["branch"].s)", "-m", "Studio-Work: \(w["id"].int)"])
         if r.ok || Sync.settleVersions(cwd) { return }
         let files = Git.names(cwd, "diff", "--name-only", "--diff-filter=U")
         guard !files.isEmpty else {
@@ -226,20 +281,26 @@ public enum Factory {
         guard done.ok else { throw StudioError.runtime("git commit: \(done.err.trimmed.cut(200))") }
     }
 
-    /// The work is done: what is on its branch now can go to GitHub. A step that ran again after the pull request was open has something new for it.
+    /// The work is done: what is on its branch now can go to GitHub, if all of it is explained. A step that ran again after the pull request was
+    /// open has something new for it.
     static func finished(work: Int) throws {
         guard let w = try DB.work(work), let row = try delivery(of: w), let p = try DB.project(row["project"].s) else { return }
         let state = row["state"].s, branch = row["branch"].s, tip = try tip(p, branch), new = ![row["head"].s, ""].contains(tip)
         if over.contains(state) {
-            guard new, tip != row["built"].s, mode(p) != .off, try adds(p, tip) else { return }
+            guard new, tip != row["built"].s, mode(p) != .off, try adds(p, tip), try maySend(p, row, tip) else { return }
             if state != "closed" { return try carryOn(p, row, w, tip) }
             try update(row, ["built": tip, "note": "finished after its pull request was closed: its commits are on \(branch)"])
             try Notify.send(p["slug"].s, "Finished too late", Notify.body("“\(row["title"].s)” was finished after its pull request was closed. Its commits are on the branch \(branch).",
                 recommended: "run the item again if you want them in a new pull request"))
             return
         }
-        if state == "fixing", row["followup"].int != work { return try update(row, ["built": tip]) }                     // goes out with the correction
-        guard ["working", "ready", "fixing"].contains(state) || (["open", "yours"].contains(state) && new) else { return }
+        let mine = state == "fixing" && row["followup"].int == work
+        guard ["working", "ready"].contains(state) || mine || (["open", "yours", "fixing"].contains(state) && new) else { return }
+        guard try maySend(p, row, tip) else {
+            if mine { try move(row, "open", ["followup": nil]); try update(row, ["waited": toldStray]) }
+            return
+        }
+        if state == "fixing", !mine { return try update(row, ["built": tip]) }                 // goes out with the correction
         if let left = try w["payload"]["conflicts"].strings.first(where: { try marked(w, $0) }) { return try hold(p, row, "\(left) still has conflict marks") }
         try move(row, "ready", ["note": "", "built": tip])
     }

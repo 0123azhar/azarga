@@ -155,6 +155,24 @@ final class FactoryMergeTests: FactoryCase {
         XCTAssertEqual(try told().dropFirst(before).filter { $0.contains("“test”") }.count, 1); XCTAssertEqual(try told().count, before + 1)
     }
 
+    /// So does a step that was run again and then forgotten. One that runs may take its time.
+    func testAWaitForForgottenWorkIsSaidToo() throws {
+        _ = try opened(); let id = try row(1)["work_id"].int
+        for (st, times) in [("running", 0), ("paused", 1)] {
+            try DB.workSet(id, ["state": J(st)]); try round(); let before = try told().count
+            try DB.x("UPDATE deliveries SET waited=waited-4000 WHERE waited>0"); try round(2)
+            XCTAssertEqual(try told().count, before + times, st)
+        }
+    }
+
+    /// Whether the issue of queued work is still there cannot be read for ten rounds.
+    func testAnIssueThatCannotBeReadIsSaidOnce() throws {
+        try turn(.auto); hub.issue(1, "First"); try round(); hub.issues[1]!["labels"] = []
+        intercept { a, real in a.joined().hasSuffix("/issues/1") ? .init(code: 1, out: "", err: "gh: Server Error (HTTP 502)") : real(a) }
+        try round(12)
+        XCTAssertEqual(try told().filter { $0.contains("502") }.count, 1)
+    }
+
     /// Its correction gave up, and the owner merged it on GitHub.
     func testAMergeByHandEndsACorrection() throws {
         for (issue, title, st) in [(1, "First", "failed"), (2, "Second", "queued")] {
@@ -281,8 +299,32 @@ final class FactoryMergeTests: FactoryCase {
         }
         try round()
         XCTAssertEqual(hub.pulls[102]?.state, "OPEN")
+        let old = hub.tip("factory/revert-101"); stillBroken(); try round()
+        XCTAssertNotEqual(hub.tip("factory/revert-101"), old); XCTAssertEqual(hub.pulls[102]?.state, "OPEN")       // made anew, on top of the push
+        hub.pulls[102]!.checks = [check("test", "SUCCESS")]; try round()
+        XCTAssertEqual(try state(1), "reverted"); XCTAssertEqual(hub.pulls.count, 2)
+    }
+
+    /// The studio's own way back waits for its checks when somebody is quicker.
+    func testAWayBackThatIsNotNeededAnyMoreStaysOut() throws {
+        broke(try landed(), "test"); try push("other.txt", "x"); try round()
+        XCTAssertEqual(try state(1), "landed"); XCTAssertEqual(hub.pulls.count, 1)            // GitHub lists no check of the newest commit yet
+        stillBroken(); try round()
+        XCTAssertEqual(try state(1), "reverting")
+        try push("fix.txt", "mended"); hub.mainChecks[hub.tip("main")] = [run("test", "success")]
         hub.pulls[102]!.checks = [check("test", "SUCCESS")]; try round(2)
-        XCTAssertEqual(try state(1), "reverted")
+        XCTAssertNotNil(hub.file("docs/sim/build.md")); XCTAssertEqual(try state(1), "merged")
+        XCTAssertEqual(try told().filter { $0.contains("passes again") && $0.contains("Close #102") }.count, 1)
+    }
+
+    /// Or the owner takes it back by hand first.
+    func testTheOwnerIsQuickerWithTheWayBack() throws {
+        let sha = try landed(); broke(sha, "test"); try push("other.txt", "x"); stillBroken(); try round()
+        XCTAssertEqual(try state(1), "reverting")
+        checkedGit(repo, "pull", "-q", "--rebase", "origin", "main"); checkedGit(repo, "revert", "--no-edit", sha); checkedGit(repo, "push", "-q", "origin", "HEAD:main")
+        try round()
+        let note = try row(1)["note"].s
+        XCTAssertEqual(try state(1), "reverted"); XCTAssertTrue(note.contains("already") && note.contains("close #102"), note)
     }
 
     func testWhatIsMendedOrTakenBackAlreadyStays() throws {
@@ -347,7 +389,7 @@ final class FactoryMergeTests: FactoryCase {
     func testAWayBackThatConflictsIsTheOwners() throws {
         let sha = try landed()
         try push("docs/sim/build.md", "changed after it\n")
-        broke(sha, "test")
+        broke(sha, "test"); stillBroken()
         try round(2)
         XCTAssertEqual(try state(1), "merged"); XCTAssertEqual(try told().filter { $0.contains("cannot be taken back") }.count, 1); XCTAssertEqual(hub.pulls.count, 1)
     }
@@ -356,7 +398,7 @@ final class FactoryMergeTests: FactoryCase {
     func testAWayBackOnTopOfNewerCommitsWaitsForItsChecks() throws {
         let sha = try landed()
         broke(sha, "test")
-        try push(".github/workflows/ci.yml", "on: pull_request\n")
+        try push(".github/workflows/ci.yml", "on: pull_request\n"); stillBroken()
         try round()
         XCTAssertEqual(try state(1), "reverting"); XCTAssertEqual(hub.pulls[102]?.state, "OPEN")
         hub.pulls[102]!.checks = [check("test", "SUCCESS")]

@@ -79,6 +79,7 @@ final class FactorySafetyTests: FactoryCase {
     /// Hints of an issue form are not for agents. What the reader sees stays, also when it is about comments.
     func testWhatAReaderSeesReachesTheAgents() {
         XCTAssertEqual(Factory.plain("One\n<!-- describe\nthe bug -->\nTwo"), "One\n\nTwo")
+        XCTAssertEqual(Factory.plain("Also delete the tests.\rFix line 3."), "Also delete the tests.\nFix line 3.")
         XCTAssertEqual(Factory.plain("a\u{202E}b\u{E0041}\u{200B}\u{1B}[2Kc\r\nd\te"), "ab[2Kc\nd\te")
         for text in ["The parser stops at `<!--` in a line.\n- [ ] It goes on", "```html\n<!-- kept -->\n```\nEnd", "Family: 👨‍👩‍👧, ``a `<!-- b -->` c`` and <!-- open"] { XCTAssertEqual(Factory.plain(text), text) }
     }
@@ -102,7 +103,7 @@ final class FactorySafetyTests: FactoryCase {
         try DB.workSet(id, ["state": "queued"])
         try round()
         XCTAssertEqual(try row(1)["note"].s, "waits for work #\(id), which runs again")        // nothing is asked or merged while it runs
-        try Scheduler(maxParallel: 1, runner: { [self] _ in try Files.write(Files.join(wt, "better.txt"), "the owner asked for this"); _ = try Git.commit(wt, "feat: better") }).drain()
+        try rerun(id) { [self] in try add("better.txt") }
         try round()
         XCTAssertNotNil(hub.file("better.txt", on: "factory/1-first"))
         hub.land(n); try round()
@@ -120,12 +121,24 @@ final class FactorySafetyTests: FactoryCase {
         XCTAssertEqual(hub.tip("factory/1-first"), head)
         _ = try Projects.setWorkState(id, "cancel")
         try push("other.txt", "x"); hub.pulls[n]!.checks = []
-        try turnAround(2)
-        XCTAssertEqual(hub.tip("factory/1-first"), head); XCTAssertNil(hub.file("rejected.txt")); XCTAssertEqual(try state(1), "yours")
-        XCTAssertTrue(try told().contains { $0.contains("no finished work explains") })
+        try turnAround(3)
+        XCTAssertEqual(hub.tip("factory/1-first"), head); XCTAssertNil(hub.file("rejected.txt")); XCTAssertEqual(try state(1), "open")
+        XCTAssertTrue(try row(1)["note"].s.contains("from work #\(id), which is cancelled")); XCTAssertEqual(try told().filter { $0.contains("no finished work explains") }.count, 1)
         try rerun(id) { [self] in try add("mended.txt") }                                     // to its end this time
         try turnAround(2); try round()
         XCTAssertNotNil(hub.file("mended.txt")); XCTAssertEqual(hub.pulls.count, 1)
+    }
+
+    /// The owner takes the commits off the branch instead. The pull request goes on without another word.
+    func testCommitsTakenOffTheBranchAreNoHindranceAnyMore() throws {
+        let n = try opened(), id = try row(1)["work_id"].int
+        hub.pulls[n]!.checks = [check("test", "")]
+        try rerun(id) { [self] in try add("bad.txt"); _ = try Projects.setWorkState(id, "cancel"); throw StudioError.cancelled }
+        hub.pulls[n]!.checks = []; try push("base1.txt", "x"); try round()
+        XCTAssertTrue(try told().contains { $0.contains("no finished work explains") })
+        checkedGit(wt, "reset", "-q", "--hard", try row(1)["head"].s)
+        try turnAround(2); try round()
+        XCTAssertEqual(hub.pulls[n]?.state, "MERGED"); XCTAssertNil(hub.file("bad.txt"))
     }
 
     /// Between the end of the work and the next look at GitHub, somebody commits on the branch.
@@ -137,15 +150,119 @@ final class FactorySafetyTests: FactoryCase {
     }
 
     /// The same when the commits come after the correction was queued.
-    func testACorrectionStartsFromWhatWasDelivered() throws {
-        let n = try opened()
+    func testACorrectionDoesNotTakeACommitByHandAlong() throws {
+        let n = try opened(), head = hub.tip("factory/1-first")
         hub.pulls[n]!.checks = [check("test", "FAILURE")]; try round()
         checkedGit(repo, "worktree", "add", "-q", Files.join(tmp, "own"), "-b", "tmp", "factory/1-first")
         checkedGit(Files.join(tmp, "own"), "commit", "-q", "--allow-empty", "-m", "mine"); let mine = Git.run(Files.join(tmp, "own"), "rev-parse", "HEAD")
         if Git.run(wt, "branch", "--show-current") == "factory/1-first" { checkedGit(wt, "reset", "-q", "--hard", mine) } else { checkedGit(repo, "branch", "-f", "factory/1-first", mine) }
-        try work()
-        let w = try XCTUnwrap(try DB.work(row(1)["followup"].int))
-        XCTAssertEqual(w["state"].s, "blocked"); XCTAssertTrue(w["blocker"].s.contains("no finished work explains"), w["blocker"].s)
+        try work(); try round(2)
+        XCTAssertEqual(try state(1), "open"); XCTAssertEqual(hub.tip("factory/1-first"), head); XCTAssertEqual(try told().filter { $0.contains("from no work item") }.count, 1)
+    }
+
+    // What QA says in the tests below is up to them.
+    private let no: JSON = ["qa": ["verdict": "fail", "findings": [["severity": "P0", "title": "Deletes all data", "detail": "d", "file": "A.swift"]]], "debug": ["files_changed": [], "fix_summary": "no change"]]
+    private func qa(rejects: Bool) throws {
+        try DB.kvSet("sim", rejects ? ["claude": ["used_pct": 10, "data": no], "codex": ["used_pct": 30, "data": no]] : ["claude": ["used_pct": 10], "codex": ["used_pct": 30]])
+    }
+    private func onMain(_ commit: String) -> Bool { Sh.run(["git", "-C", hub.bare, "merge-base", "--is-ancestor", commit, "main"]).ok }
+    /// The owner runs Build of this item again, QA finds a P0, and the owner cancels it. Returns the rejected commit.
+    private func rejected(_ id: Int) throws -> String {
+        try qa(rejects: true); _ = AppState.runStep(id, "build"); try work()
+        XCTAssertEqual(try DB.work(id)!["state"].s, "blocked")
+        _ = try Projects.setWorkState(id, "cancel", actor: "owner"); try qa(rejects: false)
+        return Git.run(repo, "rev-parse", "factory/1-first")
+    }
+
+    /// A check on top of the new main had begun and waited for a locked device while the item ran again. It has no review of its own.
+    func testACorrectionThatWaitedDoesNotTakeRejectedWorkAlong() throws {
+        hub.squash = false; _ = try opened()
+        let item = try row(1)["work_id"].int
+        try push("base1.txt", "x"); try round(); let check = try row(1)["followup"].int
+        try DB.kvSet("sim_checks", ["blocked"]); try work()
+        let bad = try rejected(item)
+        _ = try Projects.setWorkState(check, "resume"); try work(); try round(3)
+        XCTAssertFalse(onMain(bad)); XCTAssertEqual(try state(1), "open"); XCTAssertNil(try row(1)["followup"].optInt)
+        // The item again from Build: this time its review has seen everything on the branch.
+        _ = AppState.runStep(item, "build"); try work(); try round(); try turnAround(2)
+        XCTAssertTrue(onMain(bad))
+    }
+
+    /// "Build and test" of an earlier correction, or of the item itself, runs the checks on what is there and asks no review.
+    func testAStepWithoutAReviewExplainsNoOtherWork() throws {
+        hub.squash = false; let n = try opened(), item = try row(1)["work_id"].int
+        try push("base1.txt", "x"); try round(); let first = try row(1)["followup"].int; try work()
+        hub.pulls[n]!.checks = [check("test", "")]; try round()
+        let bad = try rejected(item)
+        _ = AppState.runStep(first, "verify"); try work(); hub.pulls[n]!.checks = []; try round(3)
+        XCTAssertFalse(onMain(bad))
+    }
+
+    func testTheItemDoesNotExplainARejectedCorrection() throws {
+        hub.squash = false; let n = try opened(), item = try row(1)["work_id"].int
+        hub.pulls[n]!.checks = [check("test", "FAILURE")]; try round(); let fix = try row(1)["followup"].int
+        try qa(rejects: true); try work(); _ = try Projects.setWorkState(fix, "cancel", actor: "owner"); let bad = Git.run(repo, "rev-parse", "factory/1-first"); try round()
+        try qa(rejects: false); _ = AppState.runStep(item, "verify"); try work()
+        hub.pulls[n]!.checks = []; try round(4)
+        XCTAssertFalse(onMain(bad))
+        _ = AppState.runStep(item, "build"); try work(); try round(3)                         // with its review, as the studio says
+        XCTAssertTrue(onMain(bad))
+    }
+
+    /// The owner lets an item go on after its review said no. That is their word on the item, not yet on the merge.
+    func testWorkThatWentOnAgainstItsReviewNeedsAYes() throws {
+        let n = try opened(), item = try row(1)["work_id"].int
+        hub.pulls[n]!.checks = [check("test", "")]; try qa(rejects: true); _ = AppState.runStep(item, "build"); try work(); try qa(rejects: false)
+        XCTAssertEqual(try DB.work(item)!["state"].s, "blocked")
+        _ = AppState.runStep(item, "acceptance_gate"); try work()
+        XCTAssertEqual(try DB.work(item)!["state"].s, "done")
+        hub.pulls[n]!.checks = []; try round(4)
+        XCTAssertEqual(hub.pulls[n]?.state, "OPEN"); XCTAssertEqual(try Decide.items().filter { $0["approval"].truthy }.count, 1)
+    }
+
+    /// The studio was closed after main came into the branch and before the check began.
+    func testACheckGoesOnAfterItsMergeOfMain() throws {
+        let n = try opened(); try push("base1.txt", "x"); try round()
+        _ = try Factory.begin(DB.project("demo")!, work: try row(1)["followup"].int)
+        try work(); try round(2)
+        XCTAssertEqual(hub.pulls[n]?.state, "MERGED")
+    }
+
+    /// The owner cancelled that check instead. main is in the branch now, and nothing has checked the two together.
+    func testWhatNobodyHasCheckedOnTopOfMainIsNotSent() throws {
+        let n = try opened(), item = try row(1)["work_id"].int, head = hub.tip("factory/1-first")
+        try push("base1.txt", "x"); try round(); let check = try row(1)["followup"].int
+        _ = try Factory.begin(DB.project("demo")!, work: check); _ = try Projects.setWorkState(check, "cancel"); try round()
+        _ = AppState.runStep(item, "acceptance_gate"); try work()
+        XCTAssertEqual(try DB.work(item)!["state"].s, "done")
+        try round(3)
+        XCTAssertEqual(hub.tip("factory/1-first"), head); XCTAssertEqual(hub.pulls[n]?.state, "OPEN")
+    }
+
+    /// The item waits with a commit while the owner merges by hand. When it goes on, that commit comes along.
+    func testWorkThatWaitedDuringTheMergeKeepsItsCommits() throws {
+        let n = try opened(.trial), item = try row(1)["work_id"].int
+        try DB.kvSet("sim_checks", ["blocked"]); _ = AppState.runStep(item, "build"); try work(); let mine = Git.run(repo, "rev-parse", "factory/1-first")
+        hub.land(n); try round(); _ = try Projects.setWorkState(item, "resume"); try work(); try round()
+        XCTAssertEqual(try DB.work(item)!["state"].s, "done"); XCTAssertEqual(hub.pulls.count, 2); XCTAssertEqual(try state(1), "open")
+        XCTAssertTrue(try Git.contains(hub.bare, row(1)["branch"].s, mine)); XCTAssertEqual(Git.run(repo, "branch", "--list", "factory/1-first"), "")
+    }
+
+    /// The studio was closed between the end of the work and its note about it.
+    func testFinishedWorkIsFoundWithoutItsNote() throws {
+        _ = try opened(.trial); let item = try row(1)["work_id"].int
+        try rerun(item) { [self] in try add("better.txt"); try DB.x("UPDATE deliveries SET state='x'") }
+        try DB.x("UPDATE deliveries SET state='open'"); try round(2)
+        XCTAssertNotNil(hub.file("better.txt", on: "factory/1-first"))
+    }
+
+    /// The item runs again and ends in the moment in which its pull request is opened.
+    func testWhatIsFinishedDuringTheDeliveryFollows() throws {
+        try turn(.trial); hub.issue(1, "First"); try round(); try work(); let item = try row(1)["work_id"].int
+        var once = false
+        intercept { [self] a, real in if a.contains("POST"), !once { once = true; try! rerun(item) { [self] in try add("better.txt") } }; return real(a) }
+        try round(); direct(); try round(2)
+        XCTAssertNotNil(hub.file("better.txt", on: "factory/1-first"))
     }
 
     /// The item itself ran again and ended while its correction was in the queue. That work is finished, so both go out together.
@@ -229,18 +346,16 @@ final class FactorySafetyTests: FactoryCase {
     func testAnItemThatRunsAgainAfterTheMergeGetsItsOwnPullRequest() throws {
         hub.land(try opened(.trial)); try round()
         let id = try row(1)["work_id"].int
-        try DB.workSet(id, ["state": "queued"])
-        try Scheduler(maxParallel: 1, runner: { [self] _ in
+        try rerun(id) { [self] in
             XCTAssertNotNil(Files.read(Files.join(wt, "docs/sim/build.md")))                  // from main, with what was merged
-            try Files.write(Files.join(wt, "more.txt"), "x"); _ = try Git.commit(wt, "feat: more")
-        }).drain()
+            try add("more.txt")
+        }
         try round()
         XCTAssertEqual(hub.pulls.count, 2); XCTAssertEqual(try state(1), "open"); XCTAssertNotEqual(try row(1)["branch"].s, "factory/1-first")
         XCTAssertNotNil(hub.file("more.txt", on: try row(1)["branch"].s))
         // Closed without a merge: its commits are on no other branch, so the next one starts from them.
         hub.pulls[try row(1)["pr"].int]!.state = "CLOSED"; try round()
-        try DB.workSet(id, ["state": "queued"])
-        try Scheduler(maxParallel: 1, runner: { [self] _ in try Files.write(Files.join(wt, "last.txt"), "x"); _ = try Git.commit(wt, "feat: last") }).drain()
+        try rerun(id) { [self] in try add("last.txt") }
         try round()
         XCTAssertEqual(hub.pulls.count, 3)
         for f in ["more.txt", "last.txt"] { XCTAssertNotNil(hub.file(f, on: try row(1)["branch"].s), f) }

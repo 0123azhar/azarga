@@ -58,7 +58,7 @@ extension Factory {
         try? fetch(p)
         let tip = try tip(p, branch)
         guard try ![head, ""].contains(tip) && adds(p, tip) else { try drop(p, row); return "" }
-        if tip == row["built"].s, let w = try DB.work(row["followup"].optInt ?? row["work_id"].int) {
+        if try stray(p, row, tip) == nil, let w = try works(row).last(where: { $0["state"].s == "done" }) {
             try carryOn(p, row, w, tip)
             return "What was finished after it comes with the next pull request"
         }
@@ -84,19 +84,38 @@ extension Factory {
         let names = { (list: [Check]) in Set(list.map(\.name)).sorted().joined(separator: ", ") }
         let parent = try Hub.checks(repo, Git.read(cwd, "rev-parse", "\(commit)^1")), broken = red.filter { passed(parent, $0) }
         if !broken.isEmpty {
-            let why = "\(base) failed \(names(broken)) after #\(n) was merged", tip = try Git.read(cwd, "rev-parse", remote(p))
-            if tip != commit {                                                                // somebody may have mended it since
-                let newest = try Hub.checks(repo, tip)
-                if broken.allSatisfy({ passed(newest, $0) }) { return try busy ? () : move(row, "merged", ["note": "\(why), and passes again since"]) }
-                if !late, broken.contains(where: { on(newest, $0).contains(.pending) }) { return }
+            let why = "\(base) failed \(names(broken)) after #\(n) was merged", ids = Set(broken.map(\.id)).sorted()
+            if try Git.read(cwd, "rev-parse", remote(p)) != commit {
+                if try takenBack(p, repo, row) { return try move(row, "reverted", ["note": "\(why). Somebody has taken it back already"]) }
+                switch try mended(p, repo, ids) {
+                case true?: return try busy ? () : move(row, "merged", ["note": "\(why), and passes again since"])
+                case nil where !late: return
+                default: break
+                }
             }
             guard mode(p) == .auto else { return try giveUp(p, row, why, "You merge on this app yourself, so the studio has not taken it back") }
-            return try undo(p, repo, row, why)
+            return try undo(p, repo, row, why, ids)
         }
         if busy || (!late && red.contains { on(parent, $0).contains(.pending) }) { return }
         let unknown = red.filter { !on(parent, $0).contains(.fail) }
         if unknown.isEmpty { return try move(row, "merged", ["note": ""]) }
         try giveUp(p, row, "\(base) fails \(names(unknown)) since #\(n) was merged", "That did not run to its end on the commit before, so the studio cannot tell whether #\(n) broke it")
+    }
+
+    /// Whether these checks pass again on the newest commit of the base branch, because somebody has mended it since. nil: not known yet. GitHub
+    /// lists the checks of a commit one by one, and none in its first moments.
+    private static func mended(_ p: JSON, _ repo: String, _ ids: [String]) throws -> Bool? {
+        let cwd = p["workdir"].s, tip = try Git.read(cwd, "rev-parse", remote(p)), checks = try Hub.checks(repo, tip)
+        let young = try now() - (Double(Git.read(cwd, "log", "-1", "--format=%ct", tip)) ?? 0) < 300
+        let results = ids.map { id in Set(checks.filter { $0.id == id }.map(\.result)) }
+        if results.allSatisfy({ $0.contains(.pass) && !$0.contains(.fail) }) { return true }
+        return results.contains { $0.contains(.pending) || ($0.isEmpty && young) } ? nil : false
+    }
+
+    /// Whether somebody has taken the merge back by hand: with `git revert`, or with the button on GitHub.
+    private static func takenBack(_ p: JSON, _ repo: String, _ row: JSON) throws -> Bool {
+        try !Git.read(p["workdir"].s, "log", "-E", "--format=%h", "--grep=This reverts commit \(row["merged"].s)", "--grep=Reverts \(repo)#\(row["pr"].int)([^0-9]|$)",
+                      "\(row["merged"].s)..\(remote(p))").isEmpty
     }
 
     /// The merge stays, and the owner has to look at the base branch.
@@ -107,13 +126,10 @@ extension Factory {
     }
 
     // ---------------------------------------------------------------- the way back
-    /// Take the merge back with a pull request of its own, made in a worktree that is gone afterwards.
-    private static func undo(_ p: JSON, _ repo: String, _ row: JSON, _ why: String) throws {
+    /// Take the merge back with a pull request of its own, made in a worktree that is gone afterwards. When there is one already, it is made anew
+    /// on top of the base branch as it is now.
+    private static func undo(_ p: JSON, _ repo: String, _ row: JSON, _ why: String, _ checks: [String]) throws {
         let cwd = p["workdir"].s, merged = row["merged"].s, n = row["pr"].int
-        // By `git revert`, or with the button on GitHub.
-        if try !Git.read(cwd, "log", "-E", "--format=%h", "--grep=This reverts commit \(merged)", "--grep=Reverts \(repo)#\(n)([^0-9]|$)", "\(merged)..\(remote(p))").isEmpty {
-            return try move(row, "reverted", ["note": "\(why). Somebody has taken it back already"])
-        }
         let branch = "\(prefix)revert-\(n)", at = Files.join(Config.home(), "worktrees", ".revert-\(p["slug"].s)")
         defer { Git.run(cwd, "worktree", "remove", "--force", at) }
         Git.run(cwd, "worktree", "remove", "--force", at)                                     // left by a crash
@@ -126,17 +142,27 @@ extension Factory {
         try Hub.git(cwd, ["push", "-q", "--force", "origin", "\(tip):refs/heads/\(branch)"])
         let pull = try Hub.pull(repo, head: branch, base: Sync.base(p), title: "Revert “\(publicTitle(row, p))”", body: "\(why).\n\nWork #\(row["work_id"].int) of Game Studio.\n")
         // From here on this one pull request is followed. A second try would make a second one.
-        try move(row, "reverting", ["note": why, "undo": (["pr": .int(pull.number), "url": J(pull.url), "head": J(tip), "branch": J(branch), "why": J(why)] as JSON).dump()])
+        try move(row, "reverting", ["note": why, "undo": (["pr": .int(pull.number), "url": J(pull.url), "head": J(tip), "branch": J(branch), "why": J(why), "checks": J(checks)] as JSON).dump()])
         if let row = try DB.one("SELECT * FROM deliveries WHERE id=?", row["id"]) { try takeBack(p, repo, row) }
     }
 
     /// Follow the pull request that takes the merge back. While nothing came after the merge, it gives exactly the state that passed before and
-    /// goes in at once, whatever its own checks say. On top of newer commits it is a new combination and waits for them.
+    /// goes in at once, whatever its own checks say. On top of newer commits it is a new combination and waits for them, and it is not needed any
+    /// more when somebody has mended the base branch.
     static func takeBack(_ p: JSON, _ repo: String, _ row: JSON) throws {
         var undo = JSON.parse(row["undo"].s) ?? [:]
         let n = undo["pr"].int, head = undo["head"].s, why = undo["why"].s, url = undo["url"].s, cwd = p["workdir"].s
         let pr = try Hub.view(repo, n)
         let still = { try fetch(p); return try Git.read(cwd, "rev-parse", remote(p)) == row["merged"].s }, exact = try still()
+        if !exact, pr.state == "OPEN", pr.head == head, !undo["asked"].truthy, mode(p) == .auto {
+            if try takenBack(p, repo, row) { return try move(row, "reverted", ["note": "\(why). Somebody has taken it back already, so close #\(n)"]) }
+            switch try mended(p, repo, undo["checks"].strings) {
+            case true?: return try giveUp(p, row, why, "It passes again since, so the studio has not taken #\(row["pr"].int) back. Close #\(n), which would have done that", url: url)
+            case nil: throw StudioError.runtime("#\(n), which takes it back, waits for the checks of \(Sync.base(p))")
+            default: break
+            }
+            if try !Git.contains(cwd, head, remote(p)) { return try self.undo(p, repo, row, why, undo["checks"].strings) }
+        }
         let settled = !pr.checks.isEmpty || now() - row["since"].dbl > 300                    // main has checks, so this one gets some too
         switch MergeDecision.next(pr, head: head, base: Sync.base(p), behind: false, reasons: [], answer: .none, settled: exact || settled) {
         case .merged:

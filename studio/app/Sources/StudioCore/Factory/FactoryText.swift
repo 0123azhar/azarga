@@ -9,6 +9,7 @@ extension Factory {
     /// shown exactly what this returns (`read`).
     static func plain(_ s: String) -> String {
         let seen = String(String.UnicodeScalarView(s.unicodeScalars.filter { !hidden($0.value) })).replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")                                          // alone it lets a terminal write over the line
         let parts = Rx(#"```[\s\S]*?(?:```|\z)|(`+)(?!`)[^\n]*?(?<!`)\1(?!`)|<!--[\s\S]*?-->"#), quoted = parts.all(seen).map { $0[0].hasPrefix("<!--") ? "" : $0[0] }
         return zip(parts.split(seen), quoted + [""]).map(+).joined().trimmed
     }

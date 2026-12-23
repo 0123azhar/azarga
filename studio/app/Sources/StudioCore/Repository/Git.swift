@@ -15,7 +15,8 @@ public enum Git {
     }
 
     /// What a git command prints. It throws when the command fails, for a caller that must not take that for "nothing".
-    static func read(_ cwd: String, _ args: String...) throws -> String {
+    static func read(_ cwd: String, _ args: String...) throws -> String { try read(cwd, args) }
+    static func read(_ cwd: String, _ args: [String]) throws -> String {
         let r = Sh.run(["git", "-C", cwd] + args)
         guard r.ok else { throw StudioError.runtime("git \(args[0]): \(firstNonEmpty(r.err.trimmed, "failed").cut(300))") }
         return r.out.trimmed

@@ -53,11 +53,12 @@ extension Factory {
         if let why = problems(p, mode(p)).first { throw StudioError.value(why) }
         let (owner, name) = try GitHubBridge.repo(p), repo = "\(owner)/\(name)"
         try fetch(p)
-        try takeTickets(p, repo)
+        let gone = try takeTickets(p, repo)
         for r in try DB.q("SELECT id FROM deliveries WHERE project=? AND state IN (\(live.map { "'\($0)'" }.joined(separator: ","))) ORDER BY id", p["slug"]) {
             guard try mine(), try allowed(p) else { return }
             guard let row = try DB.one("SELECT * FROM deliveries WHERE id=?", r["id"]), live.contains(row["state"].s) else { continue }
             do {
+                if gone.contains(row["id"].int), try leaveQueue(p, repo, row) { continue }
                 try advance(p, repo, row)
                 if row["fails"].int > 0 { try update(row, ["fails": 0]) }
             } catch is Moved {} catch { try failed(p, row, "\(error)".cut(300)) }
@@ -80,7 +81,7 @@ extension Factory {
     }
 
     /// A step for one item did not work. The next round tries again; after ten the owner hears about it, once.
-    static func failed(_ p: JSON, _ row: JSON, _ why: String) throws {
+    private static func failed(_ p: JSON, _ row: JSON, _ why: String) throws {
         let n = row["fails"].int + 1
         try update(row, ["note": why, "fails": n])
         guard n == 10 else { return }
@@ -88,12 +89,15 @@ extension Factory {
             recommended: row["url"].s.isEmpty ? "see to it on the app's page" : "look at \(row["url"].s)", costOfWaiting: "other work goes on"), urgency: "blocking")
     }
 
+    /// In the column `waited`, where the start of a wait is otherwise: the owner has heard about it, or about commits that must not go out.
+    static let told = -1, toldStray = -2
+
     /// The item waits for something. When that takes more than an hour, the owner hears about it, once: nobody else may know that it is their turn.
     private static func wait(_ p: JSON, _ row: JSON, _ what: String) throws {
         let note = "waits for \(what)", since = row["waited"].dbl
-        if row["note"].s != note { return try update(row, ["note": note, "waited": now()]) }
+        if row["note"].s != note || since == 0 { return try update(row, ["note": note, "waited": now()]) }
         guard since > 0, now() - since > 3600 else { return }
-        try update(row, ["waited": 0])
+        try update(row, ["waited": told])
         try Notify.send(p["slug"].s, "Pull request #\(row["pr"].int) waits", Notify.body("“\(row["title"].s)” has been waiting for more than an hour for \(what).",
             recommended: "look at \(row["url"].s)", costOfWaiting: "it stays open; other work goes on"))
     }
@@ -153,11 +157,7 @@ extension Factory {
     }
 
     /// Work on this pull request that is under way: the owner runs a step of the item or of a correction again. What it adds belongs into it.
-    static func underWay(_ row: JSON) throws -> Int? {
-        let id = row["id"].int
-        return try DB.one("SELECT id FROM work WHERE (id=? OR payload LIKE ? OR payload LIKE ?) AND state NOT IN ('done','failed','cancelled') ORDER BY id LIMIT 1",
-                          row["work_id"], "%\"delivery\":\(id),%", "%\"delivery\":\(id)}%")?["id"].int
-    }
+    static func underWay(_ row: JSON) throws -> JSON? { try works(row).first { !["done", "failed", "cancelled"].contains($0["state"].s) } }
 
     private static func follow(_ p: JSON, _ repo: String, _ row: JSON) throws {
         let n = row["pr"].int, head = row["head"].s, cwd = p["workdir"].s, base = remote(p)
@@ -166,7 +166,13 @@ extension Factory {
         if pr.state == "OPEN" {
             if row["state"].s == "yours" { return }
             if row["asked"].int == queued { return try hold(p, row, "GitHub has put it into its merge queue, which the studio does not follow") }
-            if let id = try underWay(row) { return try update(row, ["note": "waits for work #\(id), which runs again"]) }
+            if let w = try underWay(row) {
+                let what = "work #\(w["id"].int), which runs again"
+                return try w["state"].s == "running" ? update(row, ["note": "waits for \(what)"]) : wait(p, row, what)
+            }
+            // Finished while the last commit went out, or right before the studio was closed.
+            let tip = try tip(p, row["branch"].s)
+            if ![head, ""].contains(tip), try stray(p, row, tip) == nil, let last = try works(row).last(where: { $0["state"].s == "done" }) { return try finished(work: last["id"].int) }
         }
         let open = try findings(row)
         let changed = try Git.read(cwd, "diff", "-z", "--name-only", "--no-renames", "\(base)...\(head)").components(separatedBy: "\0").filter { !$0.isEmpty }
@@ -203,13 +209,8 @@ extension Factory {
     /// nobody has written anything new. After anything else, also a moved space, it is another change.
     private static func change(_ cwd: String, _ base: String, _ head: String) throws -> String {
         var at = head
-        while true {
-            let parents = try Git.read(cwd, "rev-list", "--parents", "-n", "1", at).components(separatedBy: " ").dropFirst()
-            guard parents.count == 2, let mine = parents.first, let theirs = parents.last, try Git.contains(cwd, base, theirs) else { return at }
-            let both = Sh.run(["git", "-C", cwd, "merge-tree", "--write-tree", mine, theirs])
-            guard both.ok, try both.out.trimmed == Git.read(cwd, "rev-parse", "\(at)^{tree}") else { return at }
-            at = mine
-        }
+        while let mine = try merged(cwd, base, at) { at = mine }
+        return at
     }
 
     // ---------------------------------------------------------------- the owner's word
@@ -248,7 +249,7 @@ extension Factory {
 
     /// Queue a correction as work on the same branch, ahead of new tickets. `round`: it counts against `factory.max_rounds`.
     private static func queue(_ p: JSON, _ row: JSON, _ title: String, _ pay: JSON, kind: String = "feature", round: Bool = false, heard: String? = nil) throws {
-        if let why = try stray(p, row) { return try hold(p, row, why) }
+        guard try maySend(p, row, tip(p, row["branch"].s)) else { return }                    // nobody would review them in a correction
         try DB.tx {                                                                           // both or neither: a second round finds the row moved on
             var pay = pay
             pay["by"] = "factory"; pay["delivery"] = row["id"]

@@ -3,7 +3,8 @@
 import Foundation
 
 extension Factory {
-    static func takeTickets(_ p: JSON, _ repo: String) throws {
+    /// Returns the rows whose issue is not in the list any more: closed, deleted or without the label that brought it in.
+    static func takeTickets(_ p: JSON, _ repo: String) throws -> Set<Int> {
         let slug = p["slug"].s, label = label(p), found = try Hub.issues(repo, label: label), open = Set(found.map { $0["number"].int })
         let rows = try DB.q("SELECT * FROM deliveries WHERE project=? AND issue IS NOT NULL", slug), known = Set(rows.map { $0["issue"].int })
         let new = found.filter { !known.contains($0["number"].int) }
@@ -11,18 +12,17 @@ extension Factory {
         try DB.kvSet(waitingKey(slug), .array(new.filter { waits($0) != nil }.prefix(20).map {
             ["issue": $0["number"], "title": J(plain($0["title"].s).cut(120)), "who": J(waits($0) ?? ""), "url": $0["html_url"]]
         }))
-        // One that nobody has started on leaves the queue when it is closed or loses the label that brought it in. The app's label may be another by now.
-        for row in rows where row["state"].s == "working" && !row["label"].s.isEmpty && !open.contains(row["issue"].int) {
-            do { try leaveQueue(p, repo, row) } catch is Moved {} catch { try failed(p, row, "\(error)".cut(300)) }
-        }
+        return Set(rows.filter { $0["state"].s == "working" && !$0["label"].s.isEmpty && !open.contains($0["issue"].int) }.map { $0["id"].int })
     }
 
-    private static func leaveQueue(_ p: JSON, _ repo: String, _ row: JSON) throws {
+    /// One that nobody has started on is cancelled when its issue is gone. The app's label may be another by now. Returns whether it was.
+    static func leaveQueue(_ p: JSON, _ repo: String, _ row: JSON) throws -> Bool {
         let id = row["work_id"].int
-        guard try DB.work(id)?["state"].s == "queued", try DB.one("SELECT 1 FROM steps WHERE work_id=? LIMIT 1", id) == nil else { return }
-        if let i = try Hub.issueIfThere(repo, row["issue"].int), i["state"].s == "open", labels(i).contains(row["label"].s.lowercased()) { return }
+        guard try DB.work(id)?["state"].s == "queued", try DB.one("SELECT 1 FROM steps WHERE work_id=? LIMIT 1", id) == nil else { return false }
+        if let i = try Hub.issueIfThere(repo, row["issue"].int), i["state"].s == "open", labels(i).contains(row["label"].s.lowercased()) { return false }
         _ = try Projects.setWorkState(id, "cancel")
         try move(row, "closed", ["note": "the issue was closed, deleted or lost its label before work began"])
+        return true
     }
 
     private static func labels(_ i: JSON) -> [String] { i["labels"].arr.map { firstNonEmpty($0["name"].s, $0.s).lowercased() } }

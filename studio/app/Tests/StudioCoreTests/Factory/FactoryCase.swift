@@ -80,12 +80,17 @@ class FactoryCase: WorkflowBase {
         hub.mainChecks[sha] = names.map { run($0, "failure") }
         hub.mainChecks[Git.run(hub.bare, "rev-parse", "\(sha)^1")] = names.map { run($0, "success") }
     }
-    /// The owner runs a work item again, and `step` is what it does.
+    /// main fails `test` with its newest commit too.
+    func stillBroken() { hub.mainChecks[hub.tip("main")] = [run("test", "failure")] }
+    /// The owner runs a work item again, and `step` is what it does. Its commits are those of the item.
     func rerun(_ id: Int, _ step: @escaping () throws -> Void) throws {
         try DB.workSet(id, ["state": "queued"])
-        try Scheduler(maxParallel: 1, runner: { _ in try step() }).drain()
+        try Scheduler(maxParallel: 1, runner: { [self] in running = $0; defer { running = nil }; try step() }).drain()
     }
-    func add(_ file: String) throws { try Files.write(Files.join(wt, file), file); _ = try Git.commit(wt, "feat: \(file)") }
+    private var running: Int?
+    func add(_ file: String) throws {
+        try Files.write(Files.join(wt, file), file); _ = try Git.commit(wt, "feat: \(file)", trailers: running.map { [("Studio-Work", "\($0)")] } ?? [])
+    }
     /// A check in the list of a pull request.
     func check(_ name: String, _ conclusion: String, started: String = "", ended: String = "") -> JSON {
         ["__typename": "CheckRun", "name": J(name), "workflowName": "CI", "status": J(conclusion.isEmpty ? "IN_PROGRESS" : "COMPLETED"), "conclusion": J(conclusion),
