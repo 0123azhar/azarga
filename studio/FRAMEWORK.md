@@ -210,7 +210,8 @@ public protocol Tool {
     var params: [ToolParam] { get }                           // drive bounds; empty for raw-schema tools
     var inputSchema: JSONSchema { get }
     var hints: ToolHints { get }
-    /// Sentinel text: first line "OK: …" or "FAIL: …", at most 20 lines. Throws only for unusable arguments.
+    /// Sentinel text: first line "OK: …" or "FAIL: …". What a tool reports itself stays within 20 lines; text that it passes on, such
+    /// as a server's answer, comes whole (since 0.4.2). Throws only for unusable arguments.
     func call(_ args: JSON) throws -> String
 }
 public struct FunctionTool: Tool {
@@ -546,6 +547,9 @@ update the next-step pointer at the top and commit on its branch. Preserve the g
     `0.4.1` (2026-12-22): fixes only, no API change. MCP peers and terminal commands that stop talking, web pages that are hostile or
     broken, a ctrl-c right after a command starts, and the crash of older compilers in 0.4.0. That fix built with Xcode 16.4 and
     26.6; the later ones were built with Xcode 27.3 only. Studio pins `exact: "0.4.1"`.
+    `0.4.2` (2026-12-23): fixes only, no API change. Studio gets file tools that refuse links which hide where they lead, a cancel
+    that ends all a provider's CLI has started, arguments and file names with letters outside ASCII, keyword search in any script,
+    and captures that say when a count is unknown. Built with Xcode 27.3 only. Studio pins `exact: "0.4.2"`.
 
 ### Historical implementation notes
 

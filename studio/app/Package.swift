@@ -18,7 +18,7 @@ let package = Package(
     name: "Studio",
     platforms: [.macOS(.v14)],
     dependencies: [
-        swilchainPath.isEmpty ? .package(url: "https://github.com/0123azhar/swilchain-public.git", exact: "0.4.1") : .package(path: swilchainPath),
+        swilchainPath.isEmpty ? .package(url: "https://github.com/0123azhar/swilchain-public.git", exact: "0.4.2") : .package(path: swilchainPath),
     ],
     targets: [
         .target(name: "StudioCore", dependencies: frameworkLibraries.map { .product(name: $0, package: swilchainIdentity) }, swiftSettings: strict),
