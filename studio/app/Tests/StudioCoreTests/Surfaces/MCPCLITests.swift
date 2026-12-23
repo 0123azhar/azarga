@@ -39,12 +39,12 @@ final class MCPTests: Base {
 
     func testWholeDesktopToolsAreOwnerEnabledRoleScopedAndRedacted() throws {
         XCTAssertTrue(MCPServer.computer.isDisjoint(with: try server("engineer").toolNames))
-        Config.set("security.desktop_control.enabled", true)
+        try Config.set("security.desktop_control.enabled", true)
         XCTAssertTrue(Set(try server("engineer").toolNames).isSuperset(of: MCPServer.computer))
         XCTAssertTrue(Set(try server("qa").toolNames).isSuperset(of: MCPServer.computer))
         XCTAssertTrue(MCPServer.computer.isDisjoint(with: try server("research").toolNames))
         let engineer = try server("engineer")
-        Config.set("security.desktop_control.enabled", false) // keep this test from emitting real input
+        try Config.set("security.desktop_control.enabled", false) // keep this test from emitting real input
         _ = engineer.call("computer_type", ["text": "not-in-audit"])
         let row = try XCTUnwrap(DB.q("SELECT data FROM audit WHERE event='mcp.call' AND ref='computer_type'").last)
         let data = try XCTUnwrap(JSON.parse(row["data"].str))
@@ -324,6 +324,17 @@ final class CLITests: Base {
         XCTAssertTrue(run("status").out.contains("Add dark mode"))
         XCTAssertTrue(run("pause", "--work", String(wid)).out.contains("paused"))
         XCTAssertTrue(run("resume", "--work", String(wid)).out.contains("queued"))
+        // It said "OK: work #1: failed" and did nothing, while the window offers both for the same item.
+        try DB.workSet(wid, ["state": "failed", "attempts": 3, "last_result": "the build broke"])
+        XCTAssertTrue(run("status").out.contains("#\(wid) feature failed") && run("status").out.contains("the build broke"), run("status").out)
+        XCTAssertEqual(run("pause", "--work", String(wid)).code, 1)
+        XCTAssertEqual(run("resume", "--work", String(wid)).out, "OK: work #\(wid): queued\n")
+        XCTAssertEqual(try DB.work(wid)?["attempts"].int, 0)
+        try DB.workSet(wid, ["state": "failed"])
+        XCTAssertEqual(run("cancel", "--work", String(wid)).out, "OK: work #\(wid): cancelled\n")
+        XCTAssertEqual(run("resume", "--work", String(wid)).out, "FAIL: #\(wid) is cancelled; there is nothing to resume\n")
+        XCTAssertFalse(AppState.updateWork(wid, action: "resume")["ok"].truthy)
+        try DB.workSet(wid, ["state": "queued"])
         _ = run("pause", "--all")
         XCTAssertTrue(run("status").out.contains("ALL PAUSED"))
         _ = run("resume", "--all")
@@ -332,9 +343,42 @@ final class CLITests: Base {
         XCTAssertEqual(run("enqueue", "cli-demo").code, 1)                          // missing arguments: usage, not a crash
         XCTAssertEqual(run("nonsense").code, 1)
         XCTAssertTrue(run("help").out.contains("audit-verify"))
+        XCTAssertTrue(run("help", "folder").out.hasPrefix("OK: usage: studio folder "))
+        XCTAssertEqual(run("help", "nonsense").code, 1)
         XCTAssertEqual(run("platforms", "cli-demo", "--set", "macos").out, "OK: cli-demo builds for: macos-appstore\n")
         XCTAssertTrue(run("policy", "cli-demo", "--set", "{\"providers\": [\"claude\"]}").out.contains("\"providers\""))
         XCTAssertEqual(try DB.project("cli-demo")?["policy"]["providers"].strings, ["claude"])
+    }
+
+    // An OS was taken away before the last one was refused, and a misspelled one was dropped without a word.
+    func testPlatformsChangeTogetherOrNotAtAll() throws {
+        _ = try Projects.new("Two", platforms: ["ios", "macos-appstore"], parent: tmp, scaffold: false)
+        for (set, why) in [("windows", "unknown OS windows"), ("ios,macso", "unknown OS macso"), ("", "an app must build for at least one OS")] {
+            XCTAssertTrue(run("platforms", "two", "--set", set).out.hasPrefix("FAIL: \(why)"), run("platforms", "two", "--set", set).out)
+            XCTAssertEqual(try DB.project("two")?["platforms"].strings, ["ios", "macos-appstore"], set)
+        }
+        XCTAssertEqual(run("platforms", "two", "--set", "macos, ipados").out, "OK: two builds for: ipados, macos-appstore\n")
+    }
+
+    // These answered OK for a name that does not exist, or crashed on the number.
+    func testACommandForSomethingUnknownFails() throws {
+        for (args, why) in [("remote revoke c_nosuch", "no remote client c_nosuch"), ("trace 99", "no work #99"), ("rag --scope project:nosuch --query x", "unknown project nosuch"),
+                            ("quota-set claude_sub nosuchwin 10", "unknown window nosuchwin"), ("privacy --unprotect com.nosuch.app", "com.nosuch.app is not a protected app"),
+                            ("remote start --port 70000", "--port must be 1 to 65535"), ("remote start --port -1", "--port must be 1 to 65535"),
+                            ("notify-setup imessage", "imessage needs --to"), ("notify-setup pigeon --off", "channel must be ntfy or imessage"),
+                            ("status --project nosuch", "unknown project nosuch"), ("runs --project nosuch", "unknown project nosuch"),
+                            ("approvals --project nosuch", "unknown project nosuch"), ("diag trace 99", "no work #99"), ("diag cost 99", "no work #99"),
+                            ("connect nosuch", "studio could not be attached to 1 of 1 chat app")] {
+            let r = CLI.main(args.split(separator: " ").map(String.init))
+            XCTAssertTrue(r.code == 1 && r.out.hasPrefix("FAIL: \(why)"), "\(args): \(r.out)")
+        }
+        XCTAssertNil(try DB.one("SELECT 1 FROM audit WHERE event='remote.revoke'"))
+        XCTAssertTrue(run("notify-setup", "imessage", "--to", "+1555").out.hasPrefix("OK: imessage push on"))
+        XCTAssertEqual(run("notify-setup", "imessage", "--off").out, "OK: imessage push off\n")                   // it asked for --to
+        XCTAssertFalse(Notify.channels().contains("imessage"))
+        XCTAssertTrue(run("notify-setup", "imessage").out.hasPrefix("OK: imessage push on"))                      // the address is still known
+        XCTAssertEqual(run("notify-setup", "ntfy", "--off").out, "OK: ntfy push off\n")
+        XCTAssertTrue(Config.get("notify.ntfy.topic").s.isEmpty)                                                  // switching off sets nothing up
     }
 
     // The usage line says what an option is. A second list in the parser missed five switches, which then asked for a value.
@@ -382,6 +426,12 @@ final class CLITests: Base {
         let r = run("approve", dash(code))
         XCTAssertEqual(r.code, 0, r.out)
         XCTAssertTrue(r.out.contains("approved"))
+        for (before, after) in [("waiting_approval", "queued"), ("paused", "paused")] {      // "requeued", said of an item that stays paused
+            let w = try Projects.enqueue("demo", "release", "Ship it"), again = try XCTUnwrap(Approvals.request("demo", "upload", ["b": .int(w)], workId: w, summary: "Upload").1)
+            try DB.workSet(w, ["state": before])
+            let said = run("approve", dash(again)).out
+            XCTAssertTrue(said.contains("(work #\(w) is \(after))"), said)
+        }
     }
 
     func testUsageQuotaAuditDoctorRag() throws {
@@ -392,6 +442,15 @@ final class CLITests: Base {
         XCTAssertLessThanOrEqual(o.lines.count, CLI.maxLines + 3)
         XCTAssertTrue(run("audit-verify").out.contains("intact"))
         XCTAssertTrue(run("doctor").out.contains("no provider calls"))
+        // one comma too many put every setting back to its default, and nothing said so
+        let file = Files.join(Config.home(), "config.json"), good = Files.read(file) ?? "{}"
+        try Files.write(file, "{\"max_parallel\": 1,}")
+        let damaged = run("doctor"), line = "\(file) is not valid JSON, so every setting has its default value"
+        XCTAssertTrue(damaged.out.hasPrefix("FAIL") && damaged.out.contains(line), damaged.out)
+        XCTAssertTrue(try Diag.triage().contains { $0.level == 0 && $0.title.hasPrefix(line) })
+        XCTAssertTrue(try AppState.state()["waits"].strings.contains { $0.hasPrefix("Settings: \(line)") })
+        try Files.write(file, good)
+        XCTAssertFalse(run("doctor").out.contains(line))
         XCTAssertEqual(run("rag", "--query", "x").code, 1)
         XCTAssertEqual(run("quota-set", "bogus", "five_hour", "1").code, 1)
         XCTAssertEqual(run("waiting").code, 0)
@@ -422,7 +481,7 @@ final class ModelsTests: Base {
     func route(_ node: String = "build", _ kind: String = "build") throws -> JSON { try XCTUnwrap(Experts.route(w, node, kind).0) }
 
     func testWorkItemChoiceBeatsSpecialistAndPolicy() throws {
-        Config.set("routing.provider_nodes", ["codex": ["decide", "qa"]])
+        try Config.set("routing.provider_nodes", ["codex": ["decide", "qa"]])
         XCTAssertEqual(try route()["provider"].s, "claude")
         try Models.setSpecialist("apple_engineering", provider: "claude", model: "opus", effort: "max")
         var r = try route()
@@ -476,6 +535,18 @@ final class ModelsTests: Base {
         XCTAssertEqual(try route()["model"].s, "mystery-1")
     }
 
+    // "OK: cheap tier updated" for a model without its provider, for a tier that does not exist and for a model nobody has.
+    func testATierTakesOnlyAModelThatItsProviderLists() throws {
+        let m = OwnerMCP(), before = Config.get("providers.claude.models"), effort = Config.get("effort")
+        let wrong: [JSON] = [["tier": "cheap", "model": "opus"], ["tier": "cheap", "provider": "claude"], ["tier": "cheap"], ["tier": "nosuch", "effort": "low"],
+                             ["tier": "cheap", "provider": "claude", "model": "nosuch-model"], ["tier": "cheap", "provider": "claude", "model": "opus", "effort": "huge"]]
+        for args in wrong { XCTAssertTrue(m.call("set_tier", args).hasPrefix("FAIL"), args.dump()) }
+        XCTAssertTrue(CLI.main(["models", "tier", "claude", "cheap", "nosuch-model"]).out.hasPrefix("FAIL: claude does not list model nosuch-model"))
+        XCTAssertEqual([Config.get("providers.claude.models"), Config.get("effort")], [before, effort])
+        XCTAssertEqual(m.call("set_tier", ["tier": "cheap", "provider": "claude", "model": "opus", "effort": "high"]), "OK: cheap tier: claude uses opus, effort high")
+        XCTAssertEqual([Config.get("providers.claude.models.cheap").s, Config.get("effort.cheap").s], ["opus", "high"])
+    }
+
     func testProviderOnboardingAndRemovalAreLocalAndReversible() throws {
         try Models.removeProvider("claude")
         XCTAssertEqual(Providers.names(), ["codex"])
@@ -520,17 +591,6 @@ final class ModelsTests: Base {
         try Models.deleteProviderAndDisconnect("temporary", studio: "/bin/studio", home: tmp)
         XCTAssertFalse(Providers.allNames().contains("temporary"))
         XCTAssertTrue(Config.get("providers.temporary").isNull)
-    }
-
-    func testCompleteUninstallRefusesCustomAndLastProviders() throws {
-        let oldAuth = Providers.authChecker
-        Providers.authChecker = { _, _ in ["authenticated": true, "message": "Signed in."] }
-        defer { Providers.authChecker = oldAuth }
-        _ = try Models.addProvider("temporary", adapter: "codex", bin: "/bin/echo", models: ["a", "b", "c"])
-        XCTAssertThrowsError(try Models.uninstallProviderCompletely("temporary", studio: "/bin/studio", home: tmp))
-        try Models.removeProvider("claude")
-        try Models.removeProvider("temporary")
-        XCTAssertThrowsError(try Models.uninstallProviderCompletely("codex", studio: "/bin/studio", home: tmp))
     }
 
     func testProviderOnboardingRefusesAnInstalledButLoggedOutCLI() throws {
@@ -612,6 +672,8 @@ final class ModelsTests: Base {
         defer { Config.binOverride = nil }
         _ = try Models.onboard("gemini")
         XCTAssertTrue(Providers.names().contains("gemini"))
+        // Its command cannot say whether it is signed in. The window showed "Signed in and ready" for one that refused everything.
+        XCTAssertEqual(Providers.authenticationStatus("gemini")["checked"], false)
         let old = Providers.streamer
         defer { Providers.streamer = old }
         var command: [String] = []
@@ -652,7 +714,7 @@ final class ModelsTests: Base {
     }
 
     func testUnconfinedProviderNeverWorksOnStudioOwnCode() throws {
-        Config.set("providers.gemini", ["enabled": true, "sim": true, "adapter": "gemini", "pool": "gemini"])
+        try Config.set("providers.gemini", ["enabled": true, "sim": true, "adapter": "gemini", "pool": "gemini"])
         XCTAssertFalse(Providers.confined("gemini")); XCTAssertTrue(Providers.confined("claude")); XCTAssertTrue(Providers.confined("codex"))
         let repo = Files.join(tmp, "selfrepo")
         try Files.mkdir(Files.join(repo, "studio", "app"))
@@ -665,7 +727,7 @@ final class ModelsTests: Base {
     }
 
     func testChosenProviderThrottledWaitsWhenFailoverOff() throws {
-        Config.set("failover.enabled", false)
+        try Config.set("failover.enabled", false)
         try Models.setWork(w, provider: "claude", model: nil, effort: nil)
         try Quota.markThrottled("claude", now() + 600, "test")
         let (r, extra) = try Experts.route(w, "build", "build")

@@ -45,8 +45,27 @@ final class WorkflowTests: WorkflowBase {
         XCTAssertEqual(rs["steps"].arr.reduce(0) { $0 + $1["input"].int }, 700)
     }
 
+    /// The second opinion advised against building the idea. The app page said "finished", and the suggestions asked for a QA pass.
+    func testAnIdeaThatTheReviewRejectsIsNotShownAsBuilt() throws {
+        let no: JSON = ["data": ["decide": ["recommendation": "stop"]]]
+        try DB.kvSet("sim", ["claude": no, "codex": no])
+        let w = try Projects.enqueue(slug, "product", "Pomodoro timer", payload: ["idea": "a focus timer"])
+        try Scheduler(maxParallel: 1).drain()
+        XCTAssertEqual(Set(try steps(w).keys), ["research:0:0", "research:1:0", "decide:0"])
+        let why = "not built, because the review of its research advised against it (docs/decisions/work-\(w).md)"
+        XCTAssertEqual(try XCTUnwrap(DB.work(w))["last_result"].s, why)
+        let line = try AppState.apps()[0]["now"].s
+        XCTAssertTrue(line.hasSuffix("is finished: \(why)."), line)
+        XCTAssertEqual(try AppState.lifecycle(slug, "ios")["phase"].s, "idea")
+        // the owner has it built all the same
+        XCTAssertTrue(AppState.runStep(w, "plan")["ok"].truthy)
+        try Scheduler(maxParallel: 1).drain()
+        XCTAssertEqual(try XCTUnwrap(DB.work(w))["last_result"].s, "done")
+        XCTAssertNotEqual(try AppState.lifecycle(slug, "ios")["phase"].s, "idea")
+    }
+
     func testTokenBudgetBlocksFurtherSteps() throws {
-        Config.set("work_token_budget", 100)                 // the Sim spends 150 fresh tokens per step
+        try Config.set("work_token_budget", 100)                 // the Sim spends 150 fresh tokens per step
         try DB.kvSet("sim_checks", ["fail", "pass", "pass"])
         let w = try Projects.enqueue(slug, "fix", "Fix crash")
         XCTAssertThrowsError(try Workflow.run(w)) { e in     // the block names the open problem and the spend, not only the cap
@@ -55,12 +74,12 @@ final class WorkflowTests: WorkflowBase {
             }
         }
         XCTAssertEqual(try count("SELECT COUNT(*) n FROM steps WHERE work_id=? AND tokens != '{}'", w), 1)
-        Config.set("work_token_budget", 0)                   // no cap: the same item now finishes
+        try Config.set("work_token_budget", 0)                   // no cap: the same item now finishes
         XCTAssertNoThrow(try Workflow.run(w))
     }
 
     func testWorkBudgetFromOwnerToolOverridesDefault() throws {
-        Config.set("work_token_budget", 0)                   // default: no cap; the owner caps this one item
+        try Config.set("work_token_budget", 0)                   // default: no cap; the owner caps this one item
         try DB.kvSet("sim_checks", ["fail", "pass", "pass"])
         let w = try Projects.enqueue(slug, "fix", "Fix crash"), owner = OwnerMCP()
         XCTAssertTrue(owner.call("set_token_limit", ["work": .int(w), "value": 100]).hasPrefix("OK: work #\(w) budget 100"))
@@ -73,7 +92,7 @@ final class WorkflowTests: WorkflowBase {
     }
 
     func testTokenBudgetForecastsRepeatRounds() throws {
-        Config.set("work_token_budget", 400)                 // build 150 + debug 150 fit; a second 150 debug round would not
+        try Config.set("work_token_budget", 400)                 // build 150 + debug 150 fit; a second 150 debug round would not
         try DB.kvSet("sim_checks", .array(Array(repeating: "fail", count: 6)))
         let w = try Projects.enqueue(slug, "fix", "Fix crash")
         XCTAssertThrowsError(try Workflow.run(w)) { e in
@@ -84,7 +103,7 @@ final class WorkflowTests: WorkflowBase {
     }
 
     func testTokenBudgetStillRunsQAOnPaidWork() throws {
-        Config.set("work_token_budget", 100)                 // build overspends, but its passing work still gets its QA verdict
+        try Config.set("work_token_budget", 100)                 // build overspends, but its passing work still gets its QA verdict
         let w = try Projects.enqueue(slug, "fix", "Fix crash")
         XCTAssertNoThrow(try Workflow.run(w))
         XCTAssertNotNil(try steps(w)["qa:0"])
@@ -245,11 +264,11 @@ final class WorkflowTests: WorkflowBase {
     }
 
     func testConnectedAppleAccountStillUsesDryRun() throws {
-        Config.set("workflow.release_service", "")
+        try Config.set("workflow.release_service", "")
         let key = Files.join(tmp, "AuthKey_DEFERRED.p8")
         try Files.write(key, "not used while upload is deferred")
-        Config.set("apple.asc", ["key_id": "DEFERRED", "issuer_id": "issuer", "key_path": J(key)])
-        Config.set("apple.team_id", "TEAM123456")
+        try Config.set("apple.asc", ["key_id": "DEFERRED", "issuer_id": "issuer", "key_path": J(key)])
+        try Config.set("apple.team_id", "TEAM123456")
         try DB.x("UPDATE projects SET policy=? WHERE slug=?", "{\"release\": {\"mode\": \"submit\"}}", slug)
         let w = try Projects.enqueue(slug, "release", "Dry-run 1.0", payload: ["version": "1.0", "build": "4"])
         _ = awaitApproval(w)
@@ -515,6 +534,71 @@ final class WorkflowTests: WorkflowBase {
         XCTAssertFalse(AppState.runStep(w, "nonsense")["ok"].truthy)
     }
 
+    // The request was about the earlier result. An owner who approved it afterwards released a build that nobody had asked them about.
+    func testAStepThatRunsAgainWithdrawsTheRequestForTheEarlierResult() throws {
+        for (step, state) in [("build", "expired"), ("release", "approved")] {
+            let w = try Projects.enqueue(slug, "release", "Ship it"), id = try Approvals.request(slug, "upload", ["n": .int(w)], workId: w, summary: "Upload").0
+            try DB.x("UPDATE approvals SET state='approved' WHERE id=?", id)
+            try Workflow.save(w, "gate", ["work_id": .int(w), "project": J(slug), "gate_approval": J(id), "approval": ["id": J(id), "state": "approved"]])
+            XCTAssertTrue(AppState.runStep(w, step)["ok"].truthy)
+            XCTAssertEqual(try DB.one("SELECT state FROM approvals WHERE id=?", id)?["state"].s, state, step)
+            let st = JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", w)?["state"].str) ?? [:]
+            XCTAssertEqual([st["gate_approval"].s, st["approval"]["id"].s], step == "release" ? [id, id] : ["", ""], step)
+        }
+    }
+
+    // Paused, but its run was still ending: the run then wrote its own checkpoint over the chosen step.
+    func testAStepIsNotChosenWhileTheRunOfAPausedItemIsStillEnding() throws {
+        let w = try Projects.enqueue(slug, "feature", "Add stats"), s = Scheduler(maxParallel: 1)
+        try Workflow.save(w, "verify", ["work_id": .int(w), "project": J(slug)])
+        try DB.workSet(w, ["state": "paused"])
+        try s.lock()
+        defer { s.unlock() }
+        XCTAssertTrue(try DB.leaseAcquire("repo:\(slug)", "work:\(w)"))
+        let r = AppState.runStep(w, "build")
+        XCTAssertFalse(r["ok"].truthy)
+        XCTAssertTrue(r["message"].s.contains("still finishing its step"), r["message"].s)
+        XCTAssertEqual(try DB.one("SELECT next FROM wf WHERE work_id=?", w)?["next"].s, "verify")
+        try DB.leaseRelease("repo:\(slug)", "work:\(w)")
+        XCTAssertTrue(AppState.runStep(w, "build")["ok"].truthy)
+    }
+
+    /// How often an agent really ran for each of these steps.
+    private func agentRuns(_ w: Int, _ nodes: String...) throws -> [Int] {
+        try nodes.map { try count("SELECT COUNT(*) n FROM audit WHERE event='agent.start' AND work_id=? AND json_extract(data,'$.node')=?", w, $0) }
+    }
+
+    /// The window offers "Run this step" for every step that an item skipped, so a step can start without what an earlier one makes. Deciding
+    /// without research crashed the scheduler, and so did every later start of it.
+    func testAStepWithoutItsInputStartsWithTheStepThatMakesIt() throws {
+        let w = try Projects.enqueue(slug, "feature", "Add stats")
+        try Workflow.run(w)
+        XCTAssertTrue(AppState.runStep(w, "decide")["ok"].truthy)
+        XCTAssertEqual(try Workflow.run(w)["decision"]["status"].s, "accepted")
+        XCTAssertEqual(try agentRuns(w, "research:0", "decide", "plan", "build", "qa"), [1, 1, 1, 2, 2])
+        for step in ["gate", "release"] {
+            let f = try Projects.enqueue(slug, "feature", "Skipped \(step)")
+            try Workflow.run(f)
+            XCTAssertTrue(AppState.runStep(f, step)["ok"].truthy)
+            XCTAssertEqual(try Workflow.run(f)["approval"]["state"].s, "not-requested", step)
+            XCTAssertEqual(try agentRuns(f, "package", "build"), [1, 1], step)
+        }
+    }
+
+    /// The steps after the chosen one took over the results of the earlier run: the item ended as proven, although nobody had built the new
+    /// plan and QA had not looked at it.
+    func testRunStepDoesThatStepAndTheOnesAfterItAgain() throws {
+        let w = try Projects.enqueue(slug, "feature", "Add stats", payload: ["plan": true])
+        try Workflow.run(w)
+        XCTAssertEqual(try agentRuns(w, "plan", "build", "qa"), [1, 1, 1])
+        for (n, step) in ["plan", "build"].enumerated() {
+            XCTAssertTrue(AppState.runStep(w, step)["ok"].truthy)
+            try Workflow.run(w)
+            XCTAssertEqual(try agentRuns(w, "plan", "build", "qa"), [2, n + 2, n + 2], step)
+        }
+        XCTAssertEqual(try count("SELECT COUNT(*) n FROM steps WHERE work_id=? AND state='done'", w), 8, "the earlier runs stay in the history")
+    }
+
     /// A debug step that reports no fix summary did not fix anything.
     func testDebugWithEmptySummaryCountsAsFailed() throws {
         let bug: JSON = ["severity": "P1", "title": "Stale request", "detail": "d", "file": "App/W.swift", "kind": "defect", "explains_report": true]
@@ -548,7 +632,8 @@ final class WorkflowTests: WorkflowBase {
         XCTAssertFalse(out["package"].isNull)
         let w2 = try Projects.enqueue(slug, "qa", "QA only")
         assertBlocked(w2)
-        XCTAssertEqual(try count("SELECT COUNT(*) n FROM notifications WHERE subject='QA findings need you'"), 2)
+        // the package run went on, so only this message tells the owner; the other item stopped, and "Blocked: needs you" says so at once
+        XCTAssertEqual(try count("SELECT COUNT(*) n FROM notifications WHERE subject='QA findings need you'"), 1)
     }
 }
 
@@ -561,6 +646,7 @@ final class CommandChecksTests: GitEnvBase {
         p = try Projects.new("Tool Kit", platforms: ["python"], parent: tmp, scaffold: false)
         try fresh("claude_sub", 10)
         try fresh("codex_sub", 5)
+        XCTAssertEqual(try Projects.enqueue(p["slug"].s, "fix", "Fix the export"), 1)     // the item that the checks here run for
     }
 
     func policy(_ pol: JSON) throws -> JSON {
@@ -589,7 +675,7 @@ final class CommandChecksTests: GitEnvBase {
     }
 
     func testXcodeWatchReportsProgressAndKillsAStall() throws {
-        Config.set("xcode_stall_s", 1)
+        try Config.set("xcode_stall_s", 1)
         let log = Files.join(tmp, "x.log")
         let sh = "echo \"Test Case '-[A testOk]' passed (0.1 seconds).\"; echo \"Test Case '-[A testAlarm]' failed (0.2 seconds).\"; sleep 30"
         let (r, hung) = XcodeWatch.run(["/bin/sh", "-c", sh], cwd: tmp, workId: 1, label: "Xcode test macos", log: log)
@@ -599,7 +685,7 @@ final class CommandChecksTests: GitEnvBase {
         XCTAssertTrue(Files.read(log)?.contains("testOk") == true)                 // the log fills while it runs
         let a = Activity.tail(1)
         for s in ["▶︎ Xcode test macos started", "✗ Test Case '-[A testAlarm]' failed", "1 passed, 1 failed", "⚠︎ hung"] { XCTAssertTrue(a.contains(s), a) }
-        Config.set("xcode_stall_s", 0)                                             // off: a quick run just finishes
+        try Config.set("xcode_stall_s", 0)                                             // off: a quick run just finishes
         let (ok, none) = XcodeWatch.run(["/bin/sh", "-c", "echo done"], cwd: tmp, workId: nil, label: "x", log: log)
         XCTAssertTrue(ok.ok && none == nil && ok.text == "done\n")
     }
@@ -651,7 +737,7 @@ final class CommandChecksTests: GitEnvBase {
 }
 
 final class SmallFixTests: WorkflowBase {
-    override func setUpWithError() throws { try super.setUpWithError(); Config.set("small_fix.enabled", true) }
+    override func setUpWithError() throws { try super.setUpWithError(); try Config.set("small_fix.enabled", true) }
 
     func testSmallFixRunsOneAgentAndNoPlanOrQA() throws {
         try DB.kvSet("sim_checks", ["pass"])
@@ -661,6 +747,9 @@ final class SmallFixTests: WorkflowBase {
         XCTAssertEqual(Array(try steps(w).keys), ["quick_fix:0"])
         XCTAssertEqual(try DB.one("SELECT effort FROM steps WHERE work_id=?", w)?["effort"].s, "medium")
         XCTAssertTrue(Git.run(p["workdir"].s, "log", "--format=%s").contains("fix: Split the start button"))
+        let proof = CLI.main(["proof", "\(w)"])                               // it said FAIL: a QA that never comes was missing
+        XCTAssertEqual(proof.code, 0, proof.out)
+        XCTAssertTrue(proof.out.contains("proven by the studio's checks") && !proof.out.contains("missing"), proof.out)
     }
 
     func testQuickFixChecksTheOwnersExplicitCriterionAtTheCommittedRevision() throws {
@@ -692,7 +781,7 @@ final class SmallFixTests: WorkflowBase {
         XCTAssertFalse(Workflow.smallFix(w(String(repeating: "x", count: 700))).ok)
         XCTAssertFalse(Workflow.smallFix(w("Fix typo", ["pipeline": "full"])).ok)
         XCTAssertFalse(Workflow.smallFix(w("Fix playback", ["pipeline": "small", "acceptance": "The alarm rings on time"])).ok)
-        Config.set("small_fix.enabled", false)
+        try Config.set("small_fix.enabled", false)
         XCTAssertFalse(Workflow.smallFix(w("Fix typo")).ok)
         XCTAssertTrue(Workflow.smallFix(w(String(repeating: "x", count: 700), ["pipeline": "small"])).ok)
         XCTAssertTrue(try Diag.triage().contains { $0.title.hasPrefix("Small-fix routing: off") && $0.detail == [Workflow.smallFixRule] })

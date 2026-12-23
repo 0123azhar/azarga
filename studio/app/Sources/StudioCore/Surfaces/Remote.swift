@@ -51,9 +51,9 @@ public enum Remote {
         }.sorted { $0["created"].dbl < $1["created"].dbl }
         return ["running": .bool(running), "url": J(running ? s["base"].s : ""), "mcp_url": J(running && !s["base"].s.isEmpty ? s["base"].s + "/mcp" : ""),
                 "agent_card_url": J(running && !s["base"].s.isEmpty ? s["base"].s + "/.well-known/agent-card.json" : ""),
-                "pending": .array(s["pending"].obj.values.map { ["code": $0["pair"], "client": J(s["clients"][$0["client"].s]["name"].str ?? "a chat app"),
+                "pending": .array(s["pending"].obj.values.map { ["code": $0["code"], "client": J(s["clients"][$0["client"].s]["name"].str ?? "a chat app"),
                                                                  "expires": $0["exp"]] }),
-                "clients": .array(clients), "tunnel": J(s["tunnel"].str ?? "quick"),
+                "clients": .array(clients), "tunnel": J(s["tunnel"].str ?? "quick"), "ended": J(running ? "" : s["ended"].s),
                 "cloudflared": J(cloudflared() ?? "")]
     }
 
@@ -66,9 +66,11 @@ public enum Remote {
         return kill(pid, SIGTERM) == 0
     }
 
-    /// Revoke one client's tokens (and forget it), or every client. Throws when that could not be stored: access is then unchanged.
+    /// Revoke one client's tokens (and forget it), or every client. Throws when that client is unknown or the change could not be stored:
+    /// access is then unchanged.
     public static func revoke(_ client: String?) throws {
         try change { s in
+            if let client, s["clients"].obj[client] == nil { throw StudioError.value("no remote client \(client) (`studio remote status` lists them)") }
             let drop: (JSON) -> Bool = { client == nil || $0["client"].s == client }
             for k in ["tokens", "codes", "pending"] { s[k] = .object(s[k].obj.filter { !drop($0.value) }) }
             s["clients"] = .object(s["clients"].obj.filter { client != nil && $0.key != client })
@@ -199,13 +201,22 @@ public enum Remote {
             }
             if s["pending"].obj.count >= 10 { return .html(page("Too many sign-ins", "<p>Several sign-ins are already waiting. Try again in a few minutes.</p>"), 429) }
             let login = "l_" + randomHex(16), code = pairCode()
-            s["pending"][login] = ["client": J(cid), "redirect_uri": J(uri), "challenge": J(ch), "state": J(q["state"] ?? ""), "pair": J(code),
+            s["pending"][login] = ["client": J(cid), "redirect_uri": J(uri), "challenge": J(ch), "state": J(q["state"] ?? ""), "code": J(code),
                                    "tries": 0, "exp": .double(now() + loginTTL)]
             shown = (code, c["name"].s)
-            return .html(codeForm(login, c["name"].s, ""))
+            return codePage(login, c["name"].s)
         }
         if let shown, page.status == 200 { announce(shown.code, shown.client) }     // slow, so outside the transaction
         return page
+    }
+
+    /// The page with the code form. Browsers hold the redirect that answers a form, and the ones after it, to the page's `form-action`:
+    /// with 'self' alone Chrome and Safari stayed on this page after the right code. So it lets through what `register` accepts.
+    static func codePage(_ login: String, _ client: String, _ err: String = "") -> Response {
+        var r = Response.html(codeForm(login, client, err), err.isEmpty ? 200 : 403)
+        r.headers["Content-Security-Policy"] = r.headers["Content-Security-Policy"]?
+            .replacingOccurrences(of: "form-action 'self'", with: "form-action 'self' https: http://localhost:* http://127.0.0.1:*")
+        return r
     }
 
     static func codeForm(_ login: String, _ client: String, _ err: String) -> String {
@@ -242,13 +253,13 @@ public enum Remote {
                 return .redirect(addParams(uri, [("error", "access_denied"), ("state", state)]))
             }
             if s["fails"].arr.count >= 20 { return .html(page("Too many attempts", "<p>Sign-in is locked for an hour. Try again later.</p>"), 429) }
-            guard let code = f["code"], sameDigest(code, p["pair"].s) else {
+            guard let code = f["code"], sameDigest(code, p["code"].s) else {
                 p["tries"] = .int(p["tries"].int + 1)
                 s["fails"] = J(s["fails"].arr + [.double(now())])
                 if p["tries"].int >= 5 { s["pending"] = .object(s["pending"].obj.filter { $0.key != login }) } else { s["pending"][login] = p }
                 _ = try? DB.audit("remote.signin_failed", ["client": p["client"]])
                 return p["tries"].int >= 5 ? .html(page("Sign-in failed", "<p>Too many wrong codes. Start the connection again from ChatGPT.</p>"), 403)
-                    : .html(codeForm(login, client, "That code is not right. \(5 - p["tries"].int) tries left."), 403)
+                    : codePage(login, client, "That code is not right. \(5 - p["tries"].int) tries left.")
             }
             s["pending"] = .object(s["pending"].obj.filter { $0.key != login })
             let auth = randomHex(24)
@@ -332,7 +343,7 @@ public enum Remote {
     static func api(_ r: Request, mcp: OwnerMCP, action: String?) -> Response {
         if action == nil {
             guard r.method == "GET" else { return Response(status: 405, headers: ["Allow": "GET"], body: Data()) }
-            do { return .json(try AppState.state()) } catch { return .json(["error": "state unavailable"], 500) }
+            do { return .json(withoutCodes(try AppState.state())) } catch { return .json(["error": "state unavailable"], 500) }
         }
         if action == "" {
             guard r.method == "GET" else { return Response(status: 405, headers: ["Allow": "GET"], body: Data()) }
@@ -345,22 +356,44 @@ public enum Remote {
         return .json(["ok": .bool(output.hasPrefix("OK")), "output": J(output)], output.hasPrefix("OK") ? 200 : 400)
     }
 
+    /// The app's state without the codes that let another app or a phone in: only the Mac shows those.
+    static func withoutCodes(_ state: JSON) -> JSON {
+        var s = state
+        s["remote"]["pending"] = .array(s["remote"]["pending"].arr.map { var p = $0; p["code"] = ""; return p })
+        s["chat"]["pair_code"] = ""
+        return s
+    }
+
     // ---------------------------------------------------------------- server + tunnel
 
     public static func cloudflared() -> String? {
         ["/opt/homebrew/bin/cloudflared", "/usr/local/bin/cloudflared"].first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
-    /// Serve on 127.0.0.1:port and open the tunnel; blocks until SIGTERM/SIGINT. Prints the public URL when known.
+    /// Serve on 127.0.0.1:port and open the tunnel; blocks until SIGTERM/SIGINT. Prints the public URL when known. Why it could not start, or
+    /// ended by itself, stays in `status()`: the window starts it in the background, where nobody sees what it prints.
     public static func run(port: UInt16 = defaultPort, tunnel: String? = nil, hostname: String? = nil, log: @escaping (String) -> Void = { print($0) }) throws {
-        guard let cf = cloudflared() else { throw StudioError.value("cloudflared is not installed: run `brew install cloudflared`") }
-        if (tunnel == nil) != (hostname == nil) { throw StudioError.value("a named tunnel needs both --tunnel and --hostname") }
         let st = try status()
         if st["running"].truthy { throw StudioError.value("remote access is already running (\(st["url"].s))") }
+        do { try start(port: port, tunnel: tunnel, hostname: hostname, log: log) } catch { ended("\(error)"); throw error }
+    }
+
+    /// This process does not serve remote access any more: because of `why`, or "" when the owner stopped it.
+    private static func ended(_ why: String) {
+        _ = try? change { s in
+            if s["pid"].int == Int(getpid()) { s["pid"] = 0; s["base"] = "" }
+            s["ended"] = J(why)
+        }
+    }
+
+    private static func start(port: UInt16, tunnel: String?, hostname: String?, log: @escaping (String) -> Void) throws {
+        guard let cf = cloudflared() else { throw StudioError.value("cloudflared is not installed: run `brew install cloudflared`") }
+        if (tunnel == nil) != (hostname == nil) { throw StudioError.value("a named tunnel needs both --tunnel and --hostname") }
         try change { s in
             StoredProcess.remember(getpid(), in: &s)
             s["base"] = J(hostname.map { "https://\($0)" } ?? "")
             s["tunnel"] = J(tunnel ?? "quick")
+            s["ended"] = ""
         }
 
         let q = DispatchQueue(label: "studio-remote")
@@ -370,21 +403,21 @@ public enum Remote {
         do {
             listener = try HTTPServer.listen(port: port, queue: q) { req in serve(req, mcp: mcp) }
         } catch {
-            _ = try? change { s in s["pid"] = 0; s["base"] = "" }
-            throw StudioError.value("cannot listen on 127.0.0.1:\(port): \(error); try --port N")
+            throw StudioError.value("cannot listen on 127.0.0.1:\(port): \(error); try `studio remote start --port N`")
         }
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: cf)
         proc.arguments = tunnel.map { ["tunnel", "--no-autoupdate", "run", "--url", "http://127.0.0.1:\(port)", $0] }
             ?? ["tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:\(port)"]
-        let pipe = Pipe()
+        let pipe = Pipe(), said = LastLine()
         proc.standardError = pipe
         proc.standardOutput = pipe
         pipe.fileHandleForReading.readabilityHandler = { fh in
             let data = fh.availableData
             if data.isEmpty { fh.readabilityHandler = nil; try? fh.close(); return }  // EOF: stop spinning, release the fd
             let text = String(decoding: data, as: UTF8.self)
+            said.read(text)
             if hostname == nil, let r = text.range(of: #"https://[a-z0-9-]+\.trycloudflare\.com"#, options: .regularExpression) {
                 let url = String(text[r])
                 q.async { publish(url, log: log) }
@@ -394,23 +427,42 @@ public enum Remote {
         if let h = hostname { log("OK: studio reachable at https://\(h)/mcp") }
         _ = try? DB.audit("remote.start", ["tunnel": J(tunnel ?? "quick"), "port": .int(Int(port))])
 
-        let stop: () -> Void = {
+        func stop(_ why: String) {
             proc.terminate()
             listener.cancel()
-            _ = try? change { s in if s["pid"].int == Int(getpid()) { s["pid"] = 0; s["base"] = "" } }
-            _ = try? DB.audit("remote.stop")
-            exit(0)
+            ended(why)
+            _ = try? DB.audit("remote.stop", why.isEmpty ? [:] : ["why": J(why)])
+            exit(why.isEmpty ? 0 : 1)
         }
         var sources: [DispatchSourceSignal] = []
         for sig in [SIGTERM, SIGINT, SIGHUP] {
             signal(sig, SIG_IGN)
             let src = DispatchSource.makeSignalSource(signal: sig, queue: q)
-            src.setEventHandler(handler: stop)
+            src.setEventHandler { stop("") }
             src.resume()
             sources.append(src)
         }
-        proc.terminationHandler = { p in q.async { log("FAIL: cloudflared stopped (exit \(p.terminationStatus))"); stop() } }
+        proc.terminationHandler = { p in
+            q.asyncAfter(deadline: .now() + 0.3) {               // what it said last may still be on its way
+                let why = "cloudflared stopped (exit \(p.terminationStatus))" + (said.text.isEmpty ? "" : ": \(said.text)")
+                log("FAIL: \(why)")
+                stop(why)
+            }
+        }
         withExtendedLifetime(sources) { dispatchMain() }
+    }
+}
+
+/// The last thing a program said that was not just information: usually why it ended.
+final class LastLine {
+    private let lock = NSLock()
+    private var line = ""
+    var text: String { lock.lock(); defer { lock.unlock() }; return line }
+
+    func read(_ chunk: String) {
+        guard let l = chunk.components(separatedBy: "\n").map(\.trimmed).last(where: { !$0.isEmpty && !$0.contains(" INF ") }) else { return }
+        lock.lock(); defer { lock.unlock() }
+        line = l.replacingOccurrences(of: #"^\S+Z (ERR|WRN|FTL) "#, with: "", options: .regularExpression).cut(300)
     }
 }
 

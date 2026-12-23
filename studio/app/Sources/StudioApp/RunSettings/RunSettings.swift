@@ -63,7 +63,7 @@ struct RunSettings: View {
                                 Text(p["name"].s).font(.caption.weight(.semibold)).foregroundStyle(Theme.muted)
                                 ForEach(m["tiers"].strings, id: \.self) { tier in
                                     Setting(label: tier.capitalized) {
-                                        Choice(label: "", value: p["tiers"][tier].s, options: p["models"].strings) { v in
+                                        Choice(label: "\(p["name"].s) \(tier) model", value: p["tiers"][tier].s, options: p["models"].strings) { v in
                                             store.act { AppState.change("\(p["name"].s) \(tier) model is \(v)") { try Models.setTier(p["name"].s, tier, v) } }
                                         }
                                     }
@@ -107,15 +107,15 @@ struct ReliabilitySettings: View {
     }
     func flag(_ label: String, _ key: String) -> some View {
         Setting(label: label) {
-            Toggle("", isOn: Binding(get: { Config.get(key).truthy }, set: { v in
-                store.act { AppState.change("\(label): \(v ? "on" : "off")") { Config.set(key, .bool(v)) } }; tick += 1
+            Toggle(label, isOn: Binding(get: { Config.get(key).truthy }, set: { v in
+                store.act { AppState.change("\(label): \(v ? "on" : "off")") { try Config.set(key, .bool(v)) } }; tick += 1
             })).labelsHidden().toggleStyle(.switch)
         }
     }
     func number(_ label: String, _ key: String, _ opts: [String]) -> some View {
         Setting(label: label) {
-            Choice(label: "", value: String(Config.get(key).int), options: opts) { v in
-                store.act { AppState.change("\(label): \(v)") { Config.set(key, .int(Int(v) ?? 0)) } }; tick += 1
+            Choice(label: label, value: String(Config.get(key).int), options: opts) { v in
+                store.act { AppState.change("\(label): \(v)") { try Config.set(key, .int(Int(v) ?? 0)) } }; tick += 1
             }
         }
     }
@@ -128,7 +128,7 @@ struct ProfilePicker: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Token profile").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
-            Picker("", selection: Binding(get: { m["profile"].s }, set: { v in
+            Picker("Token profile", selection: Binding(get: { m["profile"].s }, set: { v in
                 if !v.isEmpty, v != m["profile"].s { store.act { AppState.change("Token profile: \(v)") { try Models.setProfile(v) } } }
             })) {
                 ForEach(m["profiles"].strings, id: \.self) { Text($0.capitalized).tag($0) }
@@ -136,7 +136,7 @@ struct ProfilePicker: View {
             Text(["efficiency": "Fewest tokens: research, planning, QA and release on the cheap model, engineering on standard; lower effort, 2 debug rounds, 1 lesson per prompt.",
                   "balanced": "Default: research and release on the cheap model, planning, engineering and QA on standard; 3 debug rounds, 3 lessons per prompt.",
                   "performance": "Best results: planning and engineering on the deep model, research, QA and release on standard; higher effort, 4 debug rounds, 5 lessons per prompt."][m["profile"].s]
-                 ?? "Custom: an effort, or a specialist's model or effort, was set by hand. Picking a profile resets those; provider choices and per-app or per-OS settings are kept.")
+                 ?? "Custom: an effort, a specialist's model or effort, the debug rounds or the lessons per prompt were set by hand. Picking a profile resets those; provider choices and per-app or per-OS settings are kept.")
                 .font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -174,7 +174,8 @@ struct LimitSlider: View {
                 let n = Int(v)
                 if n != limit["value"].int { store.act { AppState.change("\(limit["label"].s): \(limitText(key, n))") { try Models.setLimit(key, n) } } }
                 value = nil
-            }.help(limit["unit"].s)
+            }
+            .help(limit["unit"].s).accessibilityLabel(limit["label"].s).accessibilityValue(limitText(key, Int(now)))
         }
     }
 }
@@ -194,6 +195,7 @@ struct WorkBudget: View {
         Button { value = Double(cap); shown = true } label: {
             Image(systemName: own == nil ? "gauge.with.dots.needle.33percent" : "gauge.with.dots.needle.67percent")
         }
+        .accessibilityLabel("Token budget of #\(id)")
         .buttonStyle(.borderless).foregroundStyle(own == nil ? Theme.muted : Theme.accent)
         .help("Token budget: \(fmtTokens(fresh)) of \(cap == 0 ? "no cap" : fmtTokens(cap)) fresh tokens spent" + (own == nil ? " (default)" : " (set for this item)"))
         .popover(isPresented: $shown) {
@@ -204,6 +206,7 @@ struct WorkBudget: View {
                     Text(limitText("work_token_budget", Int(value))).monospacedDigit()
                 }
                 Slider(value: $value, in: Double(limit["min"].int)...Double(max(limit["max"].int, cap)), step: Double(limit["step"].int))
+                    .accessibilityLabel("Budget for #\(id)").accessibilityValue(limitText("work_token_budget", Int(value)))
                 Text("Spent \(fmtTokens(fresh)) fresh tokens. Default for all work: \(limitText("work_token_budget", def)). A budget-blocked item continues when resumed.")
                     .font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                 HStack {

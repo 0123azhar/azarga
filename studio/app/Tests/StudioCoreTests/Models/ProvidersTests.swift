@@ -19,7 +19,7 @@ final class ProvidersTests: Base {
         Config.binOverride = { "/bin/\($0)" }
         rl = CODEX_RL
         Quota.rpc = { [unowned self] calls, _ in calls.count == 2 ? [["account": ["planType": "plus"]], rl] : [rl] }
-        Config.set("usage_fallback.codex", "always")                         // no Keychain in tests: post-run reads use the app-server
+        try Config.set("usage_fallback.codex", "always")                         // no Keychain in tests: post-run reads use the app-server
     }
 
     override func tearDownWithError() throws {

@@ -35,8 +35,8 @@ final class RouterTests: Base {
     }
 
     func testLearnedRoutingIgnoresUnrelatedBuckets() throws {
-        Config.set("learn.routing.min_samples", 4)
-        Config.set("learn.routing.min_support", 3)
+        try Config.set("learn.routing.min_samples", 4)
+        try Config.set("learn.routing.min_support", 3)
         let w = try project()
         try fresh("claude_sub", 10)
         try fresh("codex_sub", 60)
@@ -66,7 +66,7 @@ final class RoutingPolicyTests: Base {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        Config.set("routing.provider_nodes", ["codex": ["decide", "qa"]])
+        try Config.set("routing.provider_nodes", ["codex": ["decide", "qa"]])
         w = try project()
         try fresh("claude_sub", 70)                  // codex has far more headroom, so only policy keeps it off other steps
         try fresh("codex_sub", 5)
@@ -90,7 +90,7 @@ final class RoutingPolicyTests: Base {
     }
 
     func testTierOverride() throws {
-        Config.set("routing.tiers", ["market_research": "cheap"])
+        try Config.set("routing.tiers", ["market_research": "cheap"])
         let r = try XCTUnwrap(Experts.route(w, "research:0", "research").0)
         XCTAssertEqual(r["tier"].s, "cheap"); XCTAssertEqual(r["model"].s, "haiku")
         let inputs = JSON.parse(try DB.one("SELECT inputs FROM routing WHERE id=?", r["id"])!["inputs"].str)!
@@ -126,7 +126,7 @@ final class RoutingPolicyTests: Base {
         XCTAssertEqual(Models.profile(), "balanced")
         XCTAssertEqual(Config.get("routing.specialists")["qa_debug"], ["provider": J(p)])
         try Models.setSpecialist("qa_debug", provider: nil, model: nil, effort: nil)
-        Config.set("routing.tiers.qa_debug", "deep")
+        try Config.set("routing.tiers.qa_debug", "deep")
         XCTAssertEqual(Models.profile(), "")                                                       // so is a tier set by hand
     }
 

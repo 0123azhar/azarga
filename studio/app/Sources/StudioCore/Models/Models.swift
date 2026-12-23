@@ -119,7 +119,8 @@ public enum Models {
             out["provider"] = p
         }
         if let m = m {
-            if p == nil, owner(of: m) == nil { throw StudioError.value("no provider lists model \(m); name the provider too, or add it with `studio models add`") }
+            if let p { try check(model: m, of: p) }
+            else if owner(of: m) == nil { throw StudioError.value("no provider lists model \(m); add it with `studio models add PROVIDER MODEL`") }
             out["model"] = m
         }
         if let e = e {
@@ -129,17 +130,29 @@ public enum Models {
         return out
     }
 
+    static func check(tier: String) throws {
+        guard tiers.contains(tier) else { throw StudioError.value("tier must be one of \(tiers.joined(separator: ", "))") }
+    }
+
+    /// The model must be one the provider lists: a misspelled one would fail every run that it was chosen for.
+    private static func check(model: String, of provider: String) throws {
+        guard known(provider).contains(model) else {
+            throw StudioError.value("\(provider) does not list model \(model) (have: \(known(provider).joined(separator: ", "))); add it with `studio models add \(provider) MODEL`")
+        }
+    }
+
     public static func setTier(_ provider: String, _ tier: String, _ model: String) throws {
         try check(provider: provider)
-        guard tiers.contains(tier), !model.isEmpty else { throw StudioError.value("tier must be one of \(tiers.joined(separator: ", ")) and the model not empty") }
-        Config.set("providers.\(provider).models.\(tier)", J(model))
+        try check(tier: tier)
+        try check(model: model, of: provider)
+        try Config.set("providers.\(provider).models.\(tier)", J(model))
         try DB.audit("models.tier", ["provider": J(provider), "tier": J(tier), "model": J(model)])
     }
 
     public static func setTierEffort(_ tier: String, _ effort: String) throws {
-        guard tiers.contains(tier) else { throw StudioError.value("tier must be one of \(tiers.joined(separator: ", "))") }
+        try check(tier: tier)
         try check(effort: effort)
-        Config.set("effort.\(tier)", J(effort))
+        try Config.set("effort.\(tier)", J(effort))
         try DB.audit("models.effort", ["tier": J(tier), "effort": J(effort)])
     }
 
@@ -168,29 +181,29 @@ public enum Models {
 
     public static func setProfile(_ name: String) throws {
         guard let v = profileValues[name] else { throw StudioError.value("profile must be one of \(profiles.joined(separator: ", "))") }
-        for (t, e) in zip(tiers, v.efforts) { Config.set("effort.\(t)", J(e)) }
-        Config.set("debug_rounds", .int(v.debugRounds))
-        Config.set("lessons.k", .int(v.lessons))
+        for (t, e) in zip(tiers, v.efforts) { try Config.set("effort.\(t)", J(e)) }
+        try Config.set("debug_rounds", .int(v.debugRounds))
+        try Config.set("lessons.k", .int(v.lessons))
         var t = Config.get("routing.tiers").obj
         for s in Experts.builtInSpecialists { t[s.name] = J(profileTiers[name]![s.mcp] ?? s.tier) }
-        Config.set("routing.tiers", .object(t))
+        try Config.set("routing.tiers", .object(t))
         var pins = Config.get("routing.specialists").obj         // model and effort now come from the profile; the provider choice stays
         for (n, p) in pins { if p["provider"].s.isEmpty { pins.removeValue(forKey: n) } else { pins[n] = ["provider": p["provider"]] } }
-        Config.set("routing.specialists", .object(pins))
+        try Config.set("routing.specialists", .object(pins))
         try DB.audit("models.profile", ["profile": J(name)])
     }
 
     public static func add(_ provider: String, _ model: String) throws {
         try check(provider: provider)
         guard !model.isEmpty else { throw StudioError.value("model name is empty") }
-        Config.set("providers.\(provider).model_list", J(known(provider) + (known(provider).contains(model) ? [] : [model])))
+        try Config.set("providers.\(provider).model_list", J(known(provider) + (known(provider).contains(model) ? [] : [model])))
     }
 
     /// Enable a built-in adapter after confirming its local desktop/CLI installation. No credential enters Studio.
     @discardableResult public static func onboard(_ provider: String) throws -> JSON {
         guard Providers.catalog.contains(provider) || Config.get("providers").obj[provider] != nil else { throw StudioError.value("unknown provider \(provider)") }
         if provider == "gemini", Config.get("providers.gemini.models").isNull {
-            Config.set("providers.gemini", ["enabled": false, "adapter": "gemini", "bin": "", "pool": "gemini_local", "billing": "subscription",
+            try Config.set("providers.gemini", ["enabled": false, "adapter": "gemini", "bin": "", "pool": "gemini_local", "billing": "subscription",
                 "models": ["cheap": "gemini-3.1-flash-lite", "standard": "gemini-3.5-flash", "deep": "auto"],
                 "model_list": ["gemini-3.1-flash-lite", "gemini-3.5-flash", "auto"], "efforts": ["low", "medium", "high"]])
         }
@@ -200,8 +213,8 @@ public enum Models {
         guard auth["authenticated"].truthy else { throw StudioError.value(auth["message"].s) }
         status["authenticated"] = true
         status["message"] = auth["message"]
-        Config.set("providers.\(provider).deleted", false)
-        Config.set("providers.\(provider).enabled", true)
+        try Config.set("providers.\(provider).deleted", false)
+        try Config.set("providers.\(provider).enabled", true)
         try DB.audit("provider.onboarded", ["provider": J(provider), "auth": status["auth"]])
         return status
     }
@@ -217,7 +230,7 @@ public enum Models {
                 : Connections.setActive(id, true, studio: studio, home: home)
             if result.hasPrefix("FAIL") {
                 for done in connected { _ = Connections.setActive(done, false, studio: studio, home: home) }
-                Config.set("providers.\(provider).enabled", false)
+                try? Config.set("providers.\(provider).enabled", false)
                 throw StudioError.value(result)
             }
             connected.append(id)
@@ -237,15 +250,15 @@ public enum Models {
         }
         let efforts = adapter == "claude" ? ["low", "medium", "high", "xhigh", "max"]
             : adapter == "gemini" ? ["low", "medium", "high"] : ["minimal", "low", "medium", "high", "xhigh"]
-        Config.set("providers.\(name)", ["enabled": false, "adapter": J(adapter), "bin": J(bin), "pool": J("\(name)_local"),
+        try Config.set("providers.\(name)", ["enabled": false, "adapter": J(adapter), "bin": J(bin), "pool": J("\(name)_local"),
             "billing": "subscription", "models": ["cheap": J(models[0]), "standard": J(models[1]), "deep": J(models[2])],
             "model_list": J(models), "efforts": J(efforts)])
         let auth = Providers.authenticationStatus(name)
         guard auth["authenticated"].truthy else {
-            Config.unset("providers.\(name)")
+            try? Config.unset("providers.\(name)")
             throw StudioError.value(auth["message"].s)
         }
-        Config.set("providers.\(name).enabled", true)
+        try Config.set("providers.\(name).enabled", true)
         try DB.audit("provider.onboarded", ["provider": J(name), "adapter": J(adapter), "auth": "desktop-or-cli-session"])
         var status = Providers.localStatus(name)
         status["authenticated"] = true
@@ -257,7 +270,7 @@ public enum Models {
     public static func removeProvider(_ provider: String) throws {
         try check(provider: provider)
         guard Providers.names().count > 1 else { throw StudioError.value("cannot remove the last provider") }
-        Config.set("providers.\(provider).enabled", false)
+        try Config.set("providers.\(provider).enabled", false)
         try DB.audit("provider.removed", ["provider": J(provider), "credentials_removed": false])
     }
 
@@ -294,36 +307,17 @@ public enum Models {
             for (key, value) in result where value["provider"].s == provider { result.removeValue(forKey: key) }
             return .object(result)
         }
-        Config.set("routing.specialists", withoutProvider(Config.get("routing.specialists")))
+        try Config.set("routing.specialists", withoutProvider(Config.get("routing.specialists")))
         var scoped = Config.get("routing.scoped").obj
         for (scope, value) in scoped { scoped[scope] = withoutProvider(value) }
-        Config.set("routing.scoped", .object(scoped))
+        try Config.set("routing.scoped", .object(scoped))
         if Providers.catalog.contains(provider) {
-            Config.set("providers.\(provider).enabled", false)
-            Config.set("providers.\(provider).deleted", true)
+            try Config.set("providers.\(provider).enabled", false)
+            try Config.set("providers.\(provider).deleted", true)
         } else {
-            Config.unset("providers.\(provider)")
+            try Config.unset("providers.\(provider)")
         }
         try DB.audit("provider.deleted", ["provider": J(provider), "credentials_removed": false])
-    }
-
-    /// Remove only a CLI package Studio recorded installing, then forget the provider from Studio.
-    public static func uninstallProviderCompletely(_ provider: String, studio: String = Config.studioBin(), home: String = NSHomeDirectory()) throws {
-        guard Providers.allNames().contains(provider) else { throw StudioError.value("unknown provider \(provider)") }
-        guard Providers.catalog.contains(provider) else { throw StudioError.value("complete uninstall is available only for built-in providers") }
-        guard !Providers.names().contains(provider) || Providers.names().count > 1 else { throw StudioError.value("cannot uninstall the last provider") }
-        let installed = Config.get("providers.\(provider).studio_installed_package").s
-        if !installed.isEmpty {
-            let npm = Config.get("security.provider_install.npm_path").s.isEmpty ? (Sh.which("npm") ?? "") : Config.get("security.provider_install.npm_path").s
-            guard !npm.isEmpty else { throw StudioError.value("npm is unavailable; the Studio-installed CLI was not removed") }
-            let package = Config.get("security.provider_install.providers.\(provider).package").s
-            guard installed == package else { throw StudioError.value("recorded package does not match the approved provider package") }
-            let result = Sh.run([npm, "uninstall", "-g", package], timeout: 120)
-            if !result.ok { throw StudioError.value("CLI uninstall failed: \(result.text.cut(240))") }
-        }
-        try deleteProviderAndDisconnect(provider, studio: studio, home: home)
-        try DB.audit("provider.uninstalled", ["provider": J(provider), "studio_installed_package_removed": J(!installed.isEmpty),
-                                               "credentials_removed": false, "app_removed": false])
     }
 
     /// Set (or with all three empty, clear) the standing choice for one specialist, everywhere or for one app and/or OS.
@@ -338,12 +332,12 @@ public enum Models {
         if sc.isEmpty {
             var all = Config.get("routing.specialists").obj
             if v.isEmpty { all.removeValue(forKey: name) } else { all[name] = J(v) }
-            Config.set("routing.specialists", .object(all))
+            try Config.set("routing.specialists", .object(all))
         } else {
             var scoped = Config.get("routing.scoped").obj, here = scoped[sc]?.obj ?? [:]
             if v.isEmpty { here.removeValue(forKey: name) } else { here[name] = J(v) }
             if here.isEmpty { scoped.removeValue(forKey: sc) } else { scoped[sc] = .object(here) }
-            Config.set("routing.scoped", .object(scoped))
+            try Config.set("routing.scoped", .object(scoped))
         }
         try DB.audit("models.specialist", project: app, ["specialist": J(name), "scope": J(sc.isEmpty ? "everywhere" : sc), "choice": J(v)])
         try Quota.releaseWaits()                                 // the new choice may have room
@@ -390,7 +384,7 @@ public enum Models {
 
     public static func setLimit(_ key: String, _ value: Int) throws {
         try checkLimit(key, value, in: limits)
-        Config.set(key, .int(value))
+        try Config.set(key, .int(value))
         try DB.audit("models.limit", ["key": J(key), "value": .int(value)])
     }
 

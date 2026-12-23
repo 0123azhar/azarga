@@ -30,7 +30,7 @@ extension AppState {
             return os.isEmpty || family.isEmpty || os == family
         }
         f.open = f.mine.filter { !closedStates.contains($0["state"].s) }
-        f.done = f.mine.filter { $0["state"].s == "done" }
+        f.done = try f.mine.filter { try $0["state"].s == "done" && ($0["kind"].s != "product" || Workflow.advisedAgainst($0["id"].int) == nil) }
         f.needsOwner = f.mine.filter { ["blocked", "failed", "waiting_approval"].contains($0["state"].s) }
         f.steps = (try platforms(p).first { $0["family"].s == family } ?? [:])["steps"].arr
         f.failing = f.steps.filter { $0["result"].s == "fail" }
@@ -199,6 +199,7 @@ extension AppState {
     /// Lifecycle and suggestions for an app: one OS, or every OS it builds for when `family` is empty (each suggestion then says its os).
     public static func advise(_ slug: String, _ family: String = "") throws -> JSON {
         guard let p = try DB.project(slug) else { throw StudioError.value("unknown app \(slug)") }
+        if !family.isEmpty { try Projects.check(os: Projects.family(family), p) }
         let fams = family.isEmpty ? Array(NSOrderedSet(array: p["platforms"].strings.map(Projects.family)).array as? [String] ?? []) : [Projects.family(family)]
         var life: [JSON] = [], all: [JSON] = []
         for fam in fams.isEmpty ? [""] : fams {

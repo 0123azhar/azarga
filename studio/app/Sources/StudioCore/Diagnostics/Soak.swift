@@ -32,10 +32,10 @@ public enum Soak {
     }
 
     static func setup(_ n: Int, _ parent: String) throws -> [String] {
-        for p in ["claude", "codex"] { Config.set("providers.\(p).sim", true) }
-        Config.set("workflow.checks", "sim")
-        Config.set("workflow.release_service", "sim")
-        Config.set("notify.channels", ["sim"])
+        for p in ["claude", "codex"] { try Config.set("providers.\(p).sim", true) }
+        try Config.set("workflow.checks", "sim")
+        try Config.set("workflow.release_service", "sim")
+        try Config.set("notify.channels", ["sim"])
         try DB.kvSet("sim", ["claude": ["used_pct": 20], "codex": ["used_pct": 40]])
         var slugs: [String] = []
         for i in 0..<n {

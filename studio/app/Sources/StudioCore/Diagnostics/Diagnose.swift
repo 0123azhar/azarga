@@ -13,14 +13,16 @@ extension AppState {
         let free = try Quota.room().lifts                        // only those: another one with room could not take this work
         for p in Providers.names() {
             let s = try Quota.providerState(p)
-            providers[p] = ["eligible": s["eligible"], "reason": s["reason"], "until": J(fmtTime(s["until"].optDbl, "EEE HH:mm"))]
+            providers[p] = ["eligible": s["eligible"], "reason": s["reason"], "until": J(AppState.when(s["until"].optDbl))]
         }
         let lease = try DB.one("SELECT holder, expires FROM leases WHERE resource=? AND expires>?", "repo:\(slug)", t)
         let lastExit = try DB.one("SELECT ts, data FROM audit WHERE event='scheduler.exit' ORDER BY seq DESC LIMIT 1")
-        let exitText = lastExit.map { "last stopped \(fmtTime($0["ts"].dbl, "EEE HH:mm")): \($0["data"].s.cut(160))" } ?? "no recorded stop"
-        let at = { (x: Double) in fmtTime(x, "EEE HH:mm") }
+        let exitText = lastExit.map { "last stopped \(AppState.when($0["ts"].dbl)): \($0["data"].s.cut(160))" } ?? "no recorded stop"
+        let at = { (x: Double) in AppState.when(x) }
 
         var v: [String] = []
+        let damage = Config.damage()
+        if let damage { v.append("No work starts: \(damage)") }
         if paused { v.append("Everything is paused (pause_all): nothing starts until it is resumed.") }
         if appState != "active" { v.append("The app is \(appState): its work is not picked.") }
         let due = (st == "queued" || st == "waiting_quota") && nb <= t
@@ -43,7 +45,7 @@ extension AppState {
         case "paused": v.append("Paused by the owner: update_work resume.")
         default: v.append("Finished (\(st)).")
         }
-        if due && !paused && appState == "active" {
+        if due && !paused && appState == "active" && damage == nil {
             if !sched {
                 v.append("STALL: runnable now but the studio is not running (\(exitText)); start_studio starts it.")
             } else if let l = lease, l["holder"].s != "work:\(id)" {

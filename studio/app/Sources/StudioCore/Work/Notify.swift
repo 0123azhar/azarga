@@ -6,7 +6,7 @@
 //   ntfy       direct phone push: HTTPS POST to an ntfy server (`notify.ntfy`: server, topic, token). Never carries codes.
 //   imessage   direct phone push through Messages on this Mac (`notify.imessage.to`). Never carries codes.
 //   sim        kv `sim_outbox`, for tests.
-// A failed push is queued in kv `notify_retry` and retried on every flush (each scheduler round) up to `pushTries` times.
+// A failed push is queued in kv `notify_retry` and retried on every flush (Scheduler.housekeeping) up to `pushTries` times.
 @_spi(Internal) import SwilChainCore
 import Foundation
 
@@ -133,18 +133,23 @@ public enum Notify {
     @discardableResult
     public static func flush(force: Bool = false) throws -> Int {
         try retry()
-        let rows = try DB.q("SELECT * FROM notifications WHERE state='queued' ORDER BY id")
-        let last = try DB.kvGet("notify_last_batch").dbl
-        if rows.isEmpty || (!force && now() - last < Config.get("batch_interval_s").dbl) { return 0 }
-        let text = rows.map { "- \($0["project"].str ?? "studio"): \($0["subject"].s)\n  " + $0["body"].s.replacingOccurrences(of: "\n", with: "\n  ") }
-            .joined(separator: "\n\n")
-        let did = try DB.x("INSERT INTO notifications(ts,channel,urgency,project,subject,body) VALUES(?,?,?,?,?,?)", now(), "", "digest", nil,
-                           "Studio digest (\(rows.count) items)", text).lastRowId
-        try deliver(try DB.one("SELECT * FROM notifications WHERE id=?", did)!)
-        try DB.x("UPDATE notifications SET state='batched', ref=? WHERE id IN (\(rows.map { _ in "?" }.joined(separator: ",")))",
-                 args: ["digest:\(did)"] + rows.map { $0["id"] })
-        try DB.kvSet("notify_last_batch", .double(now()))
-        return rows.count
+        let interval = Config.get("batch_interval_s").dbl
+        // Taken in one transaction: a scheduler that starts while the app does this (Scheduler.housekeeping) must not send it again.
+        let batch: (digest: JSON, count: Int)? = try DB.tx {
+            let rows = try DB.q("SELECT * FROM notifications WHERE state='queued' ORDER BY id")
+            if try rows.isEmpty || (!force && now() - DB.kvGet("notify_last_batch").dbl < interval) { return nil }
+            let text = rows.map { "- \($0["project"].str ?? "studio"): \($0["subject"].s)\n  " + $0["body"].s.replacingOccurrences(of: "\n", with: "\n  ") }
+                .joined(separator: "\n\n")
+            let did = try DB.x("INSERT INTO notifications(ts,channel,urgency,project,subject,body) VALUES(?,?,?,?,?,?)", now(), "", "digest", nil,
+                               "Studio digest (\(rows.count) items)", text).lastRowId
+            try DB.x("UPDATE notifications SET state='batched', ref=? WHERE id IN (\(rows.map { _ in "?" }.joined(separator: ",")))",
+                     args: ["digest:\(did)"] + rows.map { $0["id"] })
+            try DB.kvSet("notify_last_batch", .double(now()))
+            return (try DB.one("SELECT * FROM notifications WHERE id=?", did)!, rows.count)
+        }
+        guard let batch = batch else { return 0 }
+        try deliver(batch.digest)
+        return batch.count
     }
 
     static let waitingWords = ["waiting_approval": "waiting for your approval", "blocked": "blocked, needs you", "failed": "failed, needs you",
@@ -158,12 +163,12 @@ public enum Notify {
         for w in rows {
             let why = firstNonEmpty(w["blocker"].s, w["last_result"].s, "no reason recorded")
             var todo = w["next_action"].s
-            if w["state"].s == "waiting_quota", w["not_before"].dbl != 0 { todo = "resumes about " + fmtTime(w["not_before"].dbl, "HH:mm") }
+            if w["state"].s == "waiting_quota", w["not_before"].dbl != 0 { todo = "resumes about " + AppState.when(w["not_before"].dbl) }
             let head = "\(w["pname"].s) #\(w["id"].int) “\(w["title"].s.cut(60))”"
             let key = "\(w["id"].int):\(w["state"].s):\(w["blocker"].s)"
             if w["state"].s == "waiting_approval",
                let a = try DB.one("SELECT * FROM approvals WHERE id=?", w["blocker"].s.replacingOccurrences(of: "approval ", with: "")) {
-                let until = a["expires"].dbl != 0 ? fmtTime(a["expires"].dbl, "EEE HH:mm") : "no expiry"     // say what is asked and how to answer
+                let until = a["expires"].dbl != 0 ? AppState.when(a["expires"].dbl) : "no expiry"     // say what is asked and how to answer
                 let lines = ["\(head)\nNeeds your approval to: \(firstNonEmpty(a["summary"].s, a["action"].s))",
                              a["recommended"].truthy ? "Recommended: \(a["recommended"].s)" : "",
                              a["defer_consequence"].truthy ? "If you wait: \(a["defer_consequence"].s)" : "",

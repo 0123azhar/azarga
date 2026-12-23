@@ -45,7 +45,7 @@ public enum Decide {
         if let app = appBundle() { Sh.detach(["/usr/bin/open", app], env: e) } else { Sh.detach([Config.studioBin(), "decide", "--dialogs"], env: e) }
     }
 
-    /// Start the scheduler as its own process; it runs until nothing is runnable or waiting for quota, and survives the app being closed.
+    /// Start the scheduler as its own process; it runs until no work is left that it can do, and survives the app being closed.
     public static func startScheduler() {
         var e = environment()
         e["GAME_STUDIO_HOME"] = Config.gsHome()
@@ -54,11 +54,12 @@ public enum Decide {
 
     /// The one-time code written under `Request <id>` in the local outbox, or "".
     static func outboxCode(_ approvalId: String) -> String {
-        guard let text = Files.read(Notify.outboxPath()) else { return "" }
+        guard !approvalId.isEmpty, let text = Files.read(Notify.outboxPath()) else { return "" }
         return Rx("Request \(NSRegularExpression.escapedPattern(for: approvalId))\\b.*?studio approve ([A-Z0-9]{4}-?[A-Z0-9]{4})", dotAll: true).first(text)?[1] ?? ""
     }
 
     public static func statusLine() throws -> String {
+        if let why = Config.damage() { return "No work starts: \(why)" }
         let n = try DB.one("SELECT COUNT(*) n FROM work WHERE state='running'")!["n"].int
         if Scheduler.isRunning() { return "The studio is running now (\(n) item(s) in progress)." }
         return "The studio is NOT running: nothing is working in the background. After you choose, it starts by itself if there is work to do."
@@ -93,7 +94,7 @@ public enum Decide {
                         text += zip(ids, checks).map { "[\($0)] \($1)" }
                     }
                     let answers = ids.count > 1 && ids.count == checks.count       // one answer per quick check
-                        ? [verified] + zip(ids, checks).map { failsPrefix + "\($0) — \($1.cut(70))" } : [verified, stillFails]
+                        ? [verified] + zip(ids, checks).map { failsPrefix + "\($0) — \($1.count > 70 ? $1.cut(69) + "…" : $1)" } : [verified, stillFails]
                     options = answers + (verify ? [] : [retry, cancel]) + [later]
                 }
                 if verify, let st = try DB.one("SELECT state FROM wf WHERE work_id=?", w["id"]).flatMap({ JSON.parse($0["state"].s) }) {
@@ -106,7 +107,19 @@ public enum Decide {
         return out
     }
 
-    /// Carry out one choice. Returns a one-line result for the owner ("" for "show evidence").
+    /// Whether `choice` answers an approval, which only the owner may do.
+    static func isApproval(_ choice: String) -> Bool { choice == approve || choice == deny }
+
+    /// Whether the item offers `choice`. The answer to several quick checks may name more than one of them ("❌  Fails: AC1, AC3").
+    static func offers(_ item: JSON, _ choice: String) -> Bool {
+        let options = item["options"].strings
+        return options.contains(choice) || choice.hasPrefix(failsPrefix) && options.contains { $0.hasPrefix(failsPrefix) }
+    }
+
+    /// Whether what `apply` returned says that the choice took effect.
+    static func recorded(_ message: String) -> Bool { !message.contains("not recorded") && !message.contains("nothing changed") }
+
+    /// Carry out one choice that the item `offers`. Returns a one-line result for the owner ("" for "show evidence").
     public static func apply(_ item: JSON, _ choice: String, actor: String = NSUserName(), channel: String = "local") throws -> String {
         let w = item["work"], a = item["approval"], wid = w["id"].int, user = actor
         let name = "\(w["pname"].s) #\(wid)"
@@ -138,33 +151,43 @@ public enum Decide {
             try Workflow.ownerVerification(wid, passed: false, failed: ids, actor: user)
             return "\(name): \(ids.joined(separator: ", ")) still fail\(ids.count == 1 ? "s" : ""); the other checks are recorded as working and the studio will debug"
         case cancel:
-            try DB.workSet(wid, ["state": "cancelled"])
-            try DB.audit("work.cancel", actor: user, project: w["project"].str, work: wid)
+            try Projects.setWorkState(wid, "cancel", actor: user)
             return "\(name): cancelled"
         default:
-            return "\(name): left for later (open the Studio app or run `studio decide` when ready)"
+            return "\(name): left for later; it keeps waiting for your decision"
         }
     }
 
-    static func queued() throws -> Int {
-        try DB.one("SELECT COUNT(*) n FROM work w JOIN projects p ON p.slug=w.project WHERE w.state='queued' AND p.state='active'")!["n"].int
+    private static func count(_ which: String, _ args: JSONable?...) throws -> Int {
+        try DB.q("SELECT COUNT(*) n FROM work w JOIN projects p ON p.slug=w.project WHERE p.state='active' AND (\(which))", args: args)[0]["n"].int
     }
+
+    /// Queued work, with what a crash or a restart of the Mac cut off: that is still marked as running, and a start of the studio queues it.
+    static func queued() throws -> Int { try count("w.state='queued'" + (Scheduler.isRunning() ? "" : " OR w.state='running'")) }
 
     /// Queued work plus quota waits that are due or released (not_before passed): what the next round would pick.
-    static func runnable() throws -> Int {
-        try DB.one("SELECT COUNT(*) n FROM work w JOIN projects p ON p.slug=w.project WHERE p.state='active' AND "
-            + "(w.state='queued' OR (w.state='waiting_quota' AND w.not_before<=?))", now())!["n"].int
+    static func runnable() throws -> Int { try count("w.state='queued' OR (w.state='waiting_quota' AND w.not_before<=?)", now()) }
+
+    /// Work that the studio has to get on with, now or later. Quota waits count, because only a running scheduler lifts them, and so does
+    /// what is marked as running, which without a scheduler was cut off.
+    static func left() throws -> Int { try count("w.state IN ('queued','waiting_quota','running')") }
+
+    /// Start the studio when work is left and nothing is running. While everything is paused, or settings are damaged, a start would end at once.
+    static func startIfLeft() throws -> Bool {
+        guard try left() > 0, try !DB.kvGet("paused_all").truthy, Config.damage() == nil, !Scheduler.isRunning() else { return false }
+        starter()
+        return true
     }
 
-    /// Start the studio when work is runnable or waiting for quota and nothing is running. Returns a sentence to append, or "".
-    /// Quota waits count: the scheduler keeps them alive and runs them once a provider has room; counting only `queued`
-    /// left released waits (e.g. after set_quota_reserve) with nothing to pick them up.
-    public static func maybeStart() throws -> String {
-        if try runnable() > 0 || Scheduler.quotaWaiting() > 0, !Scheduler.isRunning() {
-            starter()
-            return " The studio has started working."
+    /// The same, as a sentence to append to an answer, or "". It also says why the work of the app `slug` has to wait for the owner.
+    public static func maybeStart(_ slug: String? = nil) throws -> String {
+        let started = try startIfLeft()
+        if let p = try slug.flatMap({ try DB.project($0) }), p["state"].s == "paused" {
+            return " \(p["name"].s) is deactivated: its work starts after you reactivate it."
         }
-        return ""
+        if try DB.kvGet("paused_all").truthy, try left() > 0 { return " Everything is paused: work starts after Resume everything." }
+        if let why = Config.damage(), try left() > 0 { return " No work starts: \(why)" }
+        return started ? " The studio has started working." : ""
     }
 
     /// Dialog flow: ask about every waiting item, apply the answers, start the scheduler if work is queued, say what happens next.
@@ -176,7 +199,8 @@ public enum Decide {
             while true {
                 let c = ask("Studio needs your decision (\(i + 1) of \(todo.count))", it["text"].s + "\n\n" + (try statusLine()), it["options"].strings)
                 let choice = c.isEmpty ? later : c
-                let res = try apply(it, choice)
+                let res: String
+                do { res = try apply(it, choice) } catch { res = "\(error)" }           // such as an item that was cancelled in the window meanwhile
                 if choice != evidence {
                     results.append(res)
                     break
@@ -188,9 +212,11 @@ public enum Decide {
             tell("Studio: nothing needs you", waits.isEmpty ? "No work is waiting. " + (try statusLine()) : waits.map { $0["line"].s }.joined(separator: "\n\n"))
             return results
         }
-        let q = try queued(), started = !(try maybeStart()).isEmpty
-        let nxt = (started ? "The studio has started working on it now." : q > 0 ? "The studio is already running and will pick it up."
-            : "Nothing is queued, so nothing is running.") + " You are asked again only if it needs you again."
+        let q = try queued(), started = try startIfLeft()
+        let nxt = (started ? "The studio has started working on it now."
+            : try DB.kvGet("paused_all").truthy ? "Everything is paused: work starts after Resume everything."
+            : q == 0 ? "Nothing is queued, so nothing is running."
+            : Config.damage().map { "No work starts: \($0)" } ?? "The studio is already running and will pick it up.") + " You are asked again only if it needs you again."
         tell("Studio: done", results.joined(separator: "\n") + "\n\n" + nxt)
         return results
     }
@@ -213,19 +239,28 @@ public enum AppState {
         guard Workflow.nodes[key] != nil else { return ["ok": false, "message": "Unknown workflow step \(key)."] }
         guard w["state"].s != "running" else { return ["ok": false, "message": "#\(id) is running; pause it first."] }
         do {
+            guard try !Scheduler.hasRun(w) else { return ["ok": false, "message": "#\(id) is still finishing its step; try again in a moment."] }
             try Workflow.rerun(id, from: key)
             try DB.workSet(id, ["state": "queued", "not_before": 0, "blocker": "", "attempts": 0])
             try DB.audit("work.run_step", project: w["project"].str, work: id, ["step": J(key)])
             let label = pipe.first { $0.0 == key }?.1 ?? key
-            return ["ok": true, "id": .int(id), "message": J("#\(id) queued to run \(label) again with its history." + ((try? Decide.maybeStart()) ?? ""))]
+            return ["ok": true, "id": .int(id), "message": J("#\(id) queued to run \(label) again with its history." + ((try? Decide.maybeStart(w["project"].s)) ?? ""))]
         } catch { return ["ok": false, "message": "\(error)"] }
     }
     public static let platformNames = ["ios": "iOS (iPhone)", "ipados": "iPadOS (iPad)", "macos": "macOS", "python": "Python", "swift": "Swift"]
 
-    static func when(_ t: Double) -> String { fmtTime(t, "EEE HH:mm", empty: "") }
+    /// A time as people say it, past or coming: "19:00" today, "Sun 19:00" less than six days away, else "22 Jan 02:30" or "22 Jan 2027",
+    /// because a weekday alone would then name the wrong week. "" for none.
+    public static func when(_ ts: Double?, at t: Double? = nil) -> String {
+        guard let ts = ts, ts != 0 else { return "" }
+        let t = t ?? now(), away = abs(ts - t) / 86400
+        if Calendar.current.isDate(Date(timeIntervalSince1970: ts), inSameDayAs: Date(timeIntervalSince1970: t)) { return fmtTime(ts, "HH:mm") }
+        return fmtTime(ts, away < 6 ? "EEE HH:mm" : away < 300 ? "d MMM HH:mm" : "d MMM yyyy")
+    }
 
-    /// Workflow steps for one work item: done, cur (current; "cur stuck" when it needs the owner), todo, or skip.
-    /// Each step also says what it did so far: `ran` (short, e.g. "ran 2× · 9m") and `note` (runs, time, tool calls and failures).
+    /// Workflow steps for one work item: done, cur (the one it is at; "cur stuck" when it needs the owner there), cancelled (where it ended),
+    /// todo, or skip. Each step also has the `word` to show for that, and says what it did so far: `ran` (short, e.g. "ran 2× · 9m") and
+    /// `note` (runs, time, tool calls and failures).
     static func pipeline(_ w: JSON) -> [JSON] {
         let keys = pipe.map { $0.0 }
         let stage = stageAlias[w["stage"].s] ?? w["stage"].s, st = w["state"].s
@@ -239,7 +274,7 @@ public enum AppState {
             let s: String
             if i < first { s = "skip" }
             else if i < at || (i == at && st == "done") { s = "done" }
-            else if i == at { s = ["blocked", "failed", "waiting_approval", "cancelled"].contains(st) ? "cur stuck" : "cur" }
+            else if i == at { s = here(st) }
             else { s = ["done", "cancelled"].contains(st) ? "skip" : "todo" }
             var short = "", note = ""
             if let r = ran[step.0], (r["runs"] ?? 0) > 0 {
@@ -248,7 +283,22 @@ public enum AppState {
                 note = "Ran \(n == 1 ? "once" : "\(n) times"), \(t) in total"
                     + ((r["calls"] ?? 0) > 0 ? "; \(Int(r["calls"]!)) tool calls, \(Int(r["bad"] ?? 0)) failed" : "") + "."
             }
-            return ["label": J(step.1), "state": J(s), "ran": J(short), "note": J(note), "code": ["kind": "stage", "work": w["id"], "key": J(step.0)]]
+            return ["label": J(step.1), "state": J(s), "word": J(word(s, st)), "ran": J(short), "note": J(note), "code": ["kind": "stage", "work": w["id"], "key": J(step.0)]]
+        }
+    }
+
+    /// The state of the step that a work item is at.
+    private static func here(_ item: String) -> String {
+        item == "cancelled" ? "cancelled" : ["blocked", "failed", "waiting_approval"].contains(item) ? "cur stuck" : "cur"
+    }
+
+    /// An item can be at a step without working on it, so only a running one says "now".
+    private static func word(_ step: String, _ item: String) -> String {
+        switch step {
+        case "cur": return ["queued": "next", "waiting_quota": "waiting", "paused": "paused"][item] ?? "now"
+        case "cur stuck": return item == "waiting_approval" ? "needs you" : "stuck"
+        case "none": return "not run"
+        default: return step
         }
     }
 
@@ -257,9 +307,8 @@ public enum AppState {
         let r = ((try? DB.one("SELECT COUNT(*) n, SUM(COALESCE(dur_s, ?-started)) dur FROM spans WHERE work_id=? AND kind='step' AND name='debug'",
                               now(), w["id"].int)) ?? nil) ?? [:]
         let n = r["n"].int, d = r["dur"].dbl, t = d < 90 ? "\(Int(d.rounded()))s" : "\(Int((d / 60).rounded()))m"
-        let stuck = ["blocked", "failed", "waiting_approval", "cancelled"].contains(w["state"].s)
-        let state = w["stage"].s == "debug" && w["state"].s != "done" ? (stuck ? "cur stuck" : "cur") : n > 0 ? "done" : "none"
-        return ["label": "Fix failures", "state": J(state), "ran": J(n == 0 ? "" : n > 1 ? "ran \(n)× · \(t)" : t),
+        let state = w["stage"].s == "debug" && w["state"].s != "done" ? here(w["state"].s) : n > 0 ? "done" : "none"
+        return ["label": "Fix failures", "state": J(state), "word": J(word(state, w["state"].s)), "ran": J(n == 0 ? "" : n > 1 ? "ran \(n)× · \(t)" : t),
                 "note": J("Runs only when Build and test fails or Independent QA has findings; the fix is then built and tested again."
                           + (n > 0 ? " Ran \(n == 1 ? "once" : "\(n) times"), \(t) in total." : " Not needed so far.")),
                 "code": ["kind": "stage", "work": w["id"], "key": "debug"]]
@@ -279,6 +328,9 @@ public enum AppState {
         let max = Config.get("debug_rounds").int, running = w["state"].s == "running"
         let spent = Spans.costLine(id)
         if !spent.isEmpty { parts.append(spent) }
+        if w["state"].s == "paused", (try? Scheduler.hasRun(w) && DB.one("SELECT 1 FROM steps WHERE work_id=? AND state='paused' AND ended IS NULL LIMIT 1", id) != nil) == true {
+            parts.append("its agent still ends this step: change files after that")
+        }
         let rnd = st["debug_round"].int + (running && w["stage"].s == "debug" ? 1 : 0)
         guard rnd > 0 else { return parts.joined(separator: "  ·  ") }
         let qaFix = st["qa_fix_round"].int                       // QA findings have their own rounds, counted apart from failing checks
@@ -323,7 +375,8 @@ public enum AppState {
         var latest: [String: JSON] = [:], commandChecks: [String] = []
         for e in try DB.q("SELECT * FROM evidence WHERE project=? ORDER BY id", p["slug"]) {
             let target = String(e["target"].s.split(separator: " ").first ?? "")
-            latest["\(e["kind"].s)|\(e["check_name"].s)|\(target)"] = e
+            let key = "\(e["kind"].s)|\(e["check_name"].s)|\(target)"
+            latest[key == "real-device|runtime|macOS" ? "ui|launch|this" : key] = e        // the proof gate's run on this Mac launches the app too
             if e["kind"].s == "command", !commandChecks.contains(e["check_name"].s) { commandChecks.append(e["check_name"].s) }
         }
         func step(_ label: String, _ kind: String, _ check: String, _ target: String?) -> JSON {
@@ -341,7 +394,7 @@ public enum AppState {
                 var build = step("Builds", "mac", "build", "macOS")
                 if build["result"].s == "none", tests["result"].s == "pass" { build = tests; build["label"] = "Builds" }   // a passed test run built it
                 steps = [build, tests,
-                         step("Launches and keeps running on this Mac", "mac", "launch", "macOS")]
+                         step("Launches and keeps running on this Mac", "ui", "launch", "this")]      // `ui_launch` records it for "this Mac"
             } else if fam == "ios" || fam == "ipados" {
                 let dev = fam == "ios" ? "iPhone" : "iPad"
                 steps = [step("Unit tests pass (run on this Mac)", "mac", "test", "macOS"),   // shared code: the tests every work item runs
@@ -362,16 +415,19 @@ public enum AppState {
 
     /// One section per project: what it is doing now, the workflow step, and progress per platform it is built for.
     public static func apps() throws -> [JSON] {
+        let cutOff = !Scheduler.isRunning(), paused = try DB.kvGet("paused_all").truthy
         var out: [JSON] = []
         for row in try DB.q("SELECT slug FROM projects WHERE state != 'deleted' ORDER BY created") {
             guard let p = try DB.project(row["slug"].str) else { continue }
-            let work = try DB.q("SELECT * FROM work WHERE project=? ORDER BY id DESC LIMIT 30", p["slug"])
-            let cur = current(work)
+            var work = try DB.q("SELECT * FROM work WHERE project=? ORDER BY id DESC LIMIT 30", p["slug"])
+            if cutOff { for i in work.indices where work[i]["state"].s == "running" { work[i]["state"] = "queued" } }     // a start queues it again
+            let cur = current(work), until = p["state"].s == "paused" ? "you reactivate the app" : paused ? "you press Resume everything" : ""
+            func words(_ st: String) -> String { st == "queued" && !until.isEmpty ? "queued until \(until)" : stateWords[st] ?? st }
             var nowText = "No work queued yet."
             if let c = cur {
                 let st = c["state"].s, open = !["done", "cancelled"].contains(st)
-                nowText = "\(open ? "Now" : "Last"): #\(c["id"].int) “\(c["title"].s.cut(90))” is \(stateWords[st] ?? st)"
-                    + (c["blocker"].truthy && st != "done" ? " (\(c["blocker"].s.cut(160)))" : "") + "."
+                nowText = "\(open ? "Now" : "Last"): #\(c["id"].int) “\(c["title"].s.cut(90))” is \(words(st))"
+                    + (c["blocker"].truthy && st != "done" ? " (\(c["blocker"].s.cut(160)))" : (try Workflow.advisedAgainst(c["id"].int)).map { ": \($0)" } ?? "") + "."
             }
             let trouble = folderTrouble(p)
             if !trouble.isNull { nowText = trouble["why"].s + " " + trouble["fix"].s }
@@ -385,7 +441,7 @@ public enum AppState {
                 }
                 let lead = mine.first { $0["id"].int == cur?["id"].int } ?? mine.last
                 pl["open"] = .int(mine.count)
-                pl["work"] = J(lead.map { "\(mine.count) open work item\(mine.count == 1 ? "" : "s") · #\($0["id"].int) \(stateWords[$0["state"].s] ?? $0["state"].s)" } ?? "No open work")
+                pl["work"] = J(lead.map { "\(mine.count) open work item\(mine.count == 1 ? "" : "s") · #\($0["id"].int) \(words($0["state"].s))" } ?? "No open work")
                 return pl
             }
             out.append(["slug": p["slug"], "name": p["name"], "kind": p["kind"], "state": p["state"], "now": J(nowText),
@@ -405,7 +461,7 @@ public enum AppState {
                                     "id": w["id"], "kind": w["kind"], "state": w["state"], "stage": w["stage"], "title": w["title"], "blocker": w["blocker"], "progress": J(progress(w)),
                                     "wait": J(Quota.waitText(w)), "priority": w["priority"], "os": J(Projects.family(pl["platform"].s)), "when": J(when(w["updated"].dbl)),
                                     "current": .bool(w["id"].int == cur?["id"].int), "pipeline": .array(pipeline(w)), "loop": fixLoop(w),
-                                    "provider": J(pl["provider"].s), "model": J(pl["model"].s), "effort": J(pl["effort"].s)]
+                                    "by": pl["by"], "attempts": w["attempts"], "provider": J(pl["provider"].s), "model": J(pl["model"].s), "effort": J(pl["effort"].s)]
                         })])
         }
         return out
@@ -417,15 +473,16 @@ public enum AppState {
         let told = Set(dec.map { $0["work"] }.filter { $0["blocker"].s.hasPrefix(AppFolder.blocker) }.map { $0["project"].s })
         let lost = apps.filter { $0["state"].s == "active" && !$0["trouble"].isNull && !told.contains($0["slug"].s) }
             .map { J("\($0["name"].s): \($0["now"].s)") }
-        return ["running": .bool(Scheduler.isRunning()), "status": J(try Decide.statusLine()), "queued": .int(try Decide.queued()),
-                "paused_all": .bool(try DB.kvGet("paused_all").truthy),
+        let running = Scheduler.isRunning(), paused = try DB.kvGet("paused_all").truthy
+        return ["running": .bool(running), "status": J(try Decide.statusLine()), "queued": .int(try Decide.queued()),
+                "paused_all": .bool(paused), "can_start": .bool(try !running && !paused && Decide.left() > 0),
                 "decisions": .array(dec.map { ["work": $0["work"]["id"], "text": $0["text"], "options": $0["options"]] }),
-                "waits": .array(lost + (try Notify.waiting()).filter { !ids.contains(Int($0["key"].s.split(separator: ":").first ?? "") ?? -1) }.map { $0["line"] }),
+                "waits": .array((Config.damage().map { [J("Settings: \($0)")] } ?? []) + lost + (try Notify.waiting()).filter { !ids.contains(Int($0["key"].s.split(separator: ":").first ?? "") ?? -1) }.map { $0["line"] }),
                 "apps": .array(apps),
                 "models": Models.state(), "remote": remote, "links": OwnerMCP.links(remote: remote), "unknown_clients": J(Connections.unmatched()), "setup": Setup.report(), "chat": ChatBot.status(),
                 "usage": .array(try Quota.grouped { r in
                     ["pool": r["pool"], "win": r["win"], "used": J(r["used_pct"].isNull ? "?" : "\(Int(r["used_pct"].dbl.rounded()))%"),
-                     "pct": r["used_pct"], "resets": J(fmtTime(r["resets_at"].optDbl, "EEE HH:mm")), "label": r["label"], "throttle": r["throttle"],
+                     "pct": r["used_pct"], "resets": J(when(r["resets_at"].optDbl)), "label": r["label"], "throttle": r["throttle"],
                      "billing": r["billing"], "members": r["members"], "source": r["source"]]
                 }), "usage_ask": Quota.pendingAsks(), "reserve": Config.get("reserve")]
     }
@@ -477,7 +534,7 @@ public enum AppState {
 
     /// Continue the work that waited for its app's folder once that folder is back; the window asks on every refresh.
     public static func resumeFolders() throws {
-        if try !AppFolder.resume().isEmpty { _ = try Decide.maybeStart() }
+        if try !AppFolder.resume().isEmpty { _ = try Decide.startIfLeft() }
     }
 
     /// The owner's answer to where an app's folder is now (see AppFolder.move).
@@ -485,7 +542,7 @@ public enum AppState {
         defer { _ = refreshGit() }
         do {
             let (what, lines) = try AppFolder.move(slug, to: folder)
-            return ["ok": true, "message": J(([what] + lines).map { $0.prefix(1).uppercased() + $0.dropFirst() + "." }.joined(separator: " ") + (try Decide.maybeStart()))]
+            return ["ok": true, "message": J(([what] + lines).map { $0.prefix(1).uppercased() + $0.dropFirst() + "." }.joined(separator: " ") + (try Decide.maybeStart(slug)))]
         } catch { return ["ok": false, "message": J("The folder was not changed: \(error).")] }
     }
 
@@ -627,12 +684,12 @@ public enum AppState {
 
     /// Apply one choice from the app; start the studio when that leaves work queued and nothing running.
     public static func act(_ workId: Int, _ choice: String) throws -> JSON {
-        guard let it = try Decide.items().first(where: { $0["work"]["id"].int == workId }), it["options"].strings.contains(choice) else {
+        guard let it = try Decide.items().first(where: { $0["work"]["id"].int == workId }), Decide.offers(it, choice) else {
             return ["ok": false, "message": "That item is no longer waiting, or the choice is not valid for it."]
         }
-        let msg = firstNonEmpty(try Decide.apply(it, choice), "Opened the evidence in your text editor.")
+        let msg = firstNonEmpty(try Decide.apply(it, choice), "Opened the evidence in your text editor")
         try DB.audit("ui.act", project: it["work"]["project"].str, work: workId, ["choice": J(choice.cut(40))])
-        return ["ok": true, "message": J(msg + (try Decide.maybeStart()))]
+        return ["ok": .bool(Decide.recorded(msg)), "message": J(msg + "." + (try Decide.maybeStart(it["work"]["project"].s)))]
     }
 
     public static func setPlatform(_ project: String, _ family: String, _ on: Bool) -> JSON {
@@ -645,6 +702,19 @@ public enum AppState {
         }
     }
 
+    /// Pause or resume all work. The scheduler ends when everything is paused, so resuming starts it again when work is left.
+    public static func pauseAll(_ on: Bool) throws -> JSON {
+        try Projects.pauseAll(on)
+        return ["ok": true, "message": J(on ? "Everything is paused." : "Resumed." + (try Decide.maybeStart()))]
+    }
+
+    /// Activate or deactivate an app; active work goes on without another click.
+    public static func setApp(_ slug: String, active: Bool) throws -> JSON {
+        try Projects.setProjectState(slug, active ? "active" : "paused")
+        let name = try DB.project(slug)?["name"].s ?? slug
+        return ["ok": true, "message": J(active ? "Reactivated \(name)." + (try Decide.maybeStart()) : "Deactivated \(name). Its queued work and files were kept.")]
+    }
+
     /// Run a settings change from the app and report it in one sentence.
     public static func change(_ what: String, _ body: () throws -> Void) -> JSON {
         do {
@@ -655,17 +725,19 @@ public enum AppState {
         }
     }
 
-    /// Queue owner work; `os` (ios | ipados | macos) marks it as for one OS, so that OS's specialist settings apply.
+    /// Queue owner work; `os` (ios | ipados | macos) marks it as for one OS, so that OS's specialist settings apply. `start` names a workflow step.
     public static func enqueue(_ project: String, _ kind: String, _ title: String, os: String = "", details: String = "",
                                acceptance: [String] = [], priority: Int = 0, start: String = "") -> JSON {
         do {
             guard !title.trimmed.isEmpty else { throw StudioError.value("give the work a title") }
+            if !os.isEmpty { try Projects.check(os: os, DB.project(project)) }
+            guard start.isEmpty || Workflow.nodes[start] != nil else { throw StudioError.value("unknown workflow step \(start)") }
             var pl: JSON = os.isEmpty ? ["by": "owner"] : ["platform": J(os), "by": "owner"]
             if !details.trimmed.isEmpty { pl["instructions"] = J(details.trimmed); if kind == "product" { pl["idea"] = J(details.trimmed) } }
             if !acceptance.isEmpty { pl["acceptance"] = J(acceptance) }
             if !start.isEmpty { pl["start"] = J(start) }
             let id = try Projects.enqueue(project, kind, title.trimmed, payload: pl, priority: priority)
-            return ["ok": true, "message": J("Queued work #\(id)." + (try Decide.maybeStart()))]
+            return ["ok": true, "message": J("Queued work #\(id)." + (try Decide.maybeStart(project)))]
         } catch {
             return ["ok": false, "message": J("Not queued: \(error).")]
         }
@@ -689,8 +761,7 @@ public enum AppState {
     /// An app's work items (open only unless all), newest first, for chats and editors.
     public static func listWork(_ project: String, all: Bool = false) throws -> [JSON] {
         guard try DB.project(project) != nil else { throw StudioError.value("unknown app \(project)") }
-        return try DB.q("SELECT * FROM work WHERE project=? ORDER BY id DESC LIMIT 200", project)
-            .filter { all || !["done", "cancelled", "failed"].contains($0["state"].s) }
+        return try DB.q("SELECT * FROM work WHERE project=?" + (all ? "" : " AND state NOT IN ('done','cancelled','failed')") + " ORDER BY id DESC", project)
     }
 
     /// Edit a work item: title, details (agent instructions), acceptance criteria and priority while it is not running or finished;
@@ -724,7 +795,7 @@ public enum AppState {
     /// Resume (or retry a quota wait) and start the studio so it runs without another click.
     public static func resumeWork(_ id: Int) -> JSON {
         var r = updateWork(id, action: "resume")
-        if r["ok"].truthy, let started = try? start() { r["message"] = J(r["message"].s + " " + started) }
+        if r["ok"].truthy, let next = try? Decide.maybeStart(DB.work(id)?["project"].s) { r["message"] = J(r["message"].s + next) }
         return r
     }
 

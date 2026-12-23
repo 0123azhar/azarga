@@ -43,15 +43,15 @@ final class BoardTests: Base {
 
     func testBoardIsBoundedAndCanBeSwitchedOff() throws {
         let repo = try repoWithAlarm(), w = try project("demo", workdir: repo)
-        Config.set("board.max_entries", 3)
+        try Config.set("board.max_entries", 3)
         for i in 0..<5 {
             Board.record(w, project: "demo", node: "build", provider: "claude", cwd: repo,
                          .array([["kind": "map", "file": "Sources/Alarm.swift", "lines": J("\(i)"), "text": J("note \(i)")]]))
         }
         XCTAssertEqual(try Board.list("demo").map { $0["text"].s }, ["note 4", "note 3", "note 2"])
-        Config.set("board.max_notes", 0)
+        try Config.set("board.max_notes", 0)
         XCTAssertEqual(Board.record(w, project: "demo", node: "build", provider: "claude", cwd: repo, .array([note("map", "Sources/Alarm.swift", "y")])), 0)
-        Config.set("board.k", 0)
+        try Config.set("board.k", 0)
         XCTAssertEqual(Board.forPrompt(w, project: "demo", node: "debug", cwd: repo, query: "x"), "")
         let id = try Board.list("demo")[0]["id"].int
         try Board.forget(id)

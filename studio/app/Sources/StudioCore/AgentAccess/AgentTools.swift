@@ -68,3 +68,41 @@ public enum OwnerFiles {
         _ = try? DB.audit("owner.file.saved", ref: rel, ["bytes": .int(text.utf8.count)])
     }
 }
+
+/// The file that the owner has open in the Files tab. The app keeps it outside the view, so an edit outlives the tab and the window.
+public struct OpenFile {
+    public let root: String
+    public private(set) var name: String?
+    public var text = ""
+    public private(set) var note = ""
+    private var saved = ""
+
+    public init(_ root: String) { self.root = root }
+
+    public var unsaved: Bool { name != nil && text != saved }
+
+    /// Show another file; refused while this one has an edit that is not saved.
+    public mutating func open(_ file: String) {
+        guard !unsaved else { if file != name { note = "Save or revert \((name! as NSString).lastPathComponent) first" }; return }
+        read(file)
+    }
+
+    /// What the file says by now, unless it has an edit that is not saved: an agent may have changed it while nobody looked.
+    public mutating func refresh() { if !unsaved, let name { read(name) } }
+
+    /// Back to what the file says now. The edit goes even when the file cannot be read any more: otherwise it would keep every other file
+    /// from opening.
+    public mutating func revert() { text = saved; if let name { read(name) } }
+
+    /// False, with the reason in `note`, when nothing was written.
+    @discardableResult public mutating func save() -> Bool {
+        guard let name else { return true }
+        do { try OwnerFiles.save(root, name, text, opened: saved) } catch { note = "\(error)"; return false }
+        saved = text; note = "Saved \(fmtTime(now(), "HH:mm:ss"))"
+        return true
+    }
+
+    private mutating func read(_ file: String) {
+        do { text = try OwnerFiles.read(root, file); saved = text; name = file; note = "" } catch { note = "\(error)" }
+    }
+}

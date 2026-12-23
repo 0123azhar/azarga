@@ -25,7 +25,7 @@ final class RepairBriefTests: Base {
         XCTAssertTrue(large["fresh"].truthy)
         XCTAssertTrue(large["reason"].s.contains("90000"))
 
-        Config.set("repair.session_max_fresh", 0)
+        try Config.set("repair.session_max_fresh", 0)
         let same: JSON = ["session": ["id": "same-session"], "repair": ["fingerprint": large["fingerprint"]]]
         let retained = RepairBrief.make(work, state: same, failing: failure("XCTAssertEqual failed"), round: 2)
         XCTAssertFalse(retained["fresh"].truthy)

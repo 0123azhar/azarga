@@ -19,7 +19,7 @@ struct DiskPanel: View {
                 if loading { ProgressView().controlSize(.small) }
                 Button { load() } label: { Label("Measure", systemImage: "arrow.clockwise") }.buttonStyle(Pill()).disabled(loading)
             }
-            Text("The studio keeps test result bundles for unfinished work (its newest 3) and for 2 days after work ends, tidying every hour. Build caches speed up the next build; clearing them is safe but that build is slower once. Folders outside the studio are only shown.")
+            Text("The studio keeps the newest 3 test result bundles of each work item, until 2 days after it ends. Build caches speed up the next build; clearing them is safe but that build is slower once. Folders outside the studio are only shown.")
                 .font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
                 ForEach(Array(d["rows"].arr.enumerated()), id: \.offset) { _, r in
@@ -107,7 +107,7 @@ struct BundlePanel: View {
                 Chip(text: DiskPanel.size(b["mb"].int))
                 Spacer()
                 Button { reveal(path) } label: { Image(systemName: "folder") }.help("Show in Finder")
-                Button { copyText(RunDump.prompt(path)); store.message = "Prompt copied: paste it into Claude Code or Codex in the game-producer repo" } label: { Image(systemName: "text.bubble") }
+                Button { copyText(RunDump.prompt(path)); store.say("Prompt copied: paste it into Claude Code or Codex in the azarga repository") } label: { Image(systemName: "text.bubble") }
                     .help("Copy a prompt for an outside agent")
                 Menu {
                     Button("Open README.md") { NSWorkspace.shared.open(URL(fileURLWithPath: Files.join(path, "README.md"))) }
@@ -125,7 +125,7 @@ struct BundlePanel: View {
                 Divider().overlay(Theme.line)
                 HStack {
                     Text("Replay").foregroundStyle(Theme.text)
-                    Picker("", selection: Binding(get: { pick[path] ?? works[0] }, set: { pick[path] = $0 })) {
+                    Picker("Work item to replay", selection: Binding(get: { pick[path] ?? works[0] }, set: { pick[path] = $0 })) {
                         ForEach(works, id: \.self) { Text("work #\($0)").tag($0) }
                     }
                     .labelsHidden().fixedSize()
@@ -147,7 +147,7 @@ struct BundlePanel: View {
     func load() { store.background({ .array(RunDump.bundles()) }) { list = $0.arr } }
 
     func export(_ focus: Int?) {
-        store.message = "Exporting a debug bundle…"
+        store.say("Exporting a debug bundle…")
         store.act({
             let b = try RunDump.make(focus)
             DispatchQueue.main.async { copyText(RunDump.prompt(b)); reveal(b) }

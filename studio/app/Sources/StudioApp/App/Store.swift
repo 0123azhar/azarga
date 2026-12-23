@@ -1,4 +1,5 @@
-// The observable store the views read from. Data and actions come from StudioCore.AppState, on one background thread (DatabaseWorker).
+// The observable store the views read from. Data and actions come from StudioCore.AppState, on one background thread (DatabaseWorker);
+// housekeeping has another.
 @_spi(Internal) import SwilChainCore
 import Combine
 import Foundation
@@ -6,32 +7,48 @@ import StudioCore
 
 final class Store: ObservableObject {
     @Published var state: JSON = [:]
-    /// One-off notice in the top bar. Success notices clear themselves after 6 s; failures (sticky) stay until closed.
-    @Published var message = "" {
-        didSet {
-            let m = message, keep = sticky
-            sticky = false
-            guard !m.isEmpty, !keep, !m.hasPrefix("Failed"), !m.hasPrefix("Could not") else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in if self?.message == m { self?.message = "" } }
-        }
+    /// One-off notice in the top bar. The one of a success goes after 6 s; that of a failure stays until it is closed.
+    @Published private(set) var message = ""
+    @Published private(set) var failed = false
+
+    func say(_ text: String, failed bad: Bool = false) {
+        message = text; failed = bad
+        guard !text.isEmpty, !bad else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in if let self, message == text, !failed { message = "" } }
     }
-    var sticky = false
+
+    /// The answer of an action.
+    func say(_ r: JSON) { say(firstNonEmpty(r["message"].s, r["error"].s), failed: !r["ok"].truthy) }
+
+    /// Actions at work, by key. The buttons of such an action stay off until the state after it is on screen: a second click would queue
+    /// the same work twice, or answer a question that is no longer asked.
+    @Published private(set) var busy: Set<String> = []
     @Published var newApp = false
     @Published var vscodeSheet = false
     @Published var loaded = false
-    private let worker = DatabaseWorker(), watch = StateWatch()
+    private let worker = DatabaseWorker(), keeper = DatabaseWorker(), watch = StateWatch()
+    /// One after another, so that two changes of a setting end in the order they were made.
+    private let commands = DispatchQueue(label: "studio-app-commands", qos: .userInitiated)
     private var timer: Timer?
 
     init() {
         worker.name = "studio-app-db"
         worker.start()
+        keeper.name = "studio-app-housekeeping"
+        keeper.start()
         refresh()
         worker.run { _ = try? Guide.sync() }      // the guide index follows the installed version from the first second
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.refresh(byTimer: true) }
         refreshDevice()
         deviceTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.refreshDevice() }
         refreshTriage()
-        triageTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in self?.refreshTriage() }
+        housekeeping()
+        triageTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in self?.refreshTriage(); self?.housekeeping() }
+    }
+
+    /// Off the worker of the window: a push to the phone can wait for the network.
+    private func housekeeping() {
+        keeper.run("housekeeping") { if !Scheduler.isRunning() { try? Scheduler.housekeeping() } }
     }
 
     /// Problems the diagnostics triage finds now (the sidebar badge on Diagnostics): every 5 minutes and whenever that page refreshes.
@@ -67,49 +84,103 @@ final class Store: ObservableObject {
         }
     }
 
-    /// Build + run on connected devices takes minutes, so it runs off the database worker like the device light.
+    /// Building and running on the connected devices takes minutes, so it runs off the database worker like the device light.
     @Published var deviceRunning = false
     func runOnDevices(_ project: String) {
         guard !deviceRunning else { return }
         deviceRunning = true
-        message = "Building and running on iPhone/iPad…"
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let r: JSON
-            do { r = try Apple.runOnDevices(project) } catch { r = ["ok": false, "message": J("\(error)")] }
-            DispatchQueue.main.async { self?.deviceRunning = false; self?.sticky = !r["ok"].truthy; self?.message = r["message"].s }
-        }
+        say("Building and running on iPhone/iPad…")
+        background({ try Apple.runOnDevices(project) }) { [weak self] r in self?.deviceRunning = false; self?.say(r) }
     }
 
-    /// Show the state as it is now. A round of the timer reads it only when there can be news.
-    func refresh(byTimer: Bool = false) {
-        Quota.autoRefresh()
-        worker.run(byTimer ? "timer" : "refresh") { [weak self] in
-            if byTimer, self?.watch.due() != true { return }
-            try? AppState.resumeFolders()             // a disk that was connected again
-            do {
-                let s = try AppState.state()
-                DispatchQueue.main.async { self?.state = s; self?.loaded = true }
-            } catch {
-                self?.watch.failed()                  // the last known state stays: an empty one would say that nothing needs the owner
-                DispatchQueue.main.async {
-                    self?.state["error"] = J("The studio database could not be read, so this may be out of date: \(error)")
-                    self?.loaded = true
+    /// The apps that are being rebuilt. That takes minutes as well, and every other button has to work meanwhile, "Pause everything" first of all.
+    @Published private(set) var rebuilding: Set<String> = []
+    func rebuild(_ slug: String) {
+        guard rebuilding.insert(slug).inserted else { return }
+        background({ try Projects.rebuildRelaunch(slug) }) { [weak self] r in
+            self?.rebuilding.remove(slug)
+            self?.say(r)
+            self?.refresh()
+            if r["relaunch_studio"].truthy {
+                Task { @MainActor in
+                    relaunchStudio()
+                    self?.say(["ok": true, "message": "Rebuilt Game Studio. This window is still the earlier version: quit it and open it again when you are ready."])
                 }
             }
         }
     }
 
-    /// Run an action off the main thread, show its one-line result, then reload.
-    func act(_ body: @escaping () throws -> JSON, done: ((JSON) -> Void)? = nil) {
+    /// The question that the Studio agent is working on, and the last one that it could not answer. They are not in its page: leaving the page
+    /// would lose the request, and a second one could run beside it.
+    @Published private(set) var agentAsked = ""
+    @Published private(set) var agentFailed: (question: String, why: String)?
+    private var agentRequest: Sh.CancellationToken?
+
+    /// Runs as a `studio` process of its own, which ends by itself; the database worker never waits on a model.
+    func askAgent(_ question: String) {
+        guard agentRequest == nil else { return }
+        let request = Sh.CancellationToken()
+        agentRequest = request; agentAsked = question; agentFailed = nil
+        background({
+            let r = Sh.run([Store.studioBin, "agent", "ask", question], timeout: StudioAgent.longest, cancellation: request)
+            return ["error": J(r.code == 0 ? "" : CLI.reason(r.text))]
+        }) { [weak self] r in
+            guard let self, agentRequest === request else { return }
+            agentRequest = nil; agentAsked = ""
+            if !r["error"].s.isEmpty { agentFailed = (question, "Could not answer: \(r["error"].s)") }
+            refresh()
+        }
+    }
+
+    func stopAgent() { agentRequest?.cancel(); agentRequest = nil; agentAsked = "" }
+    func forgetAgentFailure() { agentFailed = nil }
+
+    private var editors: [String: FileEditor] = [:]
+    /// The Files tab of the app in the folder `root`: one for all its work items, and still there when the window is opened again.
+    func editor(_ root: String) -> FileEditor {
+        if let e = editors[root] { return e }
+        let e = FileEditor(root)
+        editors[root] = e
+        return e
+    }
+    var unsavedEdits: [FileEditor] { editors.values.filter { $0.file.unsaved }.sorted { $0.file.root < $1.file.root } }
+
+    /// Show the state as it is now. A round of the timer reads it only when there can be news. `shown` runs once it is on screen.
+    func refresh(byTimer: Bool = false, shown: (() -> Void)? = nil) {
+        Quota.autoRefresh()
+        worker.run(byTimer ? "timer" : shown == nil ? "refresh" : "") { [weak self] in
+            if byTimer, self?.watch.due() != true { return }
+            try? AppState.resumeFolders()             // a disk that was connected again
+            do {
+                let s = try AppState.state()
+                DispatchQueue.main.async { self?.state = s; self?.loaded = true; shown?() }
+            } catch {
+                self?.watch.failed()                  // the last known state stays: an empty one would say that nothing needs the owner
+                DispatchQueue.main.async {
+                    self?.state["error"] = J("The studio database could not be read, so this may be out of date: \(error)")
+                    self?.loaded = true
+                    shown?()
+                }
+            }
+        }
+    }
+
+    /// Run an action off the main thread, show its one-line result, then reload. With a `key` it is not started again before that (see `busy`).
+    func act(key: String? = nil, _ body: @escaping () throws -> JSON, done: ((JSON) -> Void)? = nil) {
+        if let key { guard busy.insert(key).inserted else { return } }
         worker.run { [weak self] in
             let r: JSON
             do { r = try body() } catch { r = ["ok": false, "message": J("\(error)")] }
-            DispatchQueue.main.async { self?.sticky = !r["ok"].truthy; self?.message = r["message"].s; done?(r) }
-            self?.refresh()
+            DispatchQueue.main.async { self?.say(r); done?(r) }
+            self?.refresh(shown: key.map { key in { _ = self?.busy.remove(key) } })
         }
     }
 
     var decisions: [JSON] { state["decisions"].arr }
+
+    /// False while the database cannot be read. An empty list then says nothing, and must not look like "there is none".
+    var known: Bool { state["error"].s.isEmpty }
+    static let unknown = "Not known while the studio database cannot be read."
 
     /// The bundled `studio` command (inside Game Studio.app), else the installed one.
     static var studioBin: String {
@@ -117,14 +188,15 @@ final class Store: ObservableObject {
         return FileManager.default.isExecutableFile(atPath: inBundle) ? inBundle : "/opt/homebrew/bin/studio"
     }
 
-    /// Start remote access as its own process, so it keeps running while the window is closed.
+    /// Start remote access as its own process, so it keeps running while the window is closed. Why it ends is in its state (Remote.status).
     func startRemote() {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: Store.studioBin)
         p.arguments = ["remote", "start"]
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
-        do { try p.run(); message = "Remote access starting…" } catch { message = "Could not start remote access: \(error)" }
+        p.terminationHandler = { [weak self] _ in DispatchQueue.main.async { self?.refresh() } }
+        do { try p.run(); say("Remote access starting…") } catch { say("Could not start remote access: \(error)", failed: true) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in self?.refresh() }
     }
 
@@ -137,13 +209,14 @@ final class Store: ObservableObject {
         }
     }
 
-    /// Run a command off the main thread and show its result.
+    /// Run a command and show its result. It may take minutes (an install), so it runs off the database worker.
     func shell(_ args: [String], _ okText: String, input: String? = nil) {
-        worker.run { [weak self] in
+        commands.async { [weak self] in
             let r = Sh.run(args, input: input, timeout: 900)
-            let why = r.text.components(separatedBy: "\n").first { $0.hasPrefix("FAIL") } ?? String(r.text.suffix(300))
-            DispatchQueue.main.async { self?.message = r.code == 0 ? okText : "Failed: \(why)" }
-            self?.refresh()
+            DispatchQueue.main.async {
+                self?.say(r.code == 0 ? okText : CLI.reason(r.text), failed: r.code != 0)
+                self?.refresh()
+            }
         }
     }
 
@@ -163,7 +236,7 @@ final class Store: ObservableObject {
         do {
             try ("#!/bin/zsh\ntrap \(quote(finish)) EXIT\n\(command)\n").write(toFile: scriptPath, atomically: true, encoding: .utf8)
         } catch {
-            message = "Could not prepare \(plan.provider.capitalized) setup: \(error)"
+            say("Could not prepare \(plan.provider.capitalized) setup: \(error)", failed: true)
             return false
         }
         let terminalCommand = "/bin/zsh \(quote(scriptPath))"
@@ -172,10 +245,16 @@ final class Store: ObservableObject {
         let r = Sh.run(["osascript", "-e", script], timeout: 15)
         if !r.ok {
             try? FileManager.default.removeItem(atPath: scriptPath)
-            message = "Could not open \(plan.provider.capitalized) setup: \(r.err.cut(180))"
+            say("Could not open \(plan.provider.capitalized) setup: \(r.err.cut(180))", failed: true)
         }
         return r.ok
     }
+}
+
+/// The Files tab's open file, for the views that show it.
+final class FileEditor: ObservableObject {
+    @Published var file: OpenFile
+    init(_ root: String) { file = OpenFile(root) }
 }
 
 struct ProviderSetupPlan: Identifiable {

@@ -38,9 +38,9 @@ final class GuideTests: Base {
     }
 
     func testKnowledgeSettings() throws {
-        Knowledge.setSemantic(false)
+        try Knowledge.setSemantic(false)
         XCTAssertFalse(Knowledge.state()["enabled"].truthy)
-        Knowledge.setSemantic(true)
+        try Knowledge.setSemantic(true)
         try Knowledge.setMinSimilarity(0.55)
         XCTAssertEqual(Knowledge.state()["min_similarity"].dbl, 0.55)
         XCTAssertThrowsError(try Knowledge.setMinSimilarity(1.5))

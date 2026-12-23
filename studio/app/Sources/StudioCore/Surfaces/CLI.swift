@@ -94,7 +94,8 @@ public enum CLI {
         for r in try Approvals.pending(slug) {
             rows.append("approval \(r["id"].s) \(r["project"].s) \(r["action"].s): \(r["summary"].s.cut(60)) (expires \(when(r["expires"])))")
         }
-        o.set(true, "\(st["projects"].arr.count) projects" + (st["paused_all"].truthy ? " (ALL PAUSED)" : ""), rows)
+        let n = st["projects"].arr.count
+        o.set(true, "\(n) project\(n == 1 ? "" : "s")" + (st["paused_all"].truthy ? " (ALL PAUSED)" : ""), rows)
     }
 
     static func components(_ a: Args, _ o: inout Out) throws {
@@ -111,7 +112,7 @@ public enum CLI {
         if let w = try a.int("work") { return o.set(true, "work #\(w): \(try Projects.setWorkState(w, action))") }
         if let p = a["project"] {
             try Projects.setProjectState(p, ["pause": "paused", "resume": "active", "cancel": "cancelled"][action]!)
-            return o.set(true, "project \(p) \(action)d")
+            return o.set(true, "project \(p) \(["pause": "paused", "resume": "resumed", "cancel": "cancelled"][action]!)")
         }
         o.set(false, action == "cancel" ? "give --project or --work" : "give --project, --work or --all")
     }
@@ -281,7 +282,7 @@ public enum CLI {
         Command(name: "approve", usage: "<code> [--deny]", help: "answer an approval with its one-time code", pos: 1...1) { a, o in
             do {
                 let r = try Approvals.respond(a.pos[0], a.has("deny") ? "deny" : "approve", NSUserName(), channel: "local")
-                o.set(true, "\(r["id"].s) \(r["state"].s): \(r["project"].s) \(r["action"].s)" + (r["work_id"].truthy ? " (work #\(r["work_id"].int) requeued)" : ""))
+                o.set(true, "\(r["id"].s) \(r["state"].s): \(r["project"].s) \(r["action"].s)" + (try DB.work(r["work_id"].int).map { " (work #\($0["id"].int) is \($0["state"].s))" } ?? ""))
             } catch StudioError.approval(let e) { o.set(false, e) }
         },
         Command(name: "approvals", usage: "[--project P]", help: "pending approvals", pos: 0...0) { a, o in
@@ -300,14 +301,14 @@ public enum CLI {
                       "\(k): " + (c[k].str ?? c[k].strings.joined(separator: " "))
                   })
         },
-        Command(name: "run", usage: "[--drain [--wait-quota]] [--ticks N]", help: "one scheduling round in the foreground (--drain: until nothing is runnable; --wait-quota: also stay for quota waits)", pos: 0...0) { a, o in
+        Command(name: "run", usage: "[--drain [--wait-quota]] [--ticks N]", help: "one scheduling round in the foreground (--drain: until nothing is runnable; --wait-quota: until nothing is left, also stay for quota waits and retries)", pos: 0...0) { a, o in
             let s = Scheduler()
             try s.lock()
             defer { s.unlock() }
             try s.recover()
             if a.has("drain") {
                 try DB.audit("scheduler.start", ["wait_quota": .bool(a.has("wait-quota"))])
-                let why = try s.drain(maxTicks: try a.int("ticks") ?? 50, waitQuota: a.has("wait-quota"))
+                let why = try s.drain(maxTicks: try a.int("ticks"), waitQuota: a.has("wait-quota"))
                 try DB.audit("scheduler.exit", ["why": J(why), "waiting_quota": .int(try Scheduler.quotaWaiting()), "runnable": .int(try Decide.runnable())])
             } else { try s.tick(wait: true) }
             try Notify.popup()                                   // the run may have ended in a waiting state
@@ -319,29 +320,28 @@ public enum CLI {
         },
         Command(name: "notify-setup", usage: "<ntfy|imessage> [--to X] [--topic T] [--server URL] [--off]", help: "turn a phone push channel on or off",
                 pos: 1...1) { a, o in
-            let ch = a.pos[0]
-            var how: [String]
+            let ch = a.pos[0], how: [String], cur = Notify.channels()
+            guard Notify.push.contains(ch) else { throw StudioError.value("channel must be ntfy or imessage") }
+            if a.has("off") {
+                try Config.set("notify.channels", J(cur.filter { $0 != ch }))
+                return o.set(true, "\(ch) push off")
+            }
             switch ch {
             case "ntfy":
-                if let s = a["server"] { Config.set("notify.ntfy.server", J(s)) }
+                if let s = a["server"] { try Config.set("notify.ntfy.server", J(s)) }
                 let topic = firstNonEmpty(a["topic"] ?? "", Config.get("notify.ntfy.topic").s, "studio-" + randomHex(14))
-                Config.set("notify.ntfy.topic", J(topic))
+                try Config.set("notify.ntfy.topic", J(topic))
                 how = ["1. Install the ntfy app on the phone and allow notifications.", "2. Subscribe to topic: \(topic)",
                        "   server: \(Config.get("notify.ntfy.server").s)", "3. Run `studio notify-test`.",
                        "The topic name is the only access control on a public server: keep it private. Approval codes are never pushed."]
-            case "imessage":
-                guard let to = a["to"] else { return o.set(false, "imessage needs --to PHONE_OR_APPLE_ID") }
-                Config.set("notify.imessage.to", J(to))
+            default:
+                let to = firstNonEmpty(a["to"] ?? "", Config.get("notify.imessage.to").s)
+                guard !to.isEmpty else { return o.set(false, "imessage needs --to PHONE_OR_APPLE_ID") }
+                try Config.set("notify.imessage.to", J(to))
                 how = ["1. Run `studio notify-test`; macOS asks once to let this terminal control Messages: allow it.",
                        "A message you send to your own Apple ID may arrive without a banner; a second number or address is more reliable."]
-            default: throw StudioError.value("channel must be ntfy or imessage")
             }
-            let cur = Notify.channels()
-            if a.has("off") {
-                Config.set("notify.channels", J(cur.filter { $0 != ch }))
-                return o.set(true, "\(ch) push off")
-            }
-            Config.set("notify.channels", J(cur + (cur.contains(ch) ? [] : [ch])))
+            try Config.set("notify.channels", J(cur + (cur.contains(ch) ? [] : [ch])))
             o.set(true, "\(ch) push on; channels: \(Notify.channels().joined(separator: ", "))", how)
         },
         Command(name: "notify-test", usage: "", help: "send a test push to the phone", pos: 0...0) { _, o in
@@ -363,12 +363,7 @@ public enum CLI {
         },
         Command(name: "platforms", usage: "<project> [--set ios,macos]", help: "show or choose the OSes a project builds for", pos: 1...1) { a, o in
             var cur = try project(a.pos[0])["platforms"].strings
-            if let set = a["set"] {
-                let want = Set(set.split(separator: ",").map(String.init))
-                for fam in Projects.apple.filter(want.contains) + Projects.apple.filter({ !want.contains($0) }) {   // add first, so one OS always remains
-                    cur = try Projects.setPlatform(a.pos[0], fam, want.contains(fam))
-                }
-            }
+            if let set = a["set"] { cur = try Projects.setPlatforms(a.pos[0], Set(set.split(separator: ",").map { String($0).trimmed })) }
             o.set(true, "\(a.pos[0]) builds for: \(cur.joined(separator: ", "))")
         },
         Command(name: "models", usage: "[tier … | specialist … | limit … | add-provider <name> <adapter> <path> <cheap> <standard> <deep> | onboard <provider> | remove|logout <provider>] [--provider P] [--model M] [--effort E] [--clear] [--app SLUG] [--os ios|ipados|macos]",
@@ -391,7 +386,7 @@ public enum CLI {
         Command(name: "waiting", usage: "[--popup] [--auto on|off]", help: "what the studio waits on and why; --popup shows it now", pos: 0...0) { a, o in
             if let auto = a["auto"] {
                 guard ["on", "off"].contains(auto) else { throw StudioError.value("--auto must be on or off") }
-                Config.set("notify.popup", .bool(auto == "on"))
+                try Config.set("notify.popup", .bool(auto == "on"))
             }
             let items = try Notify.waiting()
             if a.has("popup") { try Notify.popup(force: true) }
@@ -412,11 +407,14 @@ public enum CLI {
             }
             if let q = a["query"] {
                 guard let scope = a["scope"] else { return o.set(false, "--query needs --scope (project:<slug> or shared)") }
+                if scope.hasPrefix("project:") { _ = try project(String(scope.dropFirst("project:".count))) }
                 return o.set(true, q + (Embed.current == nil ? " (keyword only: no embedding model installed)" : ""), try Rag.search(scope, q, semantic: !a.has("keyword")).map {
                     "\($0["source"].s) (\($0["kind"].s), rev \(firstNonEmpty($0["revision"].s, "-"))\($0["similarity"].truthy ? ", similarity \($0["similarity"].dbl)" : "")): \(J($0["text"].s.cut(100)).dump())"
                 })
             }
-            o.set(true, "refreshed", try Rag.refresh(a["scope"]).obj.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value.dump())" })
+            let r = try Rag.refresh(a["scope"]).obj.sorted { $0.key < $1.key }, left = r.filter { $0.value["skipped"].truthy }.count
+            o.set(left == 0, left == 0 ? "refreshed" : "refreshed, but the files of \(left) app\(left == 1 ? "" : "s") cannot be read",
+                  r.map { "\($0.key): \($0.value["skipped"].str ?? ($0.value.isNull ? "unchanged" : $0.value.dump()))" })
         },
         Command(name: "guide", usage: "[topic…] [--refresh]", help: "what the studio can do: no topic lists capabilities, a topic searches the guide and manuals; --refresh re-indexes the guide", pos: 0...12) { a, o in
             if a.has("refresh") { let r = try Guide.sync(force: true); return o.set(true, "guide indexed: \(r["documents"].int) documents, \(r["passages"].int) passages") }
@@ -440,6 +438,10 @@ public enum CLI {
             rows.append("agent tools: \(builtIns.isEmpty ? "Studio files, terminal and web" : "provider built-ins kept for \(builtIns.joined(separator: ", "))"); terminal sandbox: "
                         + "\(Seatbelt.available ? "on" : "OFF"), network \(Config.get("terminal.network").truthy ? "allowed" : "blocked")")
             rows.append("home: \(Config.home())")
+            if let damage = Config.damage() {
+                rows.append("settings: \(damage)")
+                ok = false
+            }
             for (slug, line, active) in try AppFolder.report() {
                 rows.append("app \(slug): \(line)")
                 ok = ok && !active
@@ -508,11 +510,12 @@ public enum CLI {
             o.head = ""                                          // stdout belongs to the protocol: print nothing
         },
         Command(name: "connect", usage: "[claude-desktop|claude-code|codex|xcode|vscode|all] [--remove]",
-                help: "attach the studio to Claude and ChatGPT/Codex chats (owner MCP tools, including digest-bound approvals)", pos: 0...1) { a, o in
+                help: "attach the studio to Claude, Codex, Xcode and VS Code chats (owner MCP tools; release approvals stay with you on the Mac)", pos: 0...1) { a, o in
             let exe = env("STUDIO_BIN") ?? ((try? FileManager.default.destinationOfSymbolicLink(atPath: "/opt/homebrew/bin/studio")).map { _ in "/opt/homebrew/bin/studio" }
                 ?? CommandLine.arguments[0])
-            let lines = OwnerMCP.connect(a.pos.first ?? "all", remove: a.has("remove"), studio: exe)
-            o.set(!lines.contains { $0.hasPrefix("FAIL") }, a.has("remove") ? "studio detached from chat apps" : "studio attached to chat apps", lines)
+            let lines = OwnerMCP.connect(a.pos.first ?? "all", remove: a.has("remove"), studio: exe), bad = lines.filter { $0.hasPrefix("FAIL") }.count
+            let done = a.has("remove") ? "detached from" : "attached to"
+            o.set(bad == 0, bad == 0 ? "studio \(done) chat apps" : "studio could not be \(done) \(bad) of \(lines.count) chat app\(lines.count == 1 ? "" : "s")", lines)
         },
         Command(name: "prefs", usage: "[--project P] [--set KEY --value V] [--all]", help: "owner preferences added to every specialist prompt; --set saves one (no --project = every app, empty --value removes it)", pos: 0...0) { a, o in
             if let k = a["set"] { try Prefs.set(a["project"] ?? "", k, a["value"] ?? ""); o.set(true, "preference \(k) \((a["value"] ?? "").isEmpty ? "removed" : "saved")", []); return }
@@ -528,6 +531,7 @@ public enum CLI {
         Command(name: "board", usage: "[--project P] [--work N] [--forget ID]", help: "notes agents left for later agents (file map, ruled-out causes), shown while the file is unchanged; --forget removes one", pos: 0...0) { a, o in try board(a, &o) },
         Command(name: "trace", usage: "WORK_ID", help: "span tree of a work item: steps, agent calls, tool calls with durations, tokens, cost, errors", pos: 1...1) { a, o in
             guard let w = Int(a.pos[0]) else { throw StudioError.value("usage: studio trace WORK_ID") }
+            guard try DB.work(w) != nil else { return o.set(false, "no work #\(w)") }
             let t = try Spans.tree(w)
             o.set(true, "\(t.count) spans for work \(w)", t)
         },
@@ -587,7 +591,7 @@ public enum CLI {
         },
         Command(name: "privacy", usage: "[--stop | --resume | --purge] [--session-minutes 0|15|60|480] [--keep-days N] [--protect BUNDLE_ID] [--unprotect BUNDLE_ID]",
                 help: "screen privacy: who is using the screen, stop it, auto-off time for desktop control, desktop screenshot retention, protected apps", pos: 0...0) { a, o in
-            if a.has("stop") { Privacy.stop() }
+            if a.has("stop") { try Privacy.stop() }
             if a.has("resume") { Privacy.resume() }
             if let n = try a.int("session-minutes") { try Privacy.setSessionMinutes(n) }
             if let n = try a.int("keep-days") { try Privacy.setKeepDays(n) }
@@ -609,8 +613,9 @@ public enum CLI {
                 help: "remote access for ChatGPT: Cloudflare tunnel + OAuth sign-in confirmed with a code from the Mac app", pos: 1...2) { a, o in
             switch a.pos[0] {
             case "start":
+                guard let port = UInt16(exactly: try a.int("port") ?? Int(Remote.defaultPort)), port > 0 else { throw StudioError.value("--port must be 1 to 65535") }
                 o.head = ""
-                try Remote.run(port: UInt16(try a.int("port") ?? Int(Remote.defaultPort)), tunnel: a["tunnel"], hostname: a["hostname"]) { line in
+                try Remote.run(port: port, tunnel: a["tunnel"], hostname: a["hostname"]) { line in
                     print(line)
                     fflush(stdout)
                 }
@@ -618,7 +623,8 @@ public enum CLI {
             case "status":
                 let st = try Remote.status()
                 o.set(true, st["running"].truthy ? "remote access on: \(st["mcp_url"].s.isEmpty ? "waiting for the tunnel address" : st["mcp_url"].s)" : "remote access off",
-                      (st["agent_card_url"].s.isEmpty ? [] : ["A2A agent card: \(st["agent_card_url"].s)"])
+                      (st["ended"].s.isEmpty ? [] : ["it stopped: \(st["ended"].s)"])
+                      + (st["agent_card_url"].s.isEmpty ? [] : ["A2A agent card: \(st["agent_card_url"].s)"])
                       + st["pending"].arr.map { "sign-in code \($0["code"].s) for \($0["client"].s)" }
                       + st["clients"].arr.map { "client \($0["id"].s) \($0["name"].s)\($0["signed_in"].truthy ? " (signed in)" : "")" })
             case "revoke":
@@ -647,7 +653,7 @@ public enum CLI {
                 try StudioAgent.setEffort(a.pos[1]); o.set(true, "studio agent effort is \(a.pos[1])")
             case "direct":
                 guard a.pos.count == 2, ["on", "off"].contains(a.pos[1]) else { throw StudioError.value("usage: studio agent direct on|off") }
-                StudioAgent.setDirect(a.pos[1] == "on")
+                try StudioAgent.setDirect(a.pos[1] == "on")
                 o.set(true, a.pos[1] == "on" ? "studio agent works directly in app repositories" : "studio agent queues work items")
             default: throw StudioError.value("unknown agent command \(a.pos[0])")
             }
@@ -692,11 +698,18 @@ public enum CLI {
         },
     ]
 
+    /// Why a command failed, as the window shows it: its FAIL line without that word, else the end of what it printed.
+    public static func reason(_ output: String) -> String {
+        guard let l = output.components(separatedBy: "\n").first(where: { $0.hasPrefix("FAIL") }) else { return String(output.trimmed.suffix(300)) }
+        return l.replacingOccurrences(of: "^FAIL:? *", with: "", options: .regularExpression)
+    }
+
     /// Run one command. Returns the exit code and the text to print.
     public static func main(_ argv: [String]) -> (code: Int32, out: String) {
+        if argv.count > 1, argv[0] == "help" { return main([argv[1], "--help"]) }
         var o = Out()
         guard let name = argv.first, !["help", "-h", "--help"].contains(name) else {
-            o.set(true, "studio <command>; commands:", [])
+            o.set(true, "studio <command>; `studio help <command>` shows its options; commands:", [])
             return (0, o.text + commands.map { "  \(pad($0.name, 13)) \($0.help)" }.joined(separator: "\n") + "\n")
         }
         guard let cmd = commands.first(where: { $0.name == name }) else {
@@ -706,7 +719,10 @@ public enum CLI {
         let usage = "usage: studio \(cmd.name) \(cmd.usage)", a: Args
         do { a = try Args(Array(argv.dropFirst()), cmd.options) } catch { o.set(false, "\(error)", [usage]); return (1, o.text) }
         do {
-            if a.has("help") || !cmd.pos.contains(a.pos.count) { o.set(a.has("help"), usage, [cmd.help]) } else { try cmd.run(a, &o) }
+            if a.has("help") || !cmd.pos.contains(a.pos.count) { o.set(a.has("help"), usage, [cmd.help]) } else {
+                if cmd.options["project"] == true, let slug = a["project"], !slug.isEmpty { _ = try project(slug) }    // "0 lessons" hid a misspelled name
+                try cmd.run(a, &o)
+            }
         } catch { o.set(false, "\(error)".cut(300)) }
         if o.head.isEmpty { return (o.ok ? 0 : 1, o.rows.isEmpty ? "" : o.rows.joined(separator: "\n") + "\n") }
         return (o.ok ? 0 : 1, o.text)

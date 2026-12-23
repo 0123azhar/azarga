@@ -71,14 +71,14 @@ final class SimulatorTests: Base {
         XCTAssertEqual(calls, [["xcrun", "simctl", "boot", udid], ["xcrun", "simctl", "bootstatus", udid, "-b"]])
     }
 
-    func testReadySimulatorHonorsConfiguredDeviceAndMarksItBooted() {
+    func testReadySimulatorHonorsConfiguredDeviceAndMarksItBooted() throws {
         let payload = #"{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-2":[{"name":"iPad Air","udid":"D0B1C2D3-E4F5-6789-ABCD-0123456789AB","isAvailable":true},{"name":"iPhone 16","udid":"A0B1C2D3-E4F5-6789-ABCD-0123456789AB","isAvailable":true}]}}"#
         Simulator.runner = { [unowned self] args, _ in
             calls.append(args)
             return ShResult(code: 0, out: args[2] == "list" ? payload : "", err: "")
         }
         XCTAssertEqual(Apple.readySimulator().device?["name"].s, "iPhone 16")          // auto prefers an iPhone
-        Config.set("apple.simulator", "ipad air")
+        try Config.set("apple.simulator", "ipad air")
         let (d, st) = Apple.readySimulator()
         XCTAssertEqual(d?["name"].s, "iPad Air")
         XCTAssertTrue(d?["booted"].truthy ?? false)
@@ -86,10 +86,10 @@ final class SimulatorTests: Base {
         XCTAssertEqual(Apple.readySimulator("Pixel").status["reason"].s, "no-device")
     }
 
-    func testIOSChecksUseTheSimulatorUnlessTurnedOff() {
+    func testIOSChecksUseTheSimulatorUnlessTurnedOff() throws {
         let p: JSON = ["platforms": ["ios"]]
         XCTAssertEqual(Workflow.checkTargets(p).map { "\($0.0):\($0.1)" }, ["macos:test", "ios-sim:test"])
-        Config.set("apple.simulator", "off")
+        try Config.set("apple.simulator", "off")
         XCTAssertEqual(Workflow.checkTargets(p).map { "\($0.0):\($0.1)" }, ["macos:test", "ios-build:build"])
     }
 

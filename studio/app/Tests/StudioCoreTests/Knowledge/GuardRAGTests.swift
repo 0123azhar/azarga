@@ -112,9 +112,9 @@ final class GuardRAGTests: Base {
         XCTAssertEqual(try Rag.embedPending(), 2)                                                 // the stored model id: SemanticTests.testVectorsFollowTheirPassages
         XCTAssertEqual(try Rag.ingestText("project:a", "docs/save.md", "# Storage\n\nIt saves progress.\n\nIt also buys coins at checkout.", "requirements"), "updated")
         XCTAssertEqual(try count("SELECT count(*) n FROM rag_vec"), 1)                           // the old passage's vector went with it
-        Config.set("rag.min_similarity", 0.4)                                                     // purchase vs this passage: 0.447
+        try Config.set("rag.min_similarity", 0.4)                                                     // purchase vs this passage: 0.447
         XCTAssertEqual(try Rag.search("project:a", "purchase").count, 1)
-        Config.set("rag.min_similarity", 0.5)
+        try Config.set("rag.min_similarity", 0.5)
         XCTAssertEqual(try Rag.search("project:a", "purchase").count, 0)
         Embed.override = nil
         XCTAssertEqual(try Rag.embedPending(), 0)

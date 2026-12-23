@@ -12,14 +12,17 @@ final class BugHuntConfigTests: Base {
         try Files.mkdir(Config.home())
         let malformed: [(label: String, text: String)] = [
             ("trailing comma", "{\"notify\": {\"ntfy\": {\"topic\": \"mine\"}},}"),
+            ("emptied, so a provider that was switched off would be on again", ""),
             ("extra closing brace", "{\"products_dir\": \"/Users/me/Apps\", \"web\": {\"search_url\": \"https://s.example/?q=\"}}}"),
         ]
         for c in malformed {
             try Files.write(f, c.text)
-            Config.set("tick_s", 5)
-            XCTAssertEqual(Files.read(f), c.text, "set: \(c.label)")
-            Config.unset("notify.ntfy")
-            XCTAssertEqual(Files.read(f), c.text, "unset: \(c.label)")
+            XCTAssertThrowsError(try Config.set("tick_s", 5), c.label) { XCTAssertTrue("\($0)".contains("is not valid JSON"), "\($0)") }
+            XCTAssertThrowsError(try Config.unset("notify.ntfy"), c.label)
+            // The window said "It applies from the next agent run" for a setting that was not saved.
+            let r = AppState.change("Debug rounds: 2") { try Config.set("debug_rounds", 2) }
+            XCTAssertTrue(!r["ok"].truthy && r["message"].s.hasPrefix("Not changed: ") && r["message"].s.contains("is not valid JSON"), r.dump())
+            XCTAssertEqual(Files.read(f), c.text, c.label)
         }
     }
 }

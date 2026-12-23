@@ -19,6 +19,7 @@ struct CustomAgentBuilder: View {
     @State private var reviewedRole = ""
     @State private var roleTools = Set<String>()
     @State private var inspected: Instruction?
+    @State private var deleting: JSON?                      // a custom role or agent
 
     var body: some View {
         let roleNames = tools["roles"].arr.map { $0["role"].s }
@@ -39,8 +40,9 @@ struct CustomAgentBuilder: View {
             if !reviewedRole.isEmpty {
                 FlowLayout(spacing: 8) {
                     ForEach(reviewTools.sorted(), id: \.self) { tool in
-                        PaletteItem(name: tool, description: tools["descriptions"][tool].s, selected: roleTools.contains(tool))
-                            .pressable(selected: roleTools.contains(tool)) { if roleTools.contains(tool) { roleTools.remove(tool) } else { roleTools.insert(tool) }; inspectTool(tool) }
+                        PaletteItem(name: tool, description: tools["descriptions"][tool].s, selected: roleTools.contains(tool)) { inspectTool(tool) }
+                            .pressable(selected: roleTools.contains(tool)) { if roleTools.contains(tool) { roleTools.remove(tool) } else { roleTools.insert(tool) } }
+                            .accessibilityAction(named: "Show instructions") { inspectTool(tool) }
                     }
                 }
             }
@@ -52,7 +54,8 @@ struct CustomAgentBuilder: View {
                     HStack { VStack(alignment: .leading, spacing: 2) {
                         Text(r["name"].s).font(.callout.weight(.semibold)); Text(r["description"].s).font(.caption).foregroundStyle(Theme.muted)
                         Text("Based on \(label(r["base_role"].s)) · \(r["tools"].strings.joined(separator: ", "))").font(.caption2).foregroundStyle(Theme.muted)
-                    }; Spacer(); Button { removeRole(r["id"].s) } label: { Image(systemName: "trash") }.buttonStyle(.borderless) }
+                    }; Spacer(); Button { deleting = r } label: { Image(systemName: "trash") }.buttonStyle(.borderless)
+                        .help("Delete this custom role").accessibilityLabel("Delete role \(r["name"].s)") }
                 }
             }
         }
@@ -66,8 +69,9 @@ struct CustomAgentBuilder: View {
             Text("Roles").font(.callout.weight(.semibold))
             FlowLayout(spacing: 8) {
                 ForEach(roleNames, id: \.self) { r in
-                    PaletteItem(name: roleName(r), description: roleDescription(r), selected: role == r)
-                        .draggable("role|\(r)").pressable(selected: role == r) { chooseRole(r); inspectRole(r) }
+                    PaletteItem(name: roleName(r), description: roleDescription(r), selected: role == r) { inspectRole(r) }
+                        .draggable("role|\(r)").pressable(selected: role == r) { chooseRole(r) }
+                        .accessibilityAction(named: "Show instructions") { inspectRole(r) }
                 }
             }
             dropBox(title: role.isEmpty ? "Drop a role here" : label(role),
@@ -82,8 +86,9 @@ struct CustomAgentBuilder: View {
                 Text("Tools available to this role").font(.callout.weight(.semibold))
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 8)], spacing: 8) {
                     ForEach(available.sorted(), id: \.self) { tool in
-                        PaletteItem(name: tool, description: tools["descriptions"][tool].s, selected: selected.contains(tool))
-                            .draggable("tool|\(tool)").pressable(selected: selected.contains(tool)) { toggle(tool); inspectTool(tool) }
+                        PaletteItem(name: tool, description: tools["descriptions"][tool].s, selected: selected.contains(tool)) { inspectTool(tool) }
+                            .draggable("tool|\(tool)").pressable(selected: selected.contains(tool)) { toggle(tool) }
+                            .accessibilityAction(named: "Show instructions") { inspectTool(tool) }
                     }
                 }
                 dropBox(title: selected.isEmpty ? "Drop tools here" : selected.sorted().joined(separator: ", "),
@@ -111,8 +116,8 @@ struct CustomAgentBuilder: View {
                                 .font(.caption2).foregroundStyle(Theme.muted)
                         }
                         Spacer()
-                        Button { remove(agent["id"].s) } label: { Image(systemName: "trash") }
-                            .buttonStyle(.borderless).help("Delete this custom agent")
+                        Button { deleting = agent } label: { Image(systemName: "trash") }
+                            .buttonStyle(.borderless).help("Delete this custom agent").accessibilityLabel("Delete agent \(agent["name"].s)")
                     }
                 }
             }
@@ -124,6 +129,9 @@ struct CustomAgentBuilder: View {
                 ScrollView { Text(item.text).font(.system(.body, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
             }.padding(20).frame(width: 620, height: 420)
         }
+        .confirmationDialog("Delete \(deleting?["name"].s ?? "")?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
+            Button("Delete", role: .destructive) { if let d = deleting { remove(d) }; deleting = nil }
+        } message: { Text("This cannot be undone. A role that an agent still uses is kept.") }
         }
     }
 
@@ -142,7 +150,6 @@ struct CustomAgentBuilder: View {
             _ = try MCPServer.saveCustomRole(name: name, description: details, baseRole: base, tools: tools)
         } }) { if $0["ok"].truthy { newRoleName = ""; newRoleDetails = ""; reviewedRole = ""; roleTools = [] } }
     }
-    func removeRole(_ id: String) { store.act { AppState.change("Deleted custom role") { try MCPServer.deleteCustomRole(id) } } }
     func toggle(_ tool: String) { if selected.contains(tool) { selected.remove(tool) } else { selected.insert(tool) } }
     func create() {
         let (title, purpose, base, tools) = (name, details, role, selected.sorted())
@@ -150,7 +157,12 @@ struct CustomAgentBuilder: View {
             _ = try MCPServer.saveCustomAgent(name: title, description: purpose, baseRole: base, tools: tools)
         } }) { if $0["ok"].truthy { name = ""; details = ""; role = ""; selected = [] } }
     }
-    func remove(_ id: String) { store.act { AppState.change("Deleted custom agent") { try MCPServer.deleteCustomAgent(id) } } }
+    func remove(_ d: JSON) {
+        let id = d["id"].s, isRole = tools["custom_roles"].arr.contains { $0["id"].s == id }
+        store.act { AppState.change("Deleted \(isRole ? "role" : "agent") \(d["name"].s)") {
+            if isRole { try MCPServer.deleteCustomRole(id) } else { try MCPServer.deleteCustomAgent(id) }
+        } }
+    }
     func label(_ value: String) -> String { value.replacingOccurrences(of: "_", with: " ").capitalized }
     func roleName(_ value: String) -> String { tools["custom_roles"].arr.first { $0["id"].s == value }?["name"].s ?? label(value) }
     func roleDescription(_ value: String) -> String { tools["custom_roles"].arr.first { $0["id"].s == value }?["description"].s ?? tools["role_descriptions"][value].s }
@@ -170,9 +182,14 @@ private struct Instruction: Identifiable {
 
 struct PaletteItem: View {
     let name: String, description: String, selected: Bool
+    let inspect: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(name).font(.caption.weight(.semibold)).foregroundStyle(Theme.text)
+            HStack(alignment: .firstTextBaseline) {
+                Text(name).font(.caption.weight(.semibold)).foregroundStyle(Theme.text)
+                Spacer(minLength: 6)
+                Button(action: inspect) { Image(systemName: "info.circle") }.buttonStyle(.borderless).font(.caption).foregroundStyle(Theme.muted).help("Show the instructions")
+            }
             Text(description).font(.caption2).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
         }.padding(8).frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 9).fill(selected ? Theme.accent.opacity(0.2) : Theme.surface))

@@ -1,5 +1,5 @@
 // The product pipeline's steps, helpers and owner actions (reopen, rerun, owner verification). The graph itself (steps, routes,
-// entry) is in ProductPipeline.swift and runs on SwilChain's StateGraph.
+// entry) is in ProductPipeline.swift and runs on SwilChain's StateGraph. Checking and committing are in Candidate.swift.
 @_spi(Internal) import SwilChainCore
 import Foundation
 
@@ -38,24 +38,7 @@ public enum Workflow {
 
     static func stage(_ s: JSON, _ node: String, _ nextAction: String = "") throws {
         try DB.workSet(s["work_id"].int, ["stage": node, "next_action": nextAction])
-        try Experts.control(s["work_id"].int)
-    }
-
-    @discardableResult
-    static func commit(_ p: JSON, _ s: inout JSON, _ node: String, _ route: JSON, _ message: String) throws -> String? {
-        let wd = p["workdir"].s, wid = s["work_id"].int
-        guard try !OwnerEdits.changed(p, work: wid).isEmpty else { return nil }
-        if let found = try OwnerEdits.commit(p, work: wid), s["base"].s == found.head { s["base"] = J(found.commit) }     // QA reviews what follows
-        let sha = try Git.commit(wd, message, trailers: [("Studio-Work", "\(wid)"), ("Studio-Node", node),
-                                                         ("Studio-Route", route["id"].optInt.map(String.init) ?? "reused"),
-                                                         ("Studio-Provider", route["provider"].s)])
-        if let sha = sha { try DB.audit("git.commit", project: p["slug"].str, work: wid, ref: sha, ["node": J(node)]) }
-        OwnerEdits.committed(p, work: wid)
-        return sha
-    }
-
-    static func write(_ p: JSON, _ rel: String, _ text: String) throws {
-        try Files.write(Files.join(p["workdir"].s, rel), text)
+        try Experts.goOn(s["work_id"].int)
     }
 
     /// The route that produced the code currently being verified. Keeping this separate from `build.route` prevents a failed
@@ -110,27 +93,6 @@ public enum Workflow {
         return out.joined(separator: "\n") + "\n"
     }
 
-    /// Deterministic verification: build and test on every target platform. `workflow.checks = sim` reads kv `sim_checks`.
-    public static func runChecks(_ workId: Int, _ p: JSON) throws -> JSON {
-        if Config.get("workflow.checks").s == "sim" {
-            var seq = try DB.kvGet("sim_checks").arr
-            let res = seq.isEmpty ? "pass" : seq.removeFirst().s
-            try DB.kvSet("sim_checks", .array(seq))
-            if res == "blocked" { throw StudioError.blocked("device disconnected (simulated): reconnect and unlock the device") }
-            try DB.x("INSERT INTO evidence(ts,project,work_id,kind,check_name,target,result,summary,commit_sha) VALUES(?,?,?,?,?,?,?,?,?)",
-                     now(), p["slug"], workId, "simulated", "xcode.test", "sim", res, "simulated check: \(res)", Git.head(p["workdir"].s))
-            return ["ok": .bool(res == "pass"), "results": [["target": "sim", "result": J(res), "summary": J(res)]]]
-        }
-        if !Checks.commands(p).isEmpty {                          // non-Xcode project: owner-defined command checks
-            let results = try Checks.run(p, workId)
-            return ["ok": .bool(results.allSatisfy { $0["result"].s == "pass" }), "results": .array(results)]
-        }
-        let results = try checkTargets(p).map { try runTarget(p["slug"].s, workId, $0) }
-        if let blk = results.first(where: { $0["result"].s == "blocked" }) { throw StudioError.blocked(blk["blocker"].s) }
-        return ["ok": .bool(results.allSatisfy { $0["result"].s == "pass" }),
-                "results": .array(results.map { ["target": $0["target"], "result": $0["result"], "summary": $0["summary"], "errors": $0["errors"]] })]
-    }
-
     // ---------------------------------------------------------------- steps
     /// Acceptance criteria from the plan, else from the payload (a list or one text).
     static func acceptance(_ s: JSON, _ w: JSON) -> [String] {
@@ -167,7 +129,7 @@ public enum Workflow {
                     let (data, r) = try Experts.dispatch(wid, "research:\(i)", "research", "Market research: \(topic)",
                                                          "Research this product idea: \(Verification.brief(w)). Focus: \(topic).", Schemas.marketReport)
                     let cited = data["claims"].arr.filter { $0["basis"].s == "evidence" && $0["impact"].s == "high" }.allSatisfy { !$0["sources"].arr.isEmpty }
-                    try write(p, "docs/research/work-\(wid)-\(i).md", renderReport(data, topic, fmtTime(now(), "yyyy-MM-dd")))
+                    try write(p, wid, "docs/research/work-\(wid)-\(i).md", renderReport(data, topic, fmtTime(now(), "yyyy-MM-dd")))
                     try Experts.outcome(r["id"].optInt, cited ? "verified" : "rejected", cited ? "" : "high-impact claim without a source")
                     lock.lock(); defer { lock.unlock() }
                     done.v[String(i)] = ["topic": J(topic), "route": r["id"], "provider": r["provider"], "cited": .bool(cited), "data": data]
@@ -190,13 +152,14 @@ public enum Workflow {
     static func decide(_ s: inout JSON) throws -> String? {
         try stage(s, "decide", "second expert reviews the research")
         let (_, p) = try ctx(s), wid = s["work_id"].int, res = s["research"].arr
-        let first = res[0], recs = res.map { $0["data"]["recommendation"].s }
+        guard let first = res.first else { return "research" }    // "Run this step" on an item that skipped it
+        let recs = res.map { $0["data"]["recommendation"].s }
         let (op, r) = try Experts.dispatch(wid, "decide", "review", "Second opinion on the research",
                                            "Independently review these research reports and say whether to build:\n" + JSON.array(res.map { $0["data"] }).dump().cut(12000),
                                            Schemas.opinion, avoidProvider: first["provider"].str, secondOf: first["route"].optInt, specialist: "product_planning")
         let go = ["build", "narrow", "accept"].contains(op["recommendation"].s) && recs.filter { $0 == "stop" }.count < recs.count
         let status = go ? "accepted" : "stopped", rel = "docs/decisions/work-\(wid).md"
-        try write(p, rel, "# Decision: build \(p["name"].s)?\n\nStatus: \(status)\n\nResearch recommendations: \(recs.joined(separator: ", "))\n\n"
+        try write(p, wid, rel, "# Decision: build \(p["name"].s)?\n\nStatus: \(status)\n\nResearch recommendations: \(recs.joined(separator: ", "))\n\n"
             + "Second opinion (\(r["provider"].s)): \(op["recommendation"].s); agrees: \(op["agrees"].truthy)\n\nReasons:\n"
             + op["reasons"].strings.map { "- \($0)\n" }.joined() + "\nRisks:\n" + op["risks"].strings.map { "- \($0)\n" }.joined()
             + "\nEvidence: " + res.map { $0["topic"].s }.joined(separator: ", ") + "\n")
@@ -216,10 +179,10 @@ public enum Workflow {
         let (data, r) = try Experts.dispatch(wid, "plan", "plan", "Plan: \(w["title"].s)",
                                              "Write the smallest shippable plan for: \(Verification.brief(w)). Research scope: \(scope)",
                                              Schemas.productPlan, acceptance: requestedCriteria(w))
-        try write(p, "docs/plan/work-\(wid).json", data.dump(indent: 1))
+        let plan = JSON.parse(try write(p, wid, "docs/plan/work-\(wid).json", data.dump(indent: 1))) ?? data
         try commit(p, &s, "plan", r, "docs: plan for work \(wid)")
         try Experts.outcome(r["id"].optInt, !data["acceptance"].arr.isEmpty || data["mvp_features"].arr.isEmpty ? "verified" : "rejected")
-        s["plan"] = ["acceptance": data["acceptance"], "route": r["id"]]
+        s["plan"] = ["acceptance": plan["acceptance"], "route": r["id"]]
         return "build"
     }
 
@@ -238,10 +201,10 @@ public enum Workflow {
             if !linked.isEmpty { Activity.append(wid, "↻ repeats " + linked.map { "#\($0["id"].int)" }.joined(separator: ", ") + ": history search, failing test first, device cleanup proof") }
         }
         let acc = acceptance(s, w)
-        if s["base"].s.isEmpty { s["base"] = .string(Git.run(p["workdir"].s, "rev-parse", "HEAD")) }
+        if s["base"].s.isEmpty { s["base"] = .string(try OwnerEdits.base(p, work: wid)) }
         let ask = Verification.brief(w)
         let fixing = w["kind"].s == "fix"
-        if !Proof.probeHint(w, p, acc).isEmpty { Proof.ensureProbe(p) }      // criteria need hardware proof: give the app the probe helper
+        if !Proof.probeHint(w, p, acc).isEmpty { try OwnerEdits.turn(p, work: wid) { Proof.ensureProbe(p) } }      // criteria need hardware proof: give the app the probe helper
         let task = Verification.repeatPrompt(s["repeat_of"].arr) + (fixing
             ? "FIX DISCIPLINE: reproduce the symptom or establish its cause from concrete evidence before editing. Restore the requested behavior; never make an error disappear by ignoring it, swallowing it, or silently substituting weaker behavior. Keep failures observable. "
                 + staleState + "\n\n" + ask
@@ -323,7 +286,7 @@ public enum Workflow {
         let n = s["quick_round"].int, wid = s["work_id"].int, cfg = Config.get("small_fix")
         try stage(s, "quick_fix", n == 0 ? "small fix" : "small fix, retry \(n)")
         let (w, p) = try ctx(s), cwd = p["workdir"].s
-        if s["base"].s.isEmpty { s["base"] = .string(Git.run(cwd, "rev-parse", "HEAD")) }
+        if s["base"].s.isEmpty { s["base"] = .string(try OwnerEdits.base(p, work: wid)) }
         func escalate(_ why: String) throws -> String {
             try OwnerEdits.undo(p, OwnerEdits.changed(p, work: wid), work: wid)
             s["pipeline"] = "full"; s["quick_escalated"] = .string(why)
@@ -350,11 +313,11 @@ public enum Workflow {
             try Experts.outcome(r["id"].optInt, "rejected", "small fix: blocked or no root cause")
             return try escalate("agent was blocked or found no root cause")
         }
-        guard try !OwnerEdits.changed(p, work: wid).isEmpty else {
+        guard try pending(p, s) else {
             try Experts.outcome(r["id"].optInt, "rejected", "small fix produced no change")
             return try escalate("no change to verify")
         }
-        let before = try DB.one("SELECT MAX(id) m FROM evidence WHERE work_id=?", wid)?["m"].int ?? 0
+        let before = try lastEvidence(wid)
         let checks = try runChecks(wid, p)
         s["verify"] = checks
         s["build"] = ["route": r["id"], "provider": r["provider"], "summary": J(data["summary"].s.cut(1500)), "files": data["files_changed"],
@@ -367,7 +330,7 @@ public enum Workflow {
         let sha = try commit(p, &s, "quick_fix", r, "fix: \(w["title"].s)") ?? Git.head(cwd)
         s["candidate_sha"] = J(sha)
         s["verified_sha"] = J(sha)
-        try DB.x("UPDATE evidence SET commit_sha=? WHERE work_id=? AND id>? AND kind IN ('simulated','simulator','mac','build-only','command')", sha, wid, before)
+        try proves(wid, since: before, sha)
         try Experts.outcome(r["id"].optInt, "verified", "small fix passed checks")
         // Explicit acceptance criteria still get an independent review of the checked change.
         return requestedCriteria(w).isEmpty ? nil : "qa"
@@ -375,11 +338,15 @@ public enum Workflow {
 
     static func verify(_ s: inout JSON) throws -> String? {
         try stage(s, "verify", "build and test")
-        let (_, p) = try ctx(s)
-        let res = try runChecks(s["work_id"].int, p)
+        let (w, p) = try ctx(s), wid = s["work_id"].int, before = try lastEvidence(wid)
+        let res = try runChecks(wid, p)
         s["verify"] = res
-        if s["debug_round"].int == 0 { Lessons.outcome(s["work_id"].int, passed: res["ok"].truthy) }   // memory learns from the first try
+        if s["debug_round"].int == 0 { Lessons.outcome(wid, passed: res["ok"].truthy) }   // memory learns from the first try
         if res["ok"].truthy {
+            if try pending(p, s) {                                   // the owner has corrected it, or a fix that failed before passes now
+                s["candidate_sha"] = J(try commit(p, &s, "verify", s["candidate_route"], "fix: \(w["title"].s)") ?? Git.head(p["workdir"].s))
+                try proves(wid, since: before, s["candidate_sha"].s)
+            }
             s["verified_sha"] = J(Git.state(p["workdir"].s))
             try candidateOutcome(&s, "verified", "checks passed")
             Lessons.confirm(&s, p["slug"].s, "verify")
@@ -420,7 +387,7 @@ public enum Workflow {
             Activity.append(wid, "debug round \(rnd) reported no fix: counted as failed")
             return fromQA || s["proof_failure"].truthy ? "qa_unresolved" : "give_up"
         }
-        let touched = try !OwnerEdits.changed(p, work: wid).isEmpty      // what the round really changed, not what it reported
+        let touched = try pending(p, s)                                  // what the round really changed, not what it reported
         if !touched {
             // No diff fixed nothing: it is not a round, and rerunning verify/QA/debug on the same commit can only repeat itself
             // (work 22 looped QA 17x, debug 10x). Findings go to the owner; failing checks give up.
@@ -775,11 +742,12 @@ public enum Workflow {
             try Scheduler.recordFailure(p["slug"].s, wid, "QA \(f["severity"].s): \(f["title"].s)", f["detail"].s,
                                         attempts: J(["debug rounds: \(s["debug_round"].int)"]).dump(), verification: "independent QA", next: "owner check or decision")
         })).sorted()
-        try Notify.send(p["slug"].str, "QA findings need you", Notify.body(
-            "\(ids.count) QA finding(s) on '\(w["title"].s)' could not be fixed by the debug loop.", evidence: ids.map { "failure \($0)" },
-            recommended: "review them in the Studio app or with `studio status`; device and store checks need you",
-            costOfWaiting: "the release package lists them as unresolved; nothing ships without your approval"), urgency: "normal")
         if ["product", "release"].contains(w["kind"].s) {
+            // Only here, where the run goes on. Other kinds stop, and the owner hears that they are blocked at once.
+            try Notify.send(p["slug"].str, "QA findings need you", Notify.body(
+                "\(ids.count) QA finding(s) on '\(w["title"].s)' could not be fixed by the debug loop.", evidence: ids.map { "failure \($0)" },
+                recommended: "review them in the Studio app or with `studio status`; device and store checks need you",
+                costOfWaiting: "the release package lists them as unresolved; nothing ships without your approval"), urgency: "normal")
             s["qa"]["unresolved"] = J(ids)
             return "package"
         }
@@ -792,8 +760,7 @@ public enum Workflow {
         let (w, p) = try ctx(s), wid = s["work_id"].int
         let (data, r) = try Experts.dispatch(wid, "package", "release", "Release package for \(p["name"].s)",
                                              "Prepare the App Store listing, privacy answers, review notes and screenshot plan.", Schemas.releasePackage)
-        let listing = data.dump(indent: 1)
-        try write(p, "store/listing.json", listing)
+        let listing = try write(p, wid, "store/listing.json", data.dump(indent: 1))
         try commit(p, &s, "package", r, "store: listing for \(p["name"].s)")
         let pay = w["payload"]
         let m = try Release.manifest(p["slug"].s, wid, pay["version"].isNull ? "1.0" : pay["version"].description,
@@ -805,6 +772,7 @@ public enum Workflow {
 
     static func gate(_ s: inout JSON) throws -> String? {
         try stage(s, "gate", "owner approval")
+        guard s["package"].truthy else { return "package" }
         let (_, p) = try ctx(s), wid = s["work_id"].int
         if try Release.policy(p["slug"].s)["mode"].s == "prepare" {
             s["approval"] = ["state": "not-requested", "reason": "policy is prepare-only"]
@@ -831,6 +799,7 @@ public enum Workflow {
 
     static func releaseNode(_ s: inout JSON) throws -> String? {
         try stage(s, "release", "upload")
+        guard s["package"].truthy else { return "package" }
         let (_, p) = try ctx(s)
         guard let m = JSON.parse(Files.read(s["package"]["manifest"].s)) else { throw StudioError.runtime("release manifest is missing") }
         var svc: ReleaseService?
@@ -859,6 +828,7 @@ public enum Workflow {
               var st = JSON.parse(row["state"].str), st["blocked"].truthy else { return false }
         let next = st["blocked"].s.hasPrefix("verification needed:") ? "acceptance_gate" : st["blocked"].s.hasPrefix("QA findings") ? "qa" : "verify"
         st["blocked"] = .null
+        st["answered"] = true
         st["debug_changed"] = .null
         if st["device_run"]["result"].s != "pass" { st["device_run"] = .null }   // a blocked or missing device run is tried again
         st["qa_fix_round"] = .null                               // a fresh start: QA findings that remain get fix rounds again
@@ -870,20 +840,22 @@ public enum Workflow {
         return true
     }
 
-    /// Point work `workId`'s run at step `key`, keeping its state. The step runs fresh: a cached QA verdict for this commit and a
-    /// finished block are cleared, the round counter moves on so cached step results are not reused, and QA's round cap restarts.
-    static func rerun(_ workId: Int, from key: String) throws {
+    /// Point work `workId`'s run at step `key`, keeping its state. This step and all that follow run fresh: earlier results of its steps are
+    /// kept under a key of their own, a finished block and QA's verdict on this commit are cleared, and QA's round cap restarts.
+    /// `asked`: by the owner. When the studio goes back by itself, that uses up no fix round.
+    static func rerun(_ workId: Int, from key: String, asked: Bool = true) throws {
         guard var st = JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", workId)?["state"].str) else {
             guard let w = try DB.work(workId) else { throw StudioError.value("unknown work \(workId)") }
             return try save(workId, key, ["work_id": .int(workId), "project": w["project"]])
         }
-        st["blocked"] = .null
-        st["debug_changed"] = .null
-        st["qa_fix_round"] = .null
-        st["qa_runs"] = .null
-        if ["qa", "acceptance_gate", "device", "audit"].contains(key) { st["qa"]["commit"] = .null; st["reopened"] = true }
+        try DB.x("UPDATE steps SET key=key||'.'||id, state=CASE state WHEN 'done' THEN state ELSE 'cancelled' END WHERE work_id=? AND state IN ('done','running','paused')", workId)
+        let request = key == "release" ? [] : ["gate_approval", "approval"]        // the owner was asked about the earlier result
+        if !request.isEmpty { try Approvals.withdraw(workId, "an earlier step runs again") }
+        for old in ["blocked", "debug_changed", "qa_runs"] + request { st[old] = .null }
+        if !["verify", "debug"].contains(key) { st["qa"]["commit"] = .null }      // the same code after those two: its verdict stands
+        if ["qa", "acceptance_gate", "device", "audit"].contains(key) { st["reopened"] = true }
         if st["device_run"]["result"].s != "pass" { st["device_run"] = .null }
-        st["debug_round"] = .int(st["debug_round"].int + 1)
+        if asked { st["answered"] = true; st["qa_fix_round"] = .null; st["debug_round"] = .int(st["debug_round"].int + 1) }
         try save(workId, key, st)
     }
 
@@ -914,7 +886,7 @@ public enum Workflow {
         let candidate = pend["candidate"].s
         let checks = pend["checks"].strings, ids = pend["ids"].strings
         let failing = Set(failed.map { $0.uppercased() })
-        if !failing.isEmpty, failing.isDisjoint(with: ids) { throw StudioError.value("work #\(workId) has no check named \(failed.joined(separator: ", "))") }
+        if !failing.isSubset(of: ids) { throw StudioError.value("work #\(workId) has no check named \(failing.subtracting(ids).sorted().joined(separator: ", "))") }
         let extra = note.trimmed.isEmpty ? "" : " (owner: \(note.trimmed.cut(300)))"
         var bad: [String] = []
         if !ids.isEmpty, ids.count == checks.count {
@@ -932,6 +904,7 @@ public enum Workflow {
         }
         let observation = "owner reports this check still fails: " + bad.joined(separator: "; ") + extra
         st["blocked"] = .null
+        st["answered"] = true
         st["verification"]["commit"] = J(candidate)
         st["verification"]["status"] = J(bad.isEmpty ? "owner-passed" : "owner-failed")
         if bad.isEmpty {
@@ -959,6 +932,12 @@ public enum Workflow {
     /// `.paused`, `.cancelled`.
     @discardableResult
     public static func run(_ workId: Int) throws -> JSON {
+        while true {
+            try takeNotice(workId)
+            do { return try goOn(workId) } catch is Again { continue }
+        }
+    }
+    private static func goOn(_ workId: Int) throws -> JSON {
         guard let w = try DB.work(workId) else { throw StudioError.value("unknown work \(workId)") }
         var state: JSON = ["work_id": .int(workId), "project": w["project"]]
         var next = entry(w)

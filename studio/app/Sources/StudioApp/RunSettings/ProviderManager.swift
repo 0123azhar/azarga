@@ -30,7 +30,7 @@ struct ProviderManager: View {
             Menu {
                 ForEach(Providers.catalog.filter { !Providers.allNames().contains($0) }, id: \.self) { provider in
                     Button("Restore \(provider == "codex" ? "ChatGPT / Codex" : provider.capitalized)") {
-                        store.act { AppState.change("\(provider) restored") { Config.set("providers.\(provider).deleted", false) } }
+                        store.act { AppState.change("\(provider) restored") { try Config.set("providers.\(provider).deleted", false) } }
                     }
                 }
                 Button("Custom provider…") { adding = true }
@@ -60,13 +60,13 @@ struct ProviderManager: View {
             }
             ForEach(Providers.allNames(), id: \.self) { provider in
                 let status = Providers.localStatus(provider)
-                let auth = authentication[provider], signedIn = auth?["authenticated"].truthy == true
+                let auth = authentication[provider], signedIn = auth?["authenticated"].truthy == true, unknown = signedIn && !checked(provider)
                 HStack {
-                    Image(systemName: signedIn ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(signedIn ? .green : .orange)
+                    Image(systemName: unknown ? "questionmark.circle" : signedIn ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(unknown ? Theme.muted : signedIn ? .green : .orange)
                     VStack(alignment: .leading) {
                         Text(provider == "codex" ? "ChatGPT / Codex" : provider == "claude" ? "Claude" : provider).fontWeight(.semibold)
-                        Text(signedIn ? "Signed in and ready" : auth == nil && status["available"].truthy ? "Checking sign-in…" : status["available"].truthy ? "Installed; sign in required" : "Install and sign in locally first")
+                        Text(unknown ? "Installed; sign-in cannot be checked here" : signedIn ? "Signed in and ready" : auth == nil && status["available"].truthy ? "Checking sign-in…" : status["available"].truthy ? "Installed; sign in required" : "Install and sign in locally first")
                             .font(.caption).foregroundStyle(Theme.muted)
                     }
                     Spacer()
@@ -87,17 +87,13 @@ struct ProviderManager: View {
         .onAppear { refreshAuthentication() }
         .sheet(item: $setup, onDismiss: { refreshAuthentication() }) { plan in
             ProviderSetup(plan: plan) {
-                if enableAfterSetup { onboard(plan.provider, installedByStudio: plan.install) }
-                else if plan.install {
-                    store.act { AppState.change("\(plan.provider) CLI installed") {
-                        Config.set("providers.\(plan.provider).studio_installed_package", Config.get("security.provider_install.providers.\(plan.provider).package"))
-                    } }
-                }
+                if enableAfterSetup { onboard(plan.provider) }
+                else if plan.install { store.say("\(plan.provider) CLI installed") }
                 setup = nil
             }.environmentObject(store)
         }
         .sheet(item: $managing) { plan in
-            ProviderManageSheet(provider: plan.provider, signedIn: authentication[plan.provider]?["authenticated"].truthy == true, active: enabled.contains(plan.provider), canDisable: !enabled.contains(plan.provider) || enabled.count > 1,
+            ProviderManageSheet(provider: plan.provider, signedIn: authentication[plan.provider]?["authenticated"].truthy == true, checked: checked(plan.provider), active: enabled.contains(plan.provider), canDisable: !enabled.contains(plan.provider) || enabled.count > 1,
                 setup: { install, enable in
                     managing = nil
                     enableAfterSetup = enable
@@ -128,18 +124,16 @@ struct ProviderManager: View {
     }
 
     /// Enable inference and configure the provider app/CLI as an owner-MCP client in the same action.
-    func onboard(_ provider: String, installedByStudio: Bool = false) {
-        store.act { AppState.change("\(provider.capitalized) onboarded with Studio MCP") {
-            if installedByStudio {
-                Config.set("providers.\(provider).studio_installed_package", Config.get("security.provider_install.providers.\(provider).package"))
-            }
-            _ = try Models.onboardAndConnect(provider)
-        } }
+    func onboard(_ provider: String) {
+        store.act { AppState.change("\(provider.capitalized) onboarded with Studio MCP") { _ = try Models.onboardAndConnect(provider) } }
     }
+
+    /// False when the provider's command cannot say whether it is signed in: then `authenticated` only means that it is installed.
+    func checked(_ provider: String) -> Bool { let c = authentication[provider]?["checked"] ?? .null; return c.isNull || c.truthy }
 
     func refreshAuthentication() {
         for provider in Providers.allNames() {
-            store.fetch({ Providers.authenticationStatus(provider) }) { authentication[provider] = $0 }
+            store.background({ Providers.authenticationStatus(provider) }) { authentication[provider] = $0 }
         }
     }
 }
@@ -152,17 +146,12 @@ private struct ProviderManagePlan: Identifiable {
 
 private struct ProviderManageSheet: View {
     @Environment(\.dismiss) var dismiss
-    let provider: String, signedIn: Bool, active: Bool, canDisable: Bool
+    let provider: String, signedIn: Bool, checked: Bool, active: Bool, canDisable: Bool
     let setup: (Bool, Bool) -> Void
     let signOut: () -> Void
     @State private var install = false
     @State private var enable = true
 
-    init(provider: String, signedIn: Bool, active: Bool, canDisable: Bool, setup: @escaping (Bool, Bool) -> Void, signOut: @escaping () -> Void) {
-        self.provider = provider; self.signedIn = signedIn; self.active = active; self.canDisable = canDisable; self.setup = setup; self.signOut = signOut
-    }
-
-    var studioInstalled: Bool { !Config.get("providers.\(provider).studio_installed_package").s.isEmpty }
     var builtIn: Bool { Providers.catalog.contains(provider) }
     var providerName: String { provider == "codex" ? "ChatGPT / Codex" : provider.capitalized }
     var body: some View {
@@ -170,23 +159,24 @@ private struct ProviderManageSheet: View {
             HStack { Text("Manage \(provider.capitalized)").font(.headline); Spacer(); Button("Done") { dismiss() } }
             GroupBox("Install and sign in") {
                 VStack(alignment: .leading, spacing: 10) {
-                    Label(signedIn ? "Signed in to \(providerName)" : "Not signed in to \(providerName)",
-                          systemImage: signedIn ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(signedIn ? .green : .orange)
+                    let unknown = signedIn && !checked
+                    Label(unknown ? "Installed; \(providerName) cannot say whether it is signed in" : signedIn ? "Signed in to \(providerName)" : "Not signed in to \(providerName)",
+                          systemImage: unknown ? "questionmark.circle" : signedIn ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(unknown ? Theme.muted : signedIn ? .green : .orange)
                     Toggle("Install the CLI with Studio", isOn: $install).disabled(!builtIn)
                     Toggle("Allow Studio to use \(providerName) after sign-in", isOn: $enable)
                     Text("This only controls Studio's access. You can still use \(providerName) yourself either way. Provider sign-in is completed in its CLI; Studio never reads or stores the credentials.")
                         .font(.caption).foregroundStyle(Theme.muted)
                     if install {
                         HStack { Spacer(); Button("Install selected") { setup(true, enable) }.buttonStyle(Pill(primary: true)) }
-                    } else if !signedIn {
+                    } else if !signedIn || unknown {
                         HStack { Spacer(); Button("Sign in with selected options") { setup(false, enable) }.buttonStyle(Pill(primary: true)) }
                     }
                 }.padding(6)
             }
             GroupBox("Studio availability") {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(active ? "This provider is enabled. Use the switch on its row to stop Studio using it." : signedIn ? "This provider is signed in but disabled. Use the switch on its row to let Studio use it." : "This provider is disabled. Sign in with the selected options to enable it.")
+                    Text(active ? "This provider is enabled. Use the switch on its row to stop Studio using it." : signedIn ? "This provider is \(checked ? "signed in" : "installed") but disabled. Use the switch on its row to let Studio use it." : "This provider is disabled. Sign in with the selected options to enable it.")
                         .font(.caption).foregroundStyle(Theme.muted)
                     if signedIn && provider == "gemini" {
                         Text("Sign out of Gemini from its CLI; it has no supported non-interactive sign-out command.")

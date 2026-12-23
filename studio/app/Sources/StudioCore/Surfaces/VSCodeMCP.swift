@@ -275,7 +275,7 @@ public enum VSCodeBridge {
         for k in pathKeys {
             guard let v = args[k].str else { continue }
             if v.split(separator: "/").contains("..") { throw StudioError.value("\(k): '..' is not allowed") }
-            let full = v.hasPrefix("/") ? Files.resolve(v) : Files.join(root, v)
+            let full = Files.resolve(v.hasPrefix("/") ? v : Files.join(root, v))
             guard full == root || full.hasPrefix(root + "/") else { throw StudioError.value("\(k) must be inside the app's folder") }
             args[k] = J(full)
         }

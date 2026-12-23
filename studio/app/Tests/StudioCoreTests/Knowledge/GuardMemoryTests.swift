@@ -60,10 +60,10 @@ final class GuardMemoryTests: Base {
         XCTAssertEqual(try DB.kvGet("lesson_used")[String(w)].arr.count, 1)
         XCTAssertTrue(Activity.tail(w).contains("📝 using 1 lesson(s) from earlier runs"))
         XCTAssertEqual(Lessons.forPrompt("demo", "zebra"), "")
-        Config.set("lessons.max_chars", 20)
+        try Config.set("lessons.max_chars", 20)
         XCTAssertEqual(Lessons.forPrompt("demo", "wombat crash"), "")                               // over the budget: left out, not cut
-        Config.set("lessons.max_chars", 900)
-        Config.set("lessons.k", 0)
+        try Config.set("lessons.max_chars", 900)
+        try Config.set("lessons.k", 0)
         XCTAssertEqual(Lessons.forPrompt("demo", "wombat crash"), "")
     }
 
@@ -120,7 +120,7 @@ final class GuardMemoryTests: Base {
         XCTAssertEqual(maps.count, 1)
         XCTAssertFalse(maps[0]["text"].s.contains("abcdefghij"))
         XCTAssertEqual(try Board.list(work: w).count, 1)
-        Config.set("board.max_chars", 60)
+        try Config.set("board.max_chars", 60)
         XCTAssertEqual(Board.forPrompt(w, project: "demo", node: "debug", cwd: repo, query: "timer"), "")       // first line over the budget
     }
 }

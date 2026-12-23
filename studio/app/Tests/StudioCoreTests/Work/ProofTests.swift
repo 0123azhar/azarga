@@ -43,8 +43,8 @@ final class ProofTests: WorkflowBase {
     /// Work 23: AC2 lacked only automated proof (QA did not pass it). The owner answered "Works", but that could never count and
     /// no check was offered for it, so the item stayed blocked on "AC2 (owner confirms)" forever.
     func testOwnerConfirmsSettlesACriterionMissingOnlyAutomatedProof() throws {
-        Config.set("learn.needs.enabled", false)
-        defer { Config.set("learn.needs.enabled", true) }
+        try Config.set("learn.needs.enabled", false)
+        defer { try? Config.set("learn.needs.enabled", true) }
         let wid = try Projects.enqueue(slug, "fix", "Clear the legacy request")
         let work = try XCTUnwrap(DB.work(wid))
         let report: JSON = ["acceptance_checks": [["criterion": J("AC1: \(Self.ac2)"), "passed": false, "method": "simulator", "evidence": "needs AlarmKit"]]]
@@ -78,7 +78,7 @@ final class ProofTests: WorkflowBase {
     }
 
     func testCrashOnHardwareIsDebuggedAndTheProvenFixBecomesALesson() throws {
-        Config.set("proof.audit", "off")
+        try Config.set("proof.audit", "off")
         try DB.kvSet("sim_device_run", [["result": "fail", "crash": "EXC_BAD_ACCESS SIGSEGV at App`CameraModel.start()",
                                           "probes": [["id": "AC1", "pass": false, "detail": "capture session never started"]]],
                                          ["result": "pass", "probes": [["id": "AC1", "pass": true, "detail": "frames arriving"]]]])
@@ -127,13 +127,14 @@ final class ProofTests: WorkflowBase {
 
     func testOwnerAnswersEachQuickCheckSeparately() throws {
         let w = try Projects.enqueue(slug, "fix", "Wake-up alarm", payload: ["instructions": "Fix the wake-up alarm", "acceptance": [
-            "The alarm rings at the set time while the phone is locked", "The notification banner appears on the lock screen", "Snooze length is saved in settings"]])
+            "The alarm rings at the set time while the phone is locked and its sound is set to silent", "The notification banner appears on the lock screen", "Snooze length is saved in settings"]])
         assertBlocked(w)
         XCTAssertEqual(try state(w)["verification"]["ids"].strings, ["AC1", "AC2"])
         XCTAssertTrue((try DB.work(w)?["next_action"].s ?? "").contains("2. [AC2] The notification banner appears on the lock screen"))
         try markBlocked(w)
         let item = try XCTUnwrap(try Decide.items().first { $0["work"]["id"].int == w })
         let fails = try XCTUnwrap(item["options"].strings.first { $0.hasPrefix(Decide.failsPrefix + "AC2") })
+        XCTAssertTrue(item["options"].strings.contains { $0.hasPrefix(Decide.failsPrefix + "AC1 — The alarm rings") && $0.hasSuffix("…") }, "a shortened check says so")
         XCTAssertTrue(try Decide.apply(item, fails, actor: "test").contains("AC2 still fails"))
         XCTAssertEqual(try count("SELECT COUNT(*) n FROM evidence WHERE work_id=? AND kind='owner-observed' AND check_name='AC1' AND result='pass'", w), 1)
         XCTAssertEqual(try count("SELECT COUNT(*) n FROM evidence WHERE work_id=? AND kind='owner-observed' AND check_name='AC2' AND result='fail'", w), 1)
@@ -148,7 +149,7 @@ final class ProofTests: WorkflowBase {
     /// Works / Fails ACn are offered whatever the block reason, and owner proof that completes the ledger closes the work at the
     /// zero-token gate: no device run, no audit, no other model step.
     func testOwnerCanAnswerChecksWhenBlockedForAnotherReasonAndThatClosesTheWork() throws {
-        Config.set("proof.audit", "always")
+        try Config.set("proof.audit", "always")
         let w = try Projects.enqueue(slug, "fix", "Wake-up alarm", payload: ["instructions": "Fix the wake-up alarm", "acceptance": [
             "The alarm rings at the set time while the phone is locked", "The notification banner appears on the lock screen"]])
         assertBlocked(w)
@@ -195,7 +196,7 @@ final class ProofTests: WorkflowBase {
     }
 
     func testBlockedDeviceRunAsksTheOwnerAndTryAgainRunsItAgain() throws {
-        Config.set("proof.audit", "off")
+        try Config.set("proof.audit", "off")
         try DB.kvSet("sim_device_run", [["result": "blocked", "blocker": "Unlock the device and keep it awake, then resume."],
                                          ["result": "pass", "probes": [["id": "AC1", "pass": true, "detail": "frames arriving"]]]])
         let w = try Projects.enqueue(slug, "feature", "Camera preview", payload: camera)
@@ -229,13 +230,13 @@ final class ProofTests: WorkflowBase {
         Learn.label(text, device: true, owner: false, weight: 1, source: "device")
         let after = try XCTUnwrap(Learn.needs(text)).device
         XCTAssertGreaterThan(after, max(before, 0.6))
-        Config.set("learn.needs.enabled", false)
+        try Config.set("learn.needs.enabled", false)
         XCTAssertNil(Learn.needs(text))
     }
 
     func testLearnedRoutingMovesUpOnlyWithSameBucketSupport() throws {
-        Config.set("learn.routing.min_samples", 10)
-        Config.set("learn.routing.min_support", 8)
+        try Config.set("learn.routing.min_samples", 10)
+        try Config.set("learn.routing.min_support", 8)
         let w = try Projects.enqueue(slug, "feature", "Add a settings screen")
         let wj = try XCTUnwrap(try DB.work(w))
         let (spec, _) = try Experts.pickSpecialist("build", p["kind"].s, p["platforms"].strings)
@@ -287,9 +288,9 @@ final class ProofTests: WorkflowBase {
     static let ac2 = "Launching with the alarm on still schedules only the AlarmKit alarm, with no legacy notification"
     static let ac5 = "Explain why the related earlier attempt(s) did not prove or resolve this symptom, and verify the original behavior end to end."
 
-    func testWork23CriteriaNeedNoRuleOwnerCheck() {
-        Config.set("learn.needs.enabled", false)
-        defer { Config.set("learn.needs.enabled", true) }
+    func testWork23CriteriaNeedNoRuleOwnerCheck() throws {
+        try Config.set("learn.needs.enabled", false)
+        defer { try? Config.set("learn.needs.enabled", true) }
         let req = Proof.requirements([:], [Self.ac1, Self.ac2, Self.ac5], .null)
         XCTAssertEqual(req[0]["needs"], J(["automated"]), "AC1 asks for a unit test; \"sample.alarm\" is an identifier")
         XCTAssertEqual(req[1]["needs"], J(["automated", "real-device"]), "AC2 is AlarmKit scheduling: device, not a person")
@@ -298,9 +299,9 @@ final class ProofTests: WorkflowBase {
         XCTAssertTrue(Verification.inferredMethods("The alarm rings at the set time").contains("owner"))
     }
 
-    func testQAOwnerMethodIsRejectedOnDisciplineCriteria() {
-        Config.set("learn.needs.enabled", false)
-        defer { Config.set("learn.needs.enabled", true) }
+    func testQAOwnerMethodIsRejectedOnDisciplineCriteria() throws {
+        try Config.set("learn.needs.enabled", false)
+        defer { try? Config.set("learn.needs.enabled", true) }
         let report: JSON = ["acceptance_checks": [["criterion": J("AC1: \(Self.ac5)"), "method": "owner", "passed": false, "evidence": ""]]]
         XCTAssertEqual(Proof.requirements([:], [Self.ac5], report)[0]["needs"], J(["automated"]))
     }

@@ -37,7 +37,7 @@ final class AdaptiveTests: Base {
     }
 
     func testRoutingModelRefreshesWhenOutcomesSwap() throws {
-        Config.set("learn.routing.min_samples", 2)
+        try Config.set("learn.routing.min_samples", 2)
         let work = try project()
         for (provider, outcome) in [("first", "verified"), ("second", "failed")] {
             try DB.x("INSERT INTO routing(work_id,provider,model,specialist,node,inputs,outcome) VALUES(?,?,?,?,?,?,?)",

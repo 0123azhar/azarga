@@ -272,6 +272,7 @@ struct TerminalView: NSViewRepresentable {
 /// A work item's own window: a real terminal that follows its live activity (Ctrl-C gives a shell in the app's folder),
 /// the step timeline and the app's files (FilesView.swift). Closing the window ends the terminal.
 struct WorkTerminalWindow: View {
+    @EnvironmentObject var store: Store
     let id: Int
     @StateObject private var term = TermSession()
     @State private var w: JSON = .null
@@ -289,8 +290,9 @@ struct WorkTerminalWindow: View {
                     Chip(text: w["state"].s.replacingOccurrences(of: "_", with: " "), color: Color.result(w["state"].s == "running" ? "cur" : w["state"].s))
                 }
                 Spacer()
-                Picker("", selection: $tab) { Text("Terminal").tag(0); Text("Timeline").tag(1); Text("Files").tag(2) }.pickerStyle(.segmented).fixedSize()
+                Picker("Show", selection: $tab) { Text("Terminal").tag(0); Text("Timeline").tag(1); Text("Files").tag(2) }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 Button { tab = 0; term.restart() } label: { Image(systemName: "arrow.clockwise") }
+                    .accessibilityLabel("Start the terminal again")
                     .buttonStyle(.borderless).help("Start the terminal again: live activity first, Ctrl-C for a shell")
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
@@ -312,7 +314,7 @@ struct WorkTerminalWindow: View {
                     }
                     .background(Theme.bg)
                 }
-                if tab == 2 { FilesPane(root: root) }
+                if tab == 2, !root.isEmpty { FilesPane(editor: store.editor(root)) }
             }
         }
         .background(Theme.bg)

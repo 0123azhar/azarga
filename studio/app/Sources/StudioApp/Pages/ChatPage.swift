@@ -57,7 +57,7 @@ struct ChatPage: View {
                         Text(c["running"].truthy ? "Running, also after restarts" : "Stopped").foregroundStyle(Theme.text)
                         Spacer()
                         Text("Answers with").foregroundStyle(Theme.muted)
-                        Choice(label: "", value: c["provider"].s, options: ["auto"] + store.state["models"]["providers"].arr.map { $0["name"].s },
+                        Choice(label: "Provider that answers", value: c["provider"].s, options: ["auto"] + store.state["models"]["providers"].arr.map { $0["name"].s },
                                names: ["auto": "whichever has quota"]) { v in store.shell([Store.studioBin, "phone", "provider", v], "Phone chat answers with \(v)") }
                         Button(c["running"].truthy ? "Stop" : "Start") {
                             store.shell([Store.studioBin, "phone", c["running"].truthy ? "stop" : "start"], c["running"].truthy ? "Phone chat stopped" : "Phone chat started")

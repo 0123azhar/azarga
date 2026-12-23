@@ -35,6 +35,8 @@ final class VSCodeMCPTests: Base {
         XCTAssertEqual(calls.last!["params"]["arguments"]["path"].s, dir + "/Sources/A.swift")
         XCTAssertTrue(eng.call("vscode_hover", ["path": "/etc/passwd"]).hasPrefix("FAIL"))
         XCTAssertTrue(eng.call("vscode_hover", ["path": "../x"]).hasPrefix("FAIL"))
+        try FileManager.default.createSymbolicLink(atPath: Files.join(dir, "out"), withDestinationPath: "/etc")
+        XCTAssertTrue(eng.call("vscode_hover", ["path": "out/hosts"]).hasPrefix("FAIL"))                  // a link in the app's folder leads out of it
         let owner = OwnerMCP()
         XCTAssertTrue(owner.toolNames.contains("vscode_open_file"))
         XCTAssertTrue(owner.call("vscode_open_file", ["app": "demo", "path": "README.md"]).hasPrefix("OK"))

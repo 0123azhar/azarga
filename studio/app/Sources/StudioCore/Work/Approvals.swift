@@ -80,7 +80,7 @@ public enum Approvals {
         return fails
     }
 
-    /// Owner's answer. Checks rate limit, identity for the channel, expiry and single use. Requeues the work item.
+    /// Owner's answer. Checks rate limit, identity for the channel, expiry and single use. Requeues the work item that waits for it.
     @discardableResult
     public static func respond(_ code: String, _ decision: String, _ identity: String, channel: String = "local") throws -> JSON {
         guard ["approve", "deny"].contains(decision) else { throw StudioError.approval("decision must be approve or deny") }
@@ -107,7 +107,7 @@ public enum Approvals {
             let n = try DB.x("UPDATE approvals SET state=?, decided=?, decided_by=?, decision_channel=? WHERE id=? AND state='pending'",
                              state, now(), identity, channel, r["id"]).changes
             if n == 0 { throw StudioError.approval("approval was decided concurrently") }
-            if let w = r["work_id"].optInt, w != 0 { try DB.workSet(w, ["state": "queued", "not_before": 0, "blocker": ""]) }
+            if let w = r["work_id"].optInt, try DB.work(w)?["state"].s == "waiting_approval" { try DB.workSet(w, ["state": "queued", "not_before": 0, "blocker": ""]) }
         }
         try DB.audit("approval.\(state)", actor: identity, project: r["project"].str, work: r["work_id"].optInt, ref: r["id"].str,
                      ["channel": J(channel), "digest": r["digest"]])
@@ -149,6 +149,12 @@ public enum Approvals {
         // an approved-but-unused request past its expiry would otherwise be returned by request() forever and never re-asked
         let m = try DB.x("UPDATE approvals SET state='expired' WHERE state='approved' AND decided_by<>'policy' AND expires<?", now()).changes
         if m > 0 { try DB.audit("approval.expired", ["count": .int(m), "approved": true]) }
+    }
+
+    /// The work item was cancelled: nobody can answer its request, or use an answer, any more.
+    static func withdraw(_ workId: Int, _ why: String = "work cancelled") throws {
+        let n = try DB.x("UPDATE approvals SET state='expired' WHERE work_id=? AND state IN ('pending','approved')", workId).changes
+        if n > 0 { try DB.audit("approval.expired", work: workId, ["count": .int(n), "why": J(why)]) }
     }
 
     /// Open requests for status views and the assistant role. Never includes code material.

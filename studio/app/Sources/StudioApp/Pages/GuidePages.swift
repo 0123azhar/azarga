@@ -74,12 +74,13 @@ struct KnowledgePage: View {
             Text("Keyword search always runs. With the embedding model, passages are also ranked by meaning and the two rankings are fused, so a question finds text that uses different words.")
                 .font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
             Setting(label: "Rank by meaning") {
-                Toggle("", isOn: Binding(get: { on }, set: { v in
-                    store.act({ AppState.change("Semantic search switched \(v ? "on" : "off")") { Knowledge.setSemantic(v) } }) { _ in load() }
+                Toggle("Rank by meaning", isOn: Binding(get: { on }, set: { v in
+                    store.act({ AppState.change("Semantic search switched \(v ? "on" : "off")") { try Knowledge.setSemantic(v) } }) { _ in load() }
                 })).labelsHidden().toggleStyle(.switch).disabled(!installed)
             }
             Setting(label: "Similarity cut-off") {
                 Slider(value: $cut, in: 0.3...0.9, step: 0.01).frame(width: 220)
+                    .accessibilityLabel("Similarity cut-off").accessibilityValue(String(format: "%.2f", cut))
                 Text(verbatim: String(format: "%.2f", cut)).font(.callout.monospacedDigit()).foregroundStyle(Theme.text).frame(width: 36)
                 Button("Save") {
                     let v = cut
@@ -96,11 +97,12 @@ struct KnowledgePage: View {
                 }
                 Button("Re-index now") {
                     store.act({
-                        let r = try Rag.refresh()
-                        return ["ok": true, "message": J("Index refreshed: \(r.obj.count) scopes checked" + (r["semantic"]["embedded"].int > 0 ? ", \(r["semantic"]["embedded"].int) passages embedded." : "."))]
+                        let r = try Rag.refresh(), left = r.obj.filter { $0.value["skipped"].truthy }.sorted { $0.key < $1.key }
+                        return ["ok": .bool(left.isEmpty), "message": J("Index refreshed" + (r["semantic"]["embedded"].int > 0 ? ", \(r["semantic"]["embedded"].int) passages embedded." : ".")
+                            + left.map { " \(scopeName($0.key)) keeps the index it has: \($0.value["skipped"].s)" }.joined())]
                     }) { _ in load() }
                 }
-                .help("Re-read every app's files and the guide, and embed passages that have no vector yet")
+                .help("Re-read every app's files and the guide now, and embed passages that have no vector yet. An app is also indexed whenever work on it starts")
                 Spacer()
                 if installed { Text(verbatim: k["dir"].s).font(.caption).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle).textSelection(.enabled) }
             }
@@ -109,7 +111,7 @@ struct KnowledgePage: View {
 
     var index: some View {
         Card(title: "Index", component: "rag") {
-            if k["index"].arr.isEmpty { Text("Nothing indexed yet. Press Re-index now.").font(.callout).foregroundStyle(Theme.muted) }
+            if k["index"].arr.isEmpty { Text("Nothing indexed yet. An app is indexed when work on it starts.").font(.callout).foregroundStyle(Theme.muted) }
             Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 6) {
                 GridRow {
                     ForEach(["Scope", "Documents", "Passages", "With vector"], id: \.self) { Text($0).font(.caption.weight(.semibold)).foregroundStyle(Theme.muted) }
@@ -130,7 +132,7 @@ struct KnowledgePage: View {
     var trySearch: some View {
         Card(title: "Try a search", component: "rag") {
             HStack {
-                Picker("", selection: $scope) {
+                Picker("Search in", selection: $scope) {
                     Text("Studio guide").tag(Guide.scope)
                     Text("Shared sources").tag("shared")
                     ForEach(Array(apps.enumerated()), id: \.offset) { _, a in Text(a["name"].s).tag("project:" + a["slug"].s) }
@@ -164,7 +166,7 @@ struct KnowledgePage: View {
                 }
             }
             HStack {
-                Picker("", selection: $prefApp) {
+                Picker("Preference for", selection: $prefApp) {
                     Text("Every app").tag("")
                     ForEach(Array(apps.enumerated()), id: \.offset) { _, a in Text(a["name"].s).tag(a["slug"].s) }
                 }
@@ -210,8 +212,7 @@ struct KnowledgePage: View {
             let last = (r.out + r.err).split(separator: "\n").last.map(String.init) ?? ""
             DispatchQueue.main.async {
                 installing = false
-                store.sticky = r.code != 0
-                store.message = r.code == 0 ? "Embedding model installed and the index embedded." : "Could not install the embedding model: \(last)"
+                store.say(r.code == 0 ? "Embedding model installed and the index embedded." : "Could not install the embedding model: \(last)", failed: r.code != 0)
                 load()
             }
         }

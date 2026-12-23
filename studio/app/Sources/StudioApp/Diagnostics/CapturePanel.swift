@@ -62,7 +62,7 @@ struct CapturePanel: View {
         running = true
         store.fetch({ try CaptureLab.shared.run() }) { r in
             running = false
-            if !r["error"].s.isEmpty { store.message = r["error"].s; store.sticky = true }
+            if !r["error"].s.isEmpty { store.say(r["error"].s, failed: true) }
             if !r["path"].s.isEmpty { path = r["path"].s }
             loadFixtures()
         }

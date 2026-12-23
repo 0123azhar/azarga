@@ -59,12 +59,17 @@ public enum Connections {
 
     static func merged(_ a: JSON, _ b: JSON) -> JSON { var o = a.obj; for (k, v) in b.obj { o[k] = v }; return .object(o) }
 
-    static func store(_ c: JSON) {
-        save(saved().filter { $0["id"].s != c["id"].s } + [c])
-        Config.set("connections_hidden", J(hidden().subtracting([c["id"].s]).sorted()))
+    static func store(_ c: JSON) throws {
+        try save(saved().filter { $0["id"].s != c["id"].s } + [c])
+        try Config.set("connections_hidden", J(hidden().subtracting([c["id"].s]).sorted()))
     }
 
-    static func save(_ list: [JSON]) { Config.set("connections", .array(list)) }
+    static func save(_ list: [JSON]) throws { try Config.set("connections", .array(list)) }
+
+    /// Keep a changed record and say so.
+    private static func store(_ c: JSON, _ done: String) -> String {
+        do { try store(c); return "OK \(c["name"].s)\(done)" } catch { return "FAIL \(c["name"].s): \(error)" }
+    }
 
     static func slug(_ s: String) -> String {
         String(s.lowercased().map { $0.isLetter || $0.isNumber ? $0 : "-" }).split(separator: "-").joined(separator: "-")
@@ -113,8 +118,11 @@ public enum Connections {
                  "match": J(match.isEmpty ? name.lowercased() : match.lowercased()),
                  "ai": J("model chosen in \(name.trimmed)"), "how": J("\(name.trimmed) starts the studio server (stdio)")]
         }
-        do { let r = try writeClient(c, remove: false, studio: studio, home: home); store(c); return r }
-        catch { return "FAIL \(c["name"].s): \(error)" }
+        do {
+            let r = try writeClient(c, remove: false, studio: studio, home: home)
+            do { try store(c) } catch { _ = try? writeClient(c, remove: true, studio: studio, home: home); throw error }    // not in this list: not in the app either
+            return r
+        } catch { return "FAIL \(c["name"].s): \(error)" }
     }
 
     /// Add an MCP server for the studio's agents: a command line (stdio) or an http(s) URL.
@@ -125,8 +133,7 @@ public enum Connections {
         var s: JSON = ["kind": "server", "id": J(n), "name": J(name.trimmed), "env": J(env), "active": .bool(get(n)?["active"].optBool ?? true)]
         if t.hasPrefix("http://") || t.hasPrefix("https://") { s["url"] = J(t) }
         else { let parts = t.split(separator: " ").map(String.init); s["command"] = J(parts[0]); s["args"] = J(Array(parts.dropFirst())) }
-        store(s)
-        return "OK \(name.trimmed): agents get its tools from their next run"
+        return store(s, ": agents get its tools from their next run")
     }
 
     /// Deactivate or reactivate without deleting: a client loses/regains its config entry, a server is skipped/used.
@@ -136,8 +143,7 @@ public enum Connections {
             do { return try writeClient(c, remove: !on, studio: studio, home: home) } catch { return "FAIL \(c["name"].s): \(error)" }
         }
         c["active"] = .bool(on)
-        store(c)
-        return "OK \(c["name"].s) \(on ? "activated" : "deactivated")"
+        return store(c, on ? " activated" : " deactivated")
     }
 
     /// Change a connection's settings. Client: name, path, key, match (moves the entry when active). Server: name, target.
@@ -155,20 +161,19 @@ public enum Connections {
                 _ = try writeClient(old, remove: true, studio: studio, home: home)
                 _ = try writeClient(c, remove: false, studio: studio, home: home)
             }
-            store(c)
-            return "OK \(c["name"].s) saved"
+            return store(c, " saved")
         } catch { return "FAIL \(c["name"].s): \(error)" }
     }
 
     /// Delete: a client loses its config entry; a built-in is hidden (re-add it from Add connection), an added one is forgotten.
     public static func delete(_ id: String, studio: String = Config.studioBin(), home: String = NSHomeDirectory()) -> String {
         guard let c = get(id) else { return "FAIL unknown connection \(id)" }
-        if c["kind"].s == "client" {                                            // forgotten here, it would still start the studio
-            do { _ = try writeClient(c, remove: true, studio: studio, home: home) } catch { return "FAIL \(c["name"].s): \(error)" }
-        }
-        save(saved().filter { $0["id"].s != id })
-        if c["builtin"].truthy { Config.set("connections_hidden", J(hidden().union([id]).sorted())) }
-        return "OK \(c["name"].s) deleted"
+        do {
+            if c["kind"].s == "client" { _ = try writeClient(c, remove: true, studio: studio, home: home) }    // forgotten here, it would still start the studio
+            try save(saved().filter { $0["id"].s != id })
+            if c["builtin"].truthy { try Config.set("connections_hidden", J(hidden().union([id]).sorted())) }
+            return "OK \(c["name"].s) deleted"
+        } catch { return "FAIL \(c["name"].s): \(error)" }
     }
 
     /// Command line or URL of a server record.

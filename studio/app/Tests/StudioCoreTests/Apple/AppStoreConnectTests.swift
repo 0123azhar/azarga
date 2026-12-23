@@ -32,7 +32,7 @@ final class AppStoreConnectTests: Base {
         XCTAssertNil(ASC.credentials())                                          // the key file is missing
         try Files.write(key, P256.Signing.PrivateKey().pemRepresentation)
         XCTAssertEqual(ASC.credentials()?.keyId, "ABC")
-        Config.set("apple.asc", ["key_id": "XYZ", "issuer_id": "iss2", "key_path": J(key)])
+        try Config.set("apple.asc", ["key_id": "XYZ", "issuer_id": "iss2", "key_path": J(key)])
         XCTAssertEqual(ASC.credentials()?.keyId, "XYZ")
         XCTAssertTrue(try Apple.readiness()["asc_credentials"].truthy)
         try ASC.disconnect()

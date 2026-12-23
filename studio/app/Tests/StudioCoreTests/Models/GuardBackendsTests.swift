@@ -144,7 +144,7 @@ final class GuardBackendsTests: Base {
     // The wait/cost/classification matrix is SwilChain RetryingBackendTests; here: Studio's call_retry config, defaults, activity log,
     // cancellation through the work row, and the Providers.transient pass-through.
     func testRetryingTakesItsLimitsFromCallRetryConfig() throws {
-        Config.set("call_retry", ["attempts": 3, "base_s": 1.5, "max_s": 2])
+        try Config.set("call_retry", ["attempts": 3, "base_s": 1.5, "max_s": 2])
         let script = Script([result(false, "API Error: socket hang up (ECONNRESET)", usage: ["input": 10, "cached": 0, "output": 5], cost: 0.01, duration: 1),
                              result(false, "503 service unavailable", usage: ["input": 20, "cached": 1, "output": 6], cost: 0.02, duration: 2),
                              result(false, "overloaded", duration: 0.5),
@@ -173,7 +173,7 @@ final class GuardBackendsTests: Base {
     }
 
     func testRetryingWithNoAttemptsInConfigReturnsTheFirstResult() throws {
-        Config.set("call_retry", ["attempts": 0])
+        try Config.set("call_retry", ["attempts": 0])
         let script = Script([result(false, "ECONNRESET")])
         XCTAssertEqual(try Retrying(ScriptedProvider(script: script)).run(RunSpec(prompt: "p", cwd: tmp), onSession: nil).error, "ECONNRESET")
         XCTAssertEqual(script.calls, 1)

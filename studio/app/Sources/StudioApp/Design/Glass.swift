@@ -14,15 +14,6 @@ extension View {
     }
 }
 
-/// Groups neighbouring glass shapes so they render in one pass and blend into each other (GlassEffectContainer on macOS 26+).
-struct GlassGroup<Content: View>: View {
-    var spacing: CGFloat = 10
-    @ViewBuilder var content: Content
-    var body: some View {
-        if #available(macOS 26, *) { GlassEffectContainer(spacing: spacing) { content } } else { content }
-    }
-}
-
 /// The studio's button: the system glass button (prominent, accent-tinted for the main action) on macOS 26+, a capsule before.
 struct Pill: PrimitiveButtonStyle {
     var primary = false

@@ -13,7 +13,7 @@ enum Theme {
     static let raised = rgb(0x282A2C)      // inputs, chips, hover
     static let line = Color.white.opacity(0.08)
     static let text = rgb(0xE3E3E3)
-    static let muted = rgb(0x9AA0A6)
+    static let muted = rgb(0xA4AAB0)       // 4.5:1 on every background above, also in a part that is dimmed to 0.8
     static let accent = rgb(0x8AB4F8)
     static let accentInk = rgb(0x062E6F)
     static let prominent = rgb(0x3B78E7)    // tint of the main glass button (white text stays legible)

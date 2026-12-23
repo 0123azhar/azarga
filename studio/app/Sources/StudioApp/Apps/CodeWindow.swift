@@ -24,12 +24,13 @@ struct CodeWindow: View {
                     Text("\(data["title"].s)  ·  \(data["commits"].arr.count) commit(s), \(data["files"].arr.count) file(s)").font(.caption).foregroundStyle(Theme.muted)
                 }
                 Spacer()
-                Picker("", selection: $tab) { ForEach(["Diff", "Log", "Agent"], id: \.self) { Text($0) } }.pickerStyle(.segmented).frame(width: 220).labelsHidden()
+                Picker("Show", selection: $tab) { ForEach(["Diff", "Log", "Agent"], id: \.self) { Text($0) } }.pickerStyle(.segmented).frame(width: 220).labelsHidden()
                 Button { open("Xcode", file) } label: { Label("Xcode", systemImage: "hammer") }.buttonStyle(Pill())
                 Button { open("Visual Studio Code", file) } label: { Label("VS Code", systemImage: "curlybraces") }.buttonStyle(Pill())
             }
             .padding(14)
             Divider().overlay(Theme.line)
+            NoticeBar()
             if data.isNull {
                 ProgressView("Reading the repository…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if !data["error"].s.isEmpty {
@@ -61,7 +62,7 @@ struct CodeWindow: View {
 
     func open(_ appName: String, _ path: String?) {
         let target = path.map { Files.join(data["repo"].s, $0) } ?? data["repo"].s
-        _ = Sh.run(["open", "-a", appName, target], timeout: 20)
+        start(["open", "-a", appName, target], appName)
     }
 
     var sidebar: some View {
@@ -122,7 +123,7 @@ struct CodeWindow: View {
                 let locs = locations(ls)
                 ForEach(Array(ls.enumerated()), id: \.offset) { i, l in
                     HStack(spacing: 10) {
-                        Text("\(i + 1)").foregroundStyle(Theme.muted.opacity(0.5)).frame(width: 44, alignment: .trailing)
+                        Text("\(i + 1)").foregroundStyle(Theme.muted).frame(width: 44, alignment: .trailing)
                         Text(l.isEmpty ? " " : l).foregroundStyle(color(l)).fontWeight(l.hasPrefix("commit ") || l.hasPrefix("diff --git") ? .bold : .regular)
                             .lineLimit(1).fixedSize(horizontal: true, vertical: false)       // one line per diff line, scroll sideways
                             .textSelection(.enabled)
@@ -156,8 +157,16 @@ struct CodeWindow: View {
     /// Open a repo file at a line in VS Code (`code --goto`, else the vscode:// URL).
     func openAt(_ path: String, _ line: Int) {
         let full = Files.join(data["repo"].s, path)
-        if Sh.which("code") != nil { _ = Sh.run(["code", "--goto", "\(full):\(line)"], timeout: 20) }
+        if Sh.which("code") != nil { start(["code", "--goto", "\(full):\(line)"], "Visual Studio Code") }
         else if let u = URL(string: "vscode://file\(full.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? full):\(line)") { NSWorkspace.shared.open(u) }
+    }
+
+    /// Off the main thread; only a failure has something to say, because otherwise the other app is in front.
+    private func start(_ command: [String], _ appName: String) {
+        store.background({
+            let r = Sh.run(command, timeout: 20)
+            return ["error": J(r.ok ? "" : "\(appName) could not be opened: \(r.text.trimmed.cut(200))")]
+        }) { if !$0["error"].s.isEmpty { store.say($0["error"].s, failed: true) } }
     }
 
     func color(_ l: String) -> Color {

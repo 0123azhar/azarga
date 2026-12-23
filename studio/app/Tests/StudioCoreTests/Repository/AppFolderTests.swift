@@ -15,7 +15,7 @@ final class AppFolderTests: Base {
         addTeardownBlock { AppFolder.places = places; Decide.starter = starter }
         AppFolder.places = { [] }                                       // never searches the owner's disks
         Decide.starter = {}
-        Config.set("notify.channels", ["sim"])
+        try Config.set("notify.channels", ["sim"])
         repo = try gitRepo("old/repos/demo")
         try commit(repo, "a.txt")
         wt = try Projects.adopt(repo, "Demo")["workdir"].s
@@ -170,6 +170,22 @@ final class AppFolderTests: Base {
         XCTAssertEqual(try AppFolder.find(try app), [to], "apps often move together")
         try DB.x("DELETE FROM evidence")
         XCTAssertEqual(try AppFolder.find(try app), [], "without a recorded commit a folder is only a guess")
+    }
+
+    // Every item failed with "cannot launch …/codex": no program starts in a folder that is not there.
+    func testAStudioCopyThatIsGoneIsMadeAgainBeforeTheWork() throws {
+        try commit(wt, "studio.txt")
+        let tip = Git.head(wt), id = try queue(), found = Locked("")
+        try FileManager.default.removeItem(atPath: wt)
+        XCTAssertEqual(try Scheduler(maxParallel: 1) { [wt] _ in found.withValue { $0 = Git.head(wt) } }.tick(wait: true), [id])
+        XCTAssertEqual(found.v, tip)
+        XCTAssertEqual(try DB.work(id)!["state"].s, "done")
+        XCTAssertTrue(Files.read(Activity.path(id))?.contains("made it again from its branch") == true)
+        // `folder APP --separate` said that the app already has a copy
+        try FileManager.default.removeItem(atPath: wt)
+        XCTAssertEqual(CLI.main(["folder", "demo", "--separate"]).out, "OK: the studio's copy at \(wt) was gone; made it again on studio/demo\n")
+        XCTAssertEqual(Git.head(wt), tip)
+        XCTAssertTrue(CLI.main(["folder", "demo", "--separate"]).out.contains("already uses a separate studio copy"))
     }
 
     // -------------------------------------------------- the work

@@ -83,13 +83,38 @@ public enum Git {
         }
     }
 
+    /// The files that `commit` has and that are still there, but that git has been told to ignore since. `add` passes those by, so in a tree
+    /// of the files as they are now they look deleted.
+    static func hidden(_ cwd: String, _ commit: String, now tree: String) -> [String] {
+        let gone = names(cwd, "diff-tree", "-r", "--name-only", "--no-renames", "--diff-filter=D", commit, tree).filter { Files.exists(Files.join(cwd, $0)) }
+        if gone.isEmpty { return [] }
+        let ignored = names(cwd, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory")               // "build/": all that is in it
+        return gone.filter { file in ignored.contains { $0.hasSuffix("/") ? file.hasPrefix($0) : file == $0 } }
+    }
+
+    /// The files as they are now for work that started from `commit`: what that has and git ignores by now is still part of them.
+    static func tree(_ cwd: String, since commit: String?) throws -> String {
+        let now = try tree(cwd), hidden = commit.map { hidden(cwd, $0, now: now) } ?? []
+        if hidden.isEmpty { return now }
+        return try index(cwd) { _, git in
+            try git(["read-tree", now], nil)
+            let there = hidden.filter { Files.exists(Files.join(cwd, $0)) }                       // one may have gone away since
+            try git(["--literal-pathspecs", "add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"], there.joined(separator: "\0"))
+        }
+    }
+
     /// The tree of `tree`, a commit or a tree, with these paths as `other` has them. A path that `other` does not have goes.
     static func tree(_ cwd: String, _ tree: String, _ paths: Set<String>, from other: String) throws -> String {
-        let paths = paths.intersection(differ(cwd, tree, other))                 // git refuses a path that neither of them has
+        let paths = paths.intersection(differ(cwd, tree, other))
         if paths.isEmpty { return run(cwd, "rev-parse", tree + "^{tree}") }
+        let entries = names(cwd, "ls-tree", "-r", "--full-tree", other).filter { entry in          // "<mode> <type> <object>\t<path>"
+            entry.range(of: "\t").map { paths.contains(String(entry[$0.upperBound...])) } ?? false
+        }
         return try index(cwd) { _, git in
             try git(["read-tree", tree], nil)
-            try git(["--literal-pathspecs", "restore", "--staged", "--source=\(other)", "--pathspec-from-file=-", "--pathspec-file-nul"], paths.joined(separator: "\0"))
+            // not `restore --staged`, which refuses a path that is a file in one of the two and a folder in the other
+            try git(["update-index", "--force-remove", "-z", "--stdin"], paths.joined(separator: "\0"))
+            try git(["update-index", "-z", "--index-info"], entries.joined(separator: "\0"))
         }
     }
 
@@ -121,10 +146,10 @@ public enum Git {
         if !paths.isEmpty { Sh.run(["git", "-C", cwd, "update-index", option, "-z", "--stdin"], input: paths.joined(separator: "\0")) }
     }
 
-    /// The tree that `fill` makes in an index of its own. The checkout and the owner's index stay untouched.
+    /// The tree that `fill` makes in an index of its own. The checkout and the owner's index stay untouched. A file that goes away while git
+    /// reads the folder, because an agent or an editor replaces it, fails the whole command, so this looks up to three times.
     private static func index(_ cwd: String, _ fill: (_ index: String, _ git: (_ args: [String], _ input: String?) throws -> Void) throws -> Void) throws -> String {
         let index = Files.join(NSTemporaryDirectory(), "gs-index-\(randomHex(8))")
-        defer { for f in [index, index + ".lock"] { unlink(f) } }
         let env = ProcessInfo.processInfo.environment.merging(["GIT_INDEX_FILE": index]) { $1 }
         var out = ""
         func git(_ args: [String], _ input: String?) throws {
@@ -132,23 +157,35 @@ public enum Git {
             guard r.ok else { throw StudioError.runtime("git \(args[0]): \(r.err.trimmed.cut(200))") }
             out = r.out.trimmed
         }
-        try fill(index, git)
-        try git(["write-tree"], nil)
-        return out
+        var tries = 0
+        while true {
+            defer { for f in [index, index + ".lock"] { unlink(f) } }
+            do {
+                try fill(index, git)
+                try git(["write-tree"], nil)
+                return out
+            } catch {
+                tries += 1
+                if tries == 3 { throw error }
+                usleep(100_000)
+            }
+        }
     }
 
-    /// `tree` as a commit on top of HEAD that no branch has yet.
-    static func snapshot(_ cwd: String, _ message: String, _ tree: String) throws -> String {
-        let head = run(cwd, "rev-parse", "-q", "--verify", "HEAD")
+    /// `tree` as a commit on top of HEAD, or of `parent`, that no branch has yet.
+    static func snapshot(_ cwd: String, _ message: String, _ tree: String, on parent: String? = nil) throws -> String {
+        let head = parent ?? run(cwd, "rev-parse", "-q", "--verify", "HEAD")
         let r = Sh.run(["git", "-C", cwd, "commit-tree", tree] + (head.isEmpty ? [] : ["-p", head]) + ["-m", message])
         guard r.ok else { throw StudioError.runtime("git commit-tree: \(r.err.trimmed.cut(200))") }
         return r.out.trimmed
     }
 
-    /// Commit everything in the work tree. Returns the new short sha, or nil when there was nothing to commit.
-    public static func commit(_ cwd: String, _ message: String, trailers: [(String, String)] = []) throws -> String? {
+    /// Commit everything in the work tree. Returns the new short sha, or nil when there was nothing to commit. Reading a large folder takes a
+    /// while: `look` runs after that, when nothing more can get into the commit, and stops it by throwing.
+    public static func commit(_ cwd: String, _ message: String, trailers: [(String, String)] = [], look: () throws -> Void = {}) throws -> String? {
         if changed(cwd).isEmpty { return nil }
         try check(cwd, "add", "-A")
+        do { try look() } catch { run(cwd, "reset", "-q"); throw error }
         let msg = message + (trailers.isEmpty ? "" : "\n\n" + trailers.map { "\($0.0): \($0.1)" }.joined(separator: "\n"))
         try check(cwd, "commit", "-q", "-m", msg)
         return head(cwd)
@@ -161,10 +198,12 @@ public enum Checks {
     public static func commands(_ p: JSON) -> [JSON] { p["policy"]["checks"].arr }
 
     /// Run the project's checks (or the one called `name`) in its workdir. Records evidence; returns workflow-style results.
-    public static func run(_ p: JSON, _ workId: Int?, name: String? = nil) throws -> [JSON] {
+    /// `before` runs before each and ends it by throwing.
+    public static func run(_ p: JSON, _ workId: Int?, name: String? = nil, before: () throws -> Void = {}) throws -> [JSON] {
         var results: [JSON] = []
         for c in commands(p) {
             if let n = name, c["name"].s != n { continue }
+            try before()
             let cmd = c["cmd"].strings
             let r = Sh.run(cmd, cwd: Files.join(p["workdir"].s, c["cwd"].s), timeout: c["timeout"].optDbl ?? 900)
             // a timeout keeps the output: its last lines show where the run hung

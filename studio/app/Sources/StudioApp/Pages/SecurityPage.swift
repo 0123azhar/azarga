@@ -178,7 +178,7 @@ struct SecurityPage: View {
                                  : (session["mode"].s == "desktop" ? "Viewing and controlling the whole desktop" : "Testing \(session["project"].s) with the mouse and keyboard")
                                      + " since \(Date(timeIntervalSince1970: session["started"].dbl).formatted(date: .omitted, time: .shortened)).")
                 if !session.isNull {
-                    Button("Stop", role: .destructive) { privacyAct("Screen access stopped") { Privacy.stop() } }.buttonStyle(Pill(primary: true))
+                    Button("Stop", role: .destructive) { privacyAct("Screen access stopped") { try Privacy.stop() } }.buttonStyle(Pill(primary: true))
                         .help("Ends the session, turns whole-desktop control off and pauses app testing for 10 minutes")
                 }
             }
@@ -266,7 +266,7 @@ struct SecurityPage: View {
     }
 
     func change(_ key: String, _ on: Bool, _ message: String) {
-        store.act({ Config.set(key, .bool(on)); return ["ok": true, "message": J(message)] }) { _ in runCheckup(full: false) }
+        store.act({ try Config.set(key, .bool(on)); return ["ok": true, "message": J(message)] }) { _ in runCheckup(full: false) }
     }
 
     func runCheckup(full: Bool) {
@@ -331,6 +331,6 @@ struct SecurityPage: View {
         guard problems.isEmpty else { error = problems.joined(separator: " "); return }
         error = ""
         let value = draft
-        store.act({ Config.set("security.provider_install", value); return ["ok": true, "message": "Install policy saved"] }) { _ in runCheckup(full: false) }
+        store.act({ try Config.set("security.provider_install", value); return ["ok": true, "message": "Install policy saved"] }) { _ in runCheckup(full: false) }
     }
 }

@@ -135,7 +135,7 @@
     "usage": "<project> <claude|codex> [--id ID]"
   },
   {
-    "help": "one scheduling round in the foreground (--drain: until nothing is runnable; --wait-quota: also stay for quota waits)",
+    "help": "one scheduling round in the foreground (--drain: until nothing is runnable; --wait-quota: until nothing is left, also stay for quota waits and retries)",
     "name": "run",
     "pos": [
       0,
@@ -297,7 +297,7 @@
     "usage": "--role R --project P [--work N]"
   },
   {
-    "help": "attach the studio to Claude and ChatGPT/Codex chats (owner MCP tools, including digest-bound approvals)",
+    "help": "attach the studio to Claude, Codex, Xcode and VS Code chats (owner MCP tools; release approvals stay with you on the Mac)",
     "name": "connect",
     "pos": [
       0,

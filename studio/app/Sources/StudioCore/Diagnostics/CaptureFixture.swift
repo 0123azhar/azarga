@@ -65,8 +65,8 @@ struct BuildLogFixture {
                           queue: DispatchQueue(label: "fixture.read_build_log", attributes: .concurrent))
     }
 
-    /// Opens every gate, so nothing waits on a step that did not happen.
-    func release() { for g in [aEntered, bEntered, bDone, hold] { g.open() } }
+    /// Lets A's second attempt go on. The other gates open only when their step is done, or A could fail before B finished.
+    func release() { hold.open() }
 }
 
 /// read_build_log: CompileSwift is busy on its first read (after Ld finished); B returns once A's first attempt is in the body.
@@ -134,7 +134,7 @@ public final class CaptureLab: @unchecked Sendable {   // unchecked: every store
         return CaptureInspect.explain(s.snapshot(), id)
     }
 
-    /// Opens every gate of the run in flight.
+    /// Ends the hold on A's second attempt.
     public func release() { lock.withLock { fixture }?.release() }
 
     /// Waits for the run (releasing it first), finalizes, saves and returns the saved artifact's path and its selected events.

@@ -7,8 +7,10 @@ func copyText(_ s: String) { NSPasteboard.general.clearContents(); NSPasteboard.
 
 func reveal(_ path: String) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
 
-/// Quit and open the installed app again, which is a newer version by now. The chat bot says when the studio is back.
+/// Quit and open the installed app again, which is a newer version by now. The chat bot says when the studio is back. Returns when the owner
+/// keeps this one open for edits that are not saved.
 @MainActor func relaunchStudio() {
+    guard AppDelegate.settleEdits() else { return }              // before the new start is ordered: it would find this one still open
     ChatBot.markRestarted()
     _ = Sh.detach(["/bin/sh", "-c", "sleep 1; /usr/bin/open \"$HOME/Applications/Game Studio.app\""])
     NSApp.terminate(nil)

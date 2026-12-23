@@ -52,7 +52,7 @@ struct DiagnosticsPage: View {
     }
 
     var tabs: some View {
-        Picker("", selection: $tab) { ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.labelsHidden()
+        Picker("Show", selection: $tab) { ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.labelsHidden()
     }
 }
 

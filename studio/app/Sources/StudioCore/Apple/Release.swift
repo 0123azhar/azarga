@@ -69,7 +69,7 @@ public enum Release {
     {"testflight": {"every_h": 24, "watch": ["processing state", "crashes", "tester feedback"], "blocking": "build processing failed"},
      "in_review": {"every_h": 6, "watch": ["review status", "resolution center messages"], "blocking": "rejected or metadata rejected"},
      "live": {"every_h": 24, "watch": ["crash-free sessions", "new crash signatures", "rating", "reviews"],
-              "blocking": "crash-free below monitor.crash_free_min_pct, or a new crash seen monitor.new_crash_min_count times"}}
+              "blocking": "crash-free sessions below 99 %, or a new crash seen five times"}}
     """)!
 
     // Stage -> options, in the order the studio recommends them.

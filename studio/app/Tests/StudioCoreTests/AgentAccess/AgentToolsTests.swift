@@ -141,7 +141,7 @@ final class AgentToolsTests: Base {
         try MCPServer.setTool("research", "file_read", enabled: false)                    // a withdrawn Studio tool falls back to the built-in
         XCTAssertEqual(Providers.native(spec), ["read"])
         try MCPServer.setTool("research", "file_read", enabled: true)
-        Config.set("agent_tools.provider_tools", ["read", "write"])
+        try Config.set("agent_tools.provider_tools", ["read", "write"])
         XCTAssertEqual(Providers.native(spec), ["read", "write"])
         XCTAssertTrue(Experts.common().contains("file_edit") && Experts.common().contains("term_run"))
         XCTAssertTrue(Experts.common(studioTools: false).contains("your own file tools"))
@@ -166,6 +166,36 @@ final class AgentToolsTests: Base {
         unlink(file)
         XCTAssertThrowsError(try OwnerFiles.save(root, "App/a.swift", "let a = 4\n", opened: "let a = 3\n"))      // deleted counts as changed
         XCTAssertFalse(Files.exists(file))
+    }
+
+    /// An edit in the Files tab was gone after a look at another tab. The window keeps this value outside the tab, and asks before it quits.
+    func testAnEditStaysUntilItIsSavedOrDropped() throws {
+        let file = Files.join(root, "App", "a.swift")
+        var open = OpenFile(root)
+        open.open("App/a.swift")
+        XCTAssertFalse(open.unsaved)
+        open.text = "let a = 9\n"
+        open.open("README.md")
+        XCTAssertEqual([open.name ?? "", open.text, open.note, "\(open.unsaved)"], ["App/a.swift", "let a = 9\n", "Save or revert a.swift first", "true"])
+        XCTAssertTrue(open.save())
+        XCTAssertEqual([Files.read(file) ?? "", "\(open.unsaved)"], ["let a = 9\n", "false"])
+        open.text = "mine\n"
+        try Files.write(file, "let a = 10\n")                                // an agent, meanwhile
+        XCTAssertFalse(open.save())
+        XCTAssertTrue(open.unsaved && open.note.contains("changed since you opened it"), open.note)
+        open.revert()
+        XCTAssertEqual([open.text, "\(open.unsaved)"], ["let a = 10\n", "false"])
+        try Files.write(file, "let a = 11\n")
+        open.refresh()                                                      // back on the Files tab, which showed the old text
+        XCTAssertEqual([open.text, "\(open.unsaved)"], ["let a = 11\n", "false"])
+        open.text = "mine\n"
+        open.refresh()
+        XCTAssertEqual([open.text, "\(open.unsaved)"], ["mine\n", "true"])
+        unlink(file)
+        open.revert()                                                       // an edit that cannot be dropped would keep every other file from opening
+        XCTAssertFalse(open.unsaved)
+        open.open("README.md")
+        XCTAssertEqual([open.name, open.text], ["README.md", "readme\n"])
     }
 
     func testRepoDiffShowsWholeDiffsInPages() throws {

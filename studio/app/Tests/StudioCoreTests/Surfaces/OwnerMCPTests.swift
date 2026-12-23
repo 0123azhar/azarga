@@ -19,7 +19,7 @@ final class OwnerMCPTests: Base {
     func testDirectModeGivesOnlyTheStudioAgentAppDo() throws {
         XCTAssertFalse(OwnerMCP(actor: "agent:chat@claude").toolNames.contains("app_do"))               // off by default
         XCTAssertFalse(StudioAgent.system(direct: false).contains("Direct mode is on"))
-        StudioAgent.setDirect(true)
+        try StudioAgent.setDirect(true)
         XCTAssertTrue(StudioAgent.status()["direct"].truthy)
         XCTAssertFalse(OwnerMCP(actor: "remote").toolNames.contains("app_do"))                          // never for remote or chat apps
         XCTAssertFalse(OwnerMCP().toolNames.contains("app_do"))
@@ -33,7 +33,7 @@ final class OwnerMCPTests: Base {
         XCTAssertTrue(rpc(m, "app_do", ["app": "direct", "tool": "file_write", "args": ["path": "App/a.txt", "content": "hi"]]).hasPrefix("OK"))
         XCTAssertEqual(try String(contentsOfFile: dir + "/App/a.txt", encoding: .utf8), "hi")
         XCTAssertTrue(rpc(m, "app_do", ["app": "direct", "tool": "file_write", "args": ["path": "../x", "content": "hi"]]).hasPrefix("FAIL"))
-        StudioAgent.setDirect(false)                                                                    // switched off mid-run: refused
+        try StudioAgent.setDirect(false)                                                                    // switched off mid-run: refused
         XCTAssertTrue(rpc(m, "app_do", ["app": "direct", "tool": "file_read", "args": ["path": "App/a.txt"]]).hasPrefix("FAIL"))
     }
 
@@ -67,8 +67,121 @@ final class OwnerMCPTests: Base {
         XCTAssertTrue(out.hasPrefix("OK") && out.contains("approved"), out)
         XCTAssertEqual(try DB.one("SELECT state FROM approvals WHERE id=?", id)?["state"].s, "approved")
         try DB.workSet(w, ["state": "failed", "blocker": "tests failed"])
-        XCTAssertTrue(rpc(m, "decide", ["work": .int(w), "choice": J(Decide.retry)]).hasPrefix("OK"))
+        let starter = Decide.starter
+        Decide.starter = {}
+        defer { Decide.starter = starter }
+        let retried = rpc(m, "decide", ["work": .int(w), "choice": J(Decide.retry)])
+        XCTAssertTrue(retried.hasPrefix("OK") && retried.contains(". The studio has started working."), retried)                      // two sentences ran together
         XCTAssertEqual(try DB.work(w)?["state"].s, "queued")
+        try Files.write(Files.join(Config.home(), "config.json"), "{]")                                                             // the default allows remote approvals
+        XCTAssertFalse(OwnerMCP(actor: "remote").approves)
+    }
+
+    /// A work item that waits for the owner's approval of an upload.
+    func waitForApproval() throws -> String {
+        try DB.workSet(w, ["state": "waiting_approval"])
+        let (id, _) = try Approvals.request("demo", "upload", SCOPE, workId: w, summary: "Upload build 7")
+        try DB.workSet(w, ["blocker": J("approval \(id)")])
+        return id
+    }
+
+    // Each of these was answered with OK: the work then ran for no OS, from the first step, or failed at every run on a model that nobody has.
+    func testWhatDoesNotExistIsRefused() throws {
+        let m = OwnerMCP()
+        for (tool, args, why) in [("queue_work", ["kind": "fix", "title": "x", "os": "andriod"], "unknown OS andriod (choose from ios, ipados, macos)"),
+                                  ("queue_work", ["kind": "fix", "title": "x", "start": "bild"], "unknown workflow step bild"),
+                                  ("suggest_work", ["os": "andriod"], "unknown OS andriod"),
+                                  ("set_specialist", ["specialist": "apple_engineering", "provider": "claude", "model": "opsu"], "claude does not list model opsu"),
+                                  ("set_work_model", ["work": .int(w), "provider": "claude", "model": "opsu"], "claude does not list model opsu")] as [(String, JSON, String)] {
+            let out = rpc(m, tool, tool == "set_work_model" ? args : args.merging(["app": "demo"]))
+            XCTAssertTrue(out.hasPrefix("FAIL") && out.contains(why), "\(tool): \(out)")
+        }
+        XCTAssertEqual(try DB.one("SELECT COUNT(*) n FROM work")!["n"].int, 1)
+        try DB.x("UPDATE projects SET kind='tool', platforms=? WHERE slug='demo'", "[\"python\"]")
+        XCTAssertTrue(rpc(m, "queue_work", ["app": "demo", "kind": "fix", "title": "x", "os": "python", "start": "build"]).hasPrefix("OK"), "a tool's own platform")
+    }
+
+    // Open work behind the newest 200 items did not exist for a chat; one item with long criteria filled a page of 66 KB, and 22 restore points
+    // were announced where 18 followed.
+    func testAListSaysHowMuchThereIsAndStaysShort() throws {
+        let m = OwnerMCP(), long = String(repeating: "The alarm rings. ", count: 60)
+        try DB.workSet(w, ["payload": (["acceptance": J((1...20).map { "\($0). \(long)" })] as JSON).dump()])
+        for _ in 1...201 { try DB.x("INSERT INTO work(project,kind,title,state,created,updated) VALUES('demo','fix','old','done',?,?)", now(), now()) }
+        let out = rpc(m, "list_work", ["app": "demo"])
+        XCTAssertTrue(out.hasPrefix("OK: 1 work item(s) for demo"), out)
+        XCTAssertTrue(out.contains("and 12 more (work_proof)"), out)
+        XCTAssertLessThan(out.utf8.count, 3000)
+        XCTAssertTrue(rpc(m, "list_work", ["app": "demo", "all": true]).hasPrefix("OK: 202 work item(s) for demo; 184 more from offset 18"))
+        for i in 1...22 { try Files.write(Files.join(Restore.dir(), "p\(i)", "meta.json"), (["name": J("p\(i)"), "at": .int(i)] as JSON).dump()) }
+        let points = rpc(m, "restore_point", ["action": "list"])
+        XCTAssertTrue(points.hasPrefix("OK: 22 restore points, newest first; these are the newest 18, `studio restore list` on the Mac shows all"), points)
+    }
+
+    /// Any text was taken: an approval sent for another item approved the first request in the outbox, and a misspelled choice answered OK.
+    func testDecideTakesOnlyAChoiceThatTheItemOffers() throws {
+        let id = try waitForApproval(), stuck = try Projects.enqueue("demo", "fix", "Stuck"), m = OwnerMCP(actor: "remote")
+        try DB.workSet(stuck, ["state": "blocked", "blocker": "needs a key"])
+        for choice in [Decide.approve, Decide.failsPrefix + "AC1", "nonsense", ""] {
+            let out = rpc(m, "decide", ["work": .int(stuck), "choice": J(choice)])
+            XCTAssertTrue(out.hasPrefix("FAIL: work #\(stuck) does not offer that choice") && out.contains(Decide.retry), out)
+        }
+        XCTAssertEqual(try DB.one("SELECT state FROM approvals WHERE id=?", id)?["state"].s, "pending")
+        XCTAssertEqual(try DB.work(stuck)?["state"].s, "blocked")
+        XCTAssertEqual(Decide.outboxCode(""), "")
+        let row = try XCTUnwrap(DB.one("SELECT data FROM audit WHERE ref='decide' ORDER BY seq DESC LIMIT 1")).at("data")
+        XCTAssertEqual(JSON.parse(row.s)?["ok"], false)                                             // the audit counted a refusal as a success
+    }
+
+    /// The manual promised chats that they can approve; they were offered it, and refused with "identity 'chat' is not the owner".
+    func testAChatIsToldWhereTheOwnerApproves() throws {
+        let id = try waitForApproval(), where_ = "in the Studio app, or with `studio approve CODE` on the Mac"
+        func overview(_ actor: String) -> String { rpc(OwnerMCP(actor: actor), "studio_overview").lines.first { $0.hasPrefix("DECISION work #\(w)") } ?? "" }
+        for actor in ["chat", "vscode", "agent:chat@claude", "agent:a2a@codex"] {
+            XCTAssertTrue(overview(actor).contains(where_) && overview(actor).contains(Decide.later), overview(actor))
+            for choice in [Decide.approve, Decide.deny] {
+                XCTAssertFalse(overview(actor).contains(choice), actor)
+                XCTAssertEqual(rpc(OwnerMCP(actor: actor), "decide", ["work": .int(w), "choice": J(choice)]), "FAIL: only the owner approves or denies this: \(where_)")
+            }
+        }
+        XCTAssertTrue(overview("remote").contains(Decide.approve))
+        try Config.set("security.remote.approvals", false)
+        XCTAssertFalse(overview("remote").contains(Decide.approve))
+        XCTAssertTrue(rpc(OwnerMCP(actor: "remote"), "decide", ["work": .int(w), "choice": J(Decide.approve)]).hasPrefix("FAIL: remote approvals are turned off"))
+        XCTAssertEqual(try DB.one("SELECT state FROM approvals WHERE id=?", id)?["state"].s, "pending")
+    }
+
+    /// An answer is cut at 20 lines. With every item spread over several, "5 passages" showed two and "4 suggestions" none.
+    func testAListTakesOneLinePerItem() throws {
+        XCTAssertEqual(MCPServer.fmt(true, "n", [["a": 1, "b": ["c": 2]], ["a": 3]]).lines.count, 5)
+        XCTAssertEqual(MCPServer.fmt(true, "n", ["one": [1, 2], "two": []]).lines, ["OK: n", "{", " \"one\": [1,2],", " \"two\": []", "}"])
+        let m = OwnerMCP()
+        for i in 1...40 { try Projects.enqueue("demo", "fix", "Item \(i)") }
+        var seen: [Int] = [], from = 0
+        while true {
+            let out = m.call("list_work", ["app": "demo", "offset": .int(from)])
+            let page = JSON.parse(out.lines.dropFirst().joined(separator: "\n"))?.arr ?? []
+            seen += page.map { $0["id"].int }; from += page.count
+            guard from < 41, !page.isEmpty else { XCTAssertEqual(out.lines[0], "OK: 41 work item(s) for demo"); break }
+            XCTAssertEqual(out.lines[0], "OK: 41 work item(s) for demo; \(41 - from) more from offset \(from)")
+        }
+        XCTAssertEqual(Set(seen).count, 41)
+        _ = try Projects.new("Nudge", parent: tmp, scaffold: false)
+        let advice = m.call("suggest_work", ["app": "nudge"]), said = Rx("(\\d+) suggestion").first(advice)?[1] ?? ""
+        XCTAssertEqual(advice.components(separatedBy: "\"title\"").count - 1, Int(said), advice)
+        XCTAssertGreaterThan(Int(said) ?? 0, 0)
+        for i in 1...6 { try Rag.ingestText("project:demo", "doc\(i).md", "# Pause menu \(i)\n\nThe pause menu number \(i) stops the clock.", "doc", title: "doc\(i)") }
+        let hits = try MCPServer(role: "engineer", project: "demo").call("rag_search", ["query": "pause menu clock"])
+        XCTAssertTrue(hits.hasPrefix("OK: 5 passages"), hits)
+        XCTAssertEqual(hits.components(separatedBy: "\"text\"").count - 1, 5, hits)
+    }
+
+    /// Home showed every connected chat app as "not running": only the agents' own servers said that somebody was there.
+    func testAConnectedChatAppIsLive() {
+        defer { Presence.clear() }
+        let hello: JSON = ["jsonrpc": "2.0", "id": 1, "method": "initialize", "params": ["protocolVersion": "2025-06-18", "clientInfo": ["name": "claude-code"]]]
+        for actor in ["remote", "agent:chat@claude"] { _ = OwnerMCP(actor: actor).handle(hello); XCTAssertTrue(Presence.sessions().isEmpty, actor) }
+        _ = OwnerMCP().handle(hello)
+        XCTAssertEqual(Presence.sessions().map { $0["client"].s }, ["claude-code"])
     }
 
     func testConnectWritesAndRemovesClientConfigs() throws {

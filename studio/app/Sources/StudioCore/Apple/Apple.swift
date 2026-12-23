@@ -403,7 +403,6 @@ public enum Apple {
         return ["ok": .bool(ok), "message": J(lines.joined(separator: " · "))]
     }
 
-    /// Launch the macOS build on this Mac and confirm it stays up. Evidence kind mac.
     /// The bundle's declared executable, not e.g. Xcode's *.debug.dylib; "" without a build.
     static func macExecutable(_ app: String) -> String {
         guard !app.isEmpty else { return "" }
@@ -413,32 +412,6 @@ public enum Apple {
             return Files.join(macos, e)
         }
         return Files.ls(macos).map { Files.join(macos, $0) }.first { Files.executable($0) && !$0.hasSuffix(".dylib") } ?? ""
-    }
-
-    /// `stopGrace` (SIGTERM to SIGKILL) and `didLaunch` are for tests.
-    public static func macSmoke(_ project: String, _ workId: Int?, seconds: Double = 6, stopGrace: Double = 5,
-                                didLaunch: ((Process) -> Void)? = nil) throws -> JSON {
-        let tc = try toolchain(), art = Config.artifacts(project, workId)
-        let exe = macExecutable(appPath(project, "macos"))
-        if exe.isEmpty { return ["result": "fail", "summary": "no macOS build to launch", "blocker": ""] }
-        let logPath = Files.join(art, "mac-smoke-\(fmtTime(now(), "HHmmss")).log")
-        FileManager.default.createFile(atPath: logPath, contents: nil)
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: exe)
-        if let fh = FileHandle(forWritingAtPath: logPath) {
-            proc.standardOutput = fh
-            proc.standardError = fh
-        }
-        guard (try? proc.run()) != nil else { return ["result": "fail", "summary": "could not launch the macOS build", "blocker": ""] }
-        didLaunch?(proc)
-        Thread.sleep(forTimeInterval: seconds)
-        let alive = proc.isRunning
-        proc.stop(grace: stopGrace)
-        let summary = alive ? "launched and still running after \(Int(seconds))s"
-            : "exited within \(Int(seconds))s with code \(proc.terminationStatus) | \((Files.read(logPath) ?? "").trimmed.tail(300))"
-        let eid = try record(project, workId, "mac", "launch", "macOS", alive ? "pass" : "fail", summary, logPath: logPath,
-                             sdk: tc["sdks"]["macosx"].s, os: tc["macos"].s, device: "this Mac")
-        return ["result": alive ? "pass" : "fail", "summary": J(summary), "blocker": "", "evidence_id": .int(eid), "log": J(logPath)]
     }
 }
 
