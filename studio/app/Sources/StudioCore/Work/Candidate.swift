@@ -2,7 +2,7 @@
 //
 // The owner can stop an item at any time, correct, commit or take back what its agents did, and let it go on. The run may have ended by then or
 // may not even have noticed. Both go the same way: the step starts again from its checkpoint (`Again`), and the start of every run decides
-// from git where the item goes on (`takeNotice`): what was committed and has changed since is checked and reviewed again, and what is gone is
+// from git where the item goes on (`takeNotice`): what was checked and has changed since is checked and reviewed again, and what is gone is
 // done again.
 @_spi(Internal) import SwilChainCore
 import Foundation
@@ -16,16 +16,22 @@ extension Workflow {
 
     /// Where the item goes on after its owner had the chance to change what its agents did.
     static func takeNotice(_ workId: Int) throws {
-        guard let row = try DB.one("SELECT next, state FROM wf WHERE work_id=?", workId), let st = JSON.parse(row["state"].str), let p = try DB.project(st["project"].str) else { return }
-        let next = row["next"].s, now = try OwnerEdits.overtaken(p, work: workId, base: st["base"].s, tip: tip(st))
-        // One that had ended goes on because its owner has answered or asked for another try: their word counts for the code as it is now.
-        let judged = try ["acceptance_gate", "device", "audit", "package"].contains(next) && OwnerEdits.goesOn(p, work: workId)
+        guard let row = try DB.one("SELECT next, state FROM wf WHERE work_id=?", workId), var st = JSON.parse(row["state"].str), let p = try DB.project(st["project"].str) else { return }
+        let next = row["next"].s, head = Git.head(p["workdir"].s), answered = st["answered"].truthy
+        if answered {                                                // the owner's word counts for the code as it is now
+            st["answered"] = .null
+            if !["verify", "debug", "qa"].contains(next) { st["tip"] = J(head) }
+            try save(workId, next, st)
+        }
+        let judged = !answered && ["acceptance_gate", "device", "audit", "package"].contains(next), now = try overtaken(p, st)
         if now.gone, judged || ["verify", "debug", "qa"].contains(next) {
             Activity.append(workId, "↻ nothing is left of what this work had committed: it is built again")
-            try rerun(workId, from: st["pipeline"].s == "small" ? "quick_fix" : "build", rounds: 0)
-        } else if now.changed, judged || next == "qa" {
-            Activity.append(workId, "↻ what this work had committed has changed since: it is checked and reviewed again")
-            try rerun(workId, from: "verify", rounds: 0)
+            st["tip"] = J(head); st["corrected"] = .null
+            try save(workId, next, st)
+            try rerun(workId, from: st["pipeline"].s == "small" ? "quick_fix" : "build", asked: false)
+        } else if try judged && now.changed || next == "qa" && (now.changed || unchecked(p, workId)) {
+            Activity.append(workId, "↻ files of this work have changed since they were checked: they are checked and reviewed again")
+            try rerun(workId, from: "verify", asked: false)
         } else if ["quick_fix", "build", "debug"].contains(next), try OwnerEdits.gone(p, work: workId) {
             Activity.append(workId, "↻ nothing is left of what the agent had changed: the step runs again")
             try DB.x("UPDATE steps SET key=key||'.'||id WHERE work_id=? AND node=? AND state='done'", workId, next)
@@ -33,17 +39,26 @@ extension Workflow {
         }
     }
 
-    /// Whether something of this item is to be checked and committed: changes of its agents, or what the owner has made of them.
-    static func pending(_ p: JSON, _ s: JSON) throws -> Bool {
-        let wid = s["work_id"].int
-        return try OwnerEdits.pending(p, work: wid) || OwnerEdits.overtaken(p, work: wid, base: s["base"].s, tip: tip(s)).changed
+    private static func overtaken(_ p: JSON, _ s: JSON) throws -> (changed: Bool, gone: Bool) {
+        try OwnerEdits.overtaken(p, work: s["work_id"].int, base: s["base"].s, tip: tip(s), corrected: s["corrected"].strings)
     }
+
+    /// Whether QA's commit would take in what QA cannot have left like that, so that nobody has checked it: a test of QA's that the owner has
+    /// corrected or, after a run that was cut off, a change outside of QA's files.
+    private static func unchecked(_ p: JSON, _ workId: Int) throws -> Bool {
+        try !OwnerEdits.corrected(p, work: workId).isEmpty || !Git.outOfScope(OwnerEdits.changed(p, work: workId), Experts.writeScope(p, "qa_debug")).isEmpty
+    }
+
+    /// Whether something of this item is to be checked and committed: changes of its agents, or what the owner has made of them.
+    static func pending(_ p: JSON, _ s: JSON) throws -> Bool { try OwnerEdits.pending(p, work: s["work_id"].int) || overtaken(p, s).changed }
 
     @discardableResult
     static func commit(_ p: JSON, _ s: inout JSON, _ node: String, _ route: JSON, _ message: String) throws -> String? {
         let wd = p["workdir"].s, wid = s["work_id"].int
         guard try pending(p, s) else { return nil }
-        if let found = try OwnerEdits.commit(p, work: wid), !found.taken, s["base"].s == found.head { s["base"] = J(found.commit) }     // QA reviews what follows
+        let theirs = try OwnerEdits.corrected(p, work: wid)
+        if let found = try OwnerEdits.commit(p, work: wid), theirs.isEmpty, s["base"].s == found.head { s["base"] = J(found.commit) }     // QA reviews what follows
+        if !theirs.isEmpty { s["corrected"] = J(Set(s["corrected"].strings).union(theirs).sorted()) }
         let sha = try Git.commit(wd, message, trailers: [("Studio-Work", "\(wid)"), ("Studio-Node", node),
                                                          ("Studio-Route", route["id"].optInt.map(String.init) ?? "reused"),
                                                          ("Studio-Provider", route["provider"].s)]) { try Experts.goOn(wid) }
@@ -53,9 +68,14 @@ extension Workflow {
         return sha
     }
 
-    /// Add a file of the item's to the app's folder, such as a report. Like an agent's, it is not the owner's.
-    static func write(_ p: JSON, _ wid: Int, _ rel: String, _ text: String) throws {
-        try OwnerEdits.turn(p, work: wid) { try Files.write(Files.join(p["workdir"].s, rel), text) }
+    /// Add a file of the item's to the app's folder, such as a report. Like an agent's, it is not the owner's. When the step runs again and the
+    /// owner has changed the file since, theirs stays. Returns what it says now.
+    @discardableResult
+    static func write(_ p: JSON, _ wid: Int, _ rel: String, _ text: String) throws -> String {
+        let path = Files.join(p["workdir"].s, rel)
+        if try OwnerEdits.tookOver(p, work: wid, rel) { return Files.read(path) ?? "" }
+        try OwnerEdits.turn(p, work: wid) { try Files.write(path, text) }
+        return text
     }
 
     /// Deterministic verification: build and test on every target platform. `workflow.checks = sim` reads kv `sim_checks`.

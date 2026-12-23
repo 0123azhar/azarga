@@ -52,9 +52,10 @@ final class OwnerStopsTests: WorkflowBase {
     private func check(_ n: Int) throws { try until("check \(n)") { Files.exists(at("checking.\(n)")) } }
     private func checks() -> Int { Files.read(at("n"))?.trimmed.isEmpty == false ? Int(Files.read(at("n"))!.trimmed)! : 0 }
 
-    /// Once `armed` exists, the next `git add` that reads `path` says so (`reading`) and waits for `go`: a large folder or a slow disk.
-    private func slowRead(_ path: String) throws {
-        checkedGit(repo, "config", "filter.slow.clean", "if [ -e '\(at("armed"))' ] && mkdir '\(at("reading"))' 2>/dev/null; then cat > '\(at("held"))'; "
+    /// Once `armed` exists, the next `git add` that reads `path` says so (`reading`) and waits for `go`: a large folder or a slow disk. The first
+    /// `n` do not wait.
+    private func slowRead(_ path: String, after n: Int = 0) throws {
+        checkedGit(repo, "config", "filter.slow.clean", "echo x >> '\(at("reads"))'; if [ -e '\(at("armed"))' ] && [ $(wc -l < '\(at("reads"))') -gt \(n) ] && mkdir '\(at("reading"))' 2>/dev/null; then cat > '\(at("held"))'; "
             + "while [ ! -e '\(at("go"))' ]; do sleep 0.02; done; cat '\(at("held"))'; else cat; fi")
         try write(".git/info/attributes", "\(path) filter=slow\n")
     }
@@ -63,7 +64,14 @@ final class OwnerStopsTests: WorkflowBase {
     /// The checks count from 1 again, and none may go on yet.
     private func newChecks() { for f in ["n"] + (1...6).flatMap({ ["checking.\($0)", "go.\($0)"] }) { unlink(at(f)) } }
     private func openChecks() throws { for n in 1...6 { try Files.write(at("go.\(n)"), "") } }
-    private func agents(taking s: Double) throws { try DB.kvSet("sim", ["claude": ["used_pct": 10, "delay_s": .double(s)], "codex": ["used_pct": 30, "delay_s": .double(s)]]) }
+    private func agents(taking s: Double, _ data: JSON = [:]) throws {
+        try DB.kvSet("sim", ["claude": ["used_pct": 10, "delay_s": .double(s), "data": data], "codex": ["used_pct": 30, "delay_s": .double(s), "data": data]])
+    }
+    private func ran(_ w: Int, _ node: String) throws -> Int { try DB.q("SELECT 1 FROM steps WHERE work_id=? AND node=?", w, node).count }
+    /// The agent of this step works, for the `n`th time.
+    private func works(_ w: Int, _ node: String, _ n: Int = 1) throws {
+        try until("\(node) works") { try DB.one("SELECT 1 FROM steps WHERE work_id=? AND node=? AND state='running'", w, node) != nil && ran(w, node) == n }
+    }
     private func state(_ w: Int) throws -> JSON { JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", w)?["state"].str) ?? [:] }
     /// The item has come through its checks and QA. A simulated plan can still ask for a real device.
     private func assertThrough(_ w: Int, _ what: String, line: UInt = #line) throws {
@@ -353,6 +361,166 @@ final class OwnerStopsTests: WorkflowBase {
         try Scheduler(maxParallel: 1).drain()
         XCTAssertEqual(try DB.work(a)?["state"].s, "done", Activity.tail(a))
         XCTAssertEqual([checks(), try qa(a)], [2, 1], Activity.tail(a))
+    }
+
+    // The studio writes some files itself. When a stop came before their commit, it wrote them again, over what the owner had corrected.
+    func testAPlanThatItsOwnerCorrectsBeforeItsCommitStays() throws {
+        let w = try Projects.enqueue(slug, "feature", "Add a timer", payload: ["plan": true]), plan = "docs/plan/work-\(w).json"
+        try slowRead("docs/plan/*", after: 1)
+        try Files.write(at("armed"), "")
+        try whileRunning(w) { try reading(); try Projects.setWorkState(w, "pause") }
+        XCTAssertNotNil(file(plan)); XCTAssertEqual(commits(of: plan), [])
+        try write(plan, "{\"acceptance\": [\"The timer beeps\"]}\n")
+        try Projects.setWorkState(w, "resume")
+        try Scheduler(maxParallel: 1).drain()
+        try assertThrough(w, "plan")
+        XCTAssertEqual(file(plan), "{\"acceptance\": [\"The timer beeps\"]}\n", Activity.tail(w))
+        XCTAssertEqual(Git.run(repo, "show", "HEAD:\(plan)"), file(plan)?.trimmed)
+        XCTAssertEqual(try state(w)["plan"]["acceptance"].strings, ["The timer beeps"], "the work follows the plan as corrected")
+    }
+
+    // QA's commit takes in what is not committed by then. A test of QA's that the owner had corrected, or their edit after a run that was cut off,
+    // got into the branch that way, and nobody had checked it.
+    func testWhatOnlyQAsCommitWouldTakeInIsCheckedFirst() throws {
+        for crash in [false, true] {
+            newChecks()
+            try slowChecks(); try openChecks(); try agents(taking: 0.6)
+            let w = try smallFix(["acceptance": ["The label says Start"]]), test = "Tests/LabelTests.swift", path = crash ? fixed : test
+            try whileRunning(w) {
+                try works(w, "qa")
+                try write(test, "// QA \(crash)\n")
+                try Projects.setWorkState(w, "pause")
+            }
+            if crash {
+                for ref in Git.run(repo, "for-each-ref", "--format=%(refname)", "refs/studio-left").lines { checkedGit(repo, "update-ref", "-d", ref) }
+                try DB.x("UPDATE steps SET state='paused', result=NULL WHERE work_id=? AND node='qa'", w)
+            }
+            try write(path, "by the owner \(crash)\n")
+            try agents(taking: 0)
+            try Projects.setWorkState(w, "resume")
+            try Scheduler(maxParallel: 1).drain()
+            try assertThrough(w, "crash \(crash)")
+            XCTAssertEqual(Git.run(repo, "show", "HEAD:\(path)"), "by the owner \(crash)")
+            XCTAssertEqual([checks(), try ran(w, "qa")], [2, 2], "crash \(crash): \(Activity.tail(w))")
+        }
+    }
+
+    // The studio commits what the owner has not committed along with the item's work. Those files are still not the item's: it was checked and
+    // reviewed again whenever the owner went on with their notes, and it counted as there when only the notes were left.
+    func testTheOwnersOwnNotesAreNotTheItems() throws {
+        try Config.set("proof.audit", "always")
+        try slowChecks(); try openChecks(); try agents(taking: 0.6)
+        let a = try smallFix(["pipeline": "full", "acceptance": ["The label says Start"]])
+        try whileRunning(a) { try works(a, "qa"); try write("Tests/LabelTests.swift", "// QA\n"); try Projects.setWorkState(a, "pause") }
+        try write("NOTES.md", "two hours of writing\n")
+        try Projects.setWorkState(a, "resume")
+        try whileRunning(a) { try works(a, "audit"); try Projects.setWorkState(a, "pause") }
+        try write("NOTES.md", "three hours of writing\n")
+        try agents(taking: 0)
+        try Projects.setWorkState(a, "resume")
+        try Scheduler(maxParallel: 1).drain()
+        try assertThrough(a, "notes")
+        XCTAssertEqual([checks(), try ran(a, "qa")], [1, 1], Activity.tail(a))
+        XCTAssertEqual(file("NOTES.md"), "three hours of writing\n")
+
+        for changesNothing in [true, false] {
+            newChecks(); try agents(taking: 0)
+            let b = try smallFix(["acceptance": ["The label says Start"]])
+            try whileRunning(b) { try check(1); try Projects.setWorkState(b, "pause") }
+            try write("NOTES.md", "more notes \(changesNothing)\n")
+            if !changesNothing { try write(fixed, "by the owner\n") }
+            try openChecks(); try agents(taking: 0.6)
+            try Projects.setWorkState(b, "resume")
+            try whileRunning(b) { try works(b, "qa"); try Projects.setWorkState(b, "pause") }
+            XCTAssertEqual(Git.run(repo, "show", "HEAD:\(fixed)") == "by the owner", !changesNothing)
+            checkedGit(repo, "rm", "-q", fixed); checkedGit(repo, "commit", "-qm", "owner: not like that")
+            try agents(taking: 0, changesNothing ? ["quick_fix": ["files_changed": []]] : [:])
+            try Projects.setWorkState(b, "resume")
+            try Scheduler(maxParallel: 1).drain()
+            try assertThrough(b, "thrown away")
+            XCTAssertEqual(try ran(b, "quick_fix"), 2, Activity.tail(b))
+            XCTAssertNotNil(file(changesNothing ? "docs/sim/build.md" : fixed), "done without a fix: \(Activity.tail(b))")
+            XCTAssertEqual(try ran(b, "build"), changesNothing ? 1 : 0, "an agent that changes nothing has fixed nothing")
+        }
+    }
+
+    // An item gave up with its last fix in the folder. When its owner asked for another try and the checks passed, that fix was in no commit.
+    func testWhatAnItemThatGaveUpHadChangedIsStillItsOwn() throws {
+        for end in ["resume", "cancel"] {
+            try DB.kvSet("sim_checks", .array(Array(repeating: "fail", count: 7)))
+            let w = try smallFix(["pipeline": "full"]), path = "docs/sim/debug.md", before = commits(of: path)
+            try Scheduler(maxParallel: 1).drain()
+            XCTAssertTrue(try XCTUnwrap(DB.work(w))["blocker"].s.hasPrefix("checks still failing"), Activity.tail(w))
+            XCTAssertTrue(Git.changed(repo).contains(path))
+            try write("NOTES.md", "after it gave up \(end)\n")
+            try Projects.setWorkState(w, end)
+            try Scheduler(maxParallel: 1).drain()
+            XCTAssertFalse(Git.changed(repo).contains(path), Activity.tail(w))
+            XCTAssertEqual(commits(of: path), (end == "resume" ? ["fix: Timer label wrong"] : []) + before, Activity.tail(w))
+            XCTAssertEqual(file("NOTES.md"), "after it gave up \(end)\n")
+            if end == "resume" { try assertThrough(w, end) }
+        }
+    }
+
+    // The owner tunes the code and answers that it works. A pause right after that made the answer void: checked, reviewed and asked again.
+    func testTheOwnersAnswerOutlivesAPause() throws {
+        try slowChecks(); try openChecks()
+        let path = "docs/sim/build.md", w = try smallFix(["pipeline": "full", "acceptance": ["A system alarm rings at the set time on an iPhone"]])
+        try Scheduler(maxParallel: 1).drain()
+        XCTAssertTrue(try XCTUnwrap(DB.work(w))["blocker"].s.hasPrefix("verification needed"), Activity.tail(w))
+        try write(path, "tuned by the owner\n"); checkedGit(repo, "commit", "-qm", "owner: tuned", path)
+        try Workflow.ownerVerification(w, passed: true, actor: "owner")
+        try slowRead("NOTES.md"); try write("NOTES.md", "more\n"); try Files.write(at("armed"), "")
+        try whileRunning(w) { try reading(); try Projects.setWorkState(w, "pause") }
+        try Projects.setWorkState(w, "resume")
+        try Scheduler(maxParallel: 1).drain()
+        XCTAssertEqual(try DB.work(w)?["state"].s, "done", Activity.tail(w))
+        XCTAssertEqual([checks(), try ran(w, "qa")], [1, 1], Activity.tail(w))
+    }
+
+    // Going back for a correction uses up no round: those that QA's findings had cost counted against its check, and nobody repaired it.
+    func testACorrectionThatFailsItsCheckIsRepaired() throws {
+        try Config.set("debug_rounds", 1)
+        let path = "docs/sim/build.md"
+        try slowChecks(passes: "! grep -q broken '\(path)' || [ -e docs/sim/debug-2 ]"); try openChecks()
+        try agents(taking: 0.6, ["qa": ["verdict": "fail"]])
+        let w = try smallFix(["pipeline": "full"])
+        try whileRunning(w) {
+            try works(w, "debug"); try agents(taking: 0.6)
+            try works(w, "qa", 2); try Projects.setWorkState(w, "pause")
+        }
+        try write(path, "broken by the owner\n")
+        try agents(taking: 0)
+        try Projects.setWorkState(w, "resume")
+        try Scheduler(maxParallel: 1).drain()
+        XCTAssertEqual(try ran(w, "debug"), 2, Activity.tail(w))
+    }
+
+    // A stop at every agent in turn, with nothing edited and the state as an older version has saved it: no agent and no check runs twice.
+    func testAPlainPauseRepeatsNoWork() throws {
+        try Config.set("research_parallel", 1)
+        for (kind, more, nodes) in [("feature", ["plan": true, "acceptance": ["The timer counts down"]] as JSON, ["plan", "build", "qa"]),
+                                    ("product", [:], ["decide", "plan", "build", "qa", "package"]), ("release", [:], ["package"])] {
+            newChecks()
+            try slowChecks(); try openChecks(); try agents(taking: 0.3)
+            let w = try Projects.enqueue(slug, kind, "Plain \(kind)", payload: more), source = "App/Über sicht \(kind).swift", test = "Tests/Prüfung \(kind).swift"
+            for node in nodes {
+                try whileRunning(w) {
+                    try works(w, node)
+                    if let new = ["build": source, "qa": test][node] { try write(new, "agent\n") }
+                    try Projects.setWorkState(w, "pause")
+                }
+                XCTAssertEqual(try DB.work(w)?["state"].s, "paused", "\(kind) \(node): \(Activity.tail(w))")
+                var old = try state(w)
+                old["tip"] = .null
+                try DB.x("UPDATE wf SET state=? WHERE work_id=?", old.dump(), w)
+                try Projects.setWorkState(w, "resume")
+            }
+            try Scheduler(maxParallel: 1).drain()
+            for node in nodes { XCTAssertEqual(try ran(w, node), 1, "\(kind) \(node): \(Activity.tail(w))") }
+            XCTAssertEqual(checks(), kind == "release" ? 0 : 1, "\(kind): \(Activity.tail(w))")
+            if kind != "release" { XCTAssertEqual([source, test].map { commits(of: $0).count }, [1, 1]) }
+        }
     }
 
     // A fix that failed its check stays uncommitted for the next round. When it passes after all, it was in no commit, or in the one of QA's tests.

@@ -179,10 +179,10 @@ public enum Workflow {
         let (data, r) = try Experts.dispatch(wid, "plan", "plan", "Plan: \(w["title"].s)",
                                              "Write the smallest shippable plan for: \(Verification.brief(w)). Research scope: \(scope)",
                                              Schemas.productPlan, acceptance: requestedCriteria(w))
-        try write(p, wid, "docs/plan/work-\(wid).json", data.dump(indent: 1))
+        let plan = JSON.parse(try write(p, wid, "docs/plan/work-\(wid).json", data.dump(indent: 1))) ?? data
         try commit(p, &s, "plan", r, "docs: plan for work \(wid)")
         try Experts.outcome(r["id"].optInt, !data["acceptance"].arr.isEmpty || data["mvp_features"].arr.isEmpty ? "verified" : "rejected")
-        s["plan"] = ["acceptance": data["acceptance"], "route": r["id"]]
+        s["plan"] = ["acceptance": plan["acceptance"], "route": r["id"]]
         return "build"
     }
 
@@ -760,8 +760,7 @@ public enum Workflow {
         let (w, p) = try ctx(s), wid = s["work_id"].int
         let (data, r) = try Experts.dispatch(wid, "package", "release", "Release package for \(p["name"].s)",
                                              "Prepare the App Store listing, privacy answers, review notes and screenshot plan.", Schemas.releasePackage)
-        let listing = data.dump(indent: 1)
-        try write(p, wid, "store/listing.json", listing)
+        let listing = try write(p, wid, "store/listing.json", data.dump(indent: 1))
         try commit(p, &s, "package", r, "store: listing for \(p["name"].s)")
         let pay = w["payload"]
         let m = try Release.manifest(p["slug"].s, wid, pay["version"].isNull ? "1.0" : pay["version"].description,
@@ -829,6 +828,7 @@ public enum Workflow {
               var st = JSON.parse(row["state"].str), st["blocked"].truthy else { return false }
         let next = st["blocked"].s.hasPrefix("verification needed:") ? "acceptance_gate" : st["blocked"].s.hasPrefix("QA findings") ? "qa" : "verify"
         st["blocked"] = .null
+        st["answered"] = true
         st["debug_changed"] = .null
         if st["device_run"]["result"].s != "pass" { st["device_run"] = .null }   // a blocked or missing device run is tried again
         st["qa_fix_round"] = .null                               // a fresh start: QA findings that remain get fix rounds again
@@ -842,19 +842,20 @@ public enum Workflow {
 
     /// Point work `workId`'s run at step `key`, keeping its state. This step and all that follow run fresh: earlier results of its steps are
     /// kept under a key of their own, a finished block and QA's verdict on this commit are cleared, and QA's round cap restarts.
-    static func rerun(_ workId: Int, from key: String, rounds: Int = 1) throws {
+    /// `asked`: by the owner. When the studio goes back by itself, that uses up no fix round.
+    static func rerun(_ workId: Int, from key: String, asked: Bool = true) throws {
         guard var st = JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", workId)?["state"].str) else {
             guard let w = try DB.work(workId) else { throw StudioError.value("unknown work \(workId)") }
             return try save(workId, key, ["work_id": .int(workId), "project": w["project"]])
         }
         try DB.x("UPDATE steps SET key=key||'.'||id, state=CASE state WHEN 'done' THEN state ELSE 'cancelled' END WHERE work_id=? AND state IN ('done','running','paused')", workId)
-        let asked = key == "release" ? [] : ["gate_approval", "approval"]          // the owner was asked about the earlier result
-        if !asked.isEmpty { try Approvals.withdraw(workId, "an earlier step runs again") }
-        for old in ["blocked", "debug_changed", "qa_fix_round", "qa_runs"] + asked { st[old] = .null }
+        let request = key == "release" ? [] : ["gate_approval", "approval"]        // the owner was asked about the earlier result
+        if !request.isEmpty { try Approvals.withdraw(workId, "an earlier step runs again") }
+        for old in ["blocked", "debug_changed", "qa_runs"] + request { st[old] = .null }
         if !["verify", "debug"].contains(key) { st["qa"]["commit"] = .null }      // the same code after those two: its verdict stands
         if ["qa", "acceptance_gate", "device", "audit"].contains(key) { st["reopened"] = true }
         if st["device_run"]["result"].s != "pass" { st["device_run"] = .null }
-        st["debug_round"] = .int(st["debug_round"].int + rounds)
+        if asked { st["answered"] = true; st["qa_fix_round"] = .null; st["debug_round"] = .int(st["debug_round"].int + 1) }
         try save(workId, key, st)
     }
 
@@ -903,6 +904,7 @@ public enum Workflow {
         }
         let observation = "owner reports this check still fails: " + bad.joined(separator: "; ") + extra
         st["blocked"] = .null
+        st["answered"] = true
         st["verification"]["commit"] = J(candidate)
         st["verification"]["status"] = J(bad.isEmpty ? "owner-passed" : "owner-failed")
         if bad.isEmpty {

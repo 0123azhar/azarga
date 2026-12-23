@@ -54,7 +54,7 @@ The first-version suggestion is a feature: it starts at build and QA checks the 
 
 **The owner changed it meanwhile.** An item that you stop goes on at the step it was in, and that step starts again. First, the studio compares the item's changes with what git has now (`Workflow.takeNotice`):
 
-- You corrected something that the studio had committed for the item: it goes back to verify, and then to QA. This also holds after QA's verdict.
+- You corrected something that the studio had committed for the item, or a test that QA had just written: it goes back to verify, and then to QA. This also holds after QA's verdict.
 - Nothing is left of what the studio had committed: the item goes back to quick_fix or build.
 - Nothing is left of what an agent had changed and nobody had committed: the agent does the step again.
 
