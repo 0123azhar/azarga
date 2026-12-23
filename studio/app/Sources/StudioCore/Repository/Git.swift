@@ -83,13 +83,37 @@ public enum Git {
         }
     }
 
+    /// The files that `commit` has and that are still there, but that git has been told to ignore since. `add` passes those by, so in a tree
+    /// of the files as they are now they look deleted.
+    static func hidden(_ cwd: String, _ commit: String, now tree: String) -> [String] {
+        let gone = names(cwd, "diff-tree", "-r", "--name-only", "--no-renames", "--diff-filter=D", commit, tree).filter { Files.exists(Files.join(cwd, $0)) }
+        if gone.isEmpty { return [] }
+        let ignored = names(cwd, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory")               // "build/": all that is in it
+        return gone.filter { file in ignored.contains { $0.hasSuffix("/") ? file.hasPrefix($0) : file == $0 } }
+    }
+
+    /// The files as they are now for work that started from `commit`: what that has and git ignores by now is still part of them.
+    static func tree(_ cwd: String, since commit: String?) throws -> String {
+        let now = try tree(cwd), hidden = commit.map { hidden(cwd, $0, now: now) } ?? []
+        if hidden.isEmpty { return now }
+        return try index(cwd) { _, git in
+            try git(["read-tree", now], nil)
+            try git(["--literal-pathspecs", "add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"], hidden.joined(separator: "\0"))
+        }
+    }
+
     /// The tree of `tree`, a commit or a tree, with these paths as `other` has them. A path that `other` does not have goes.
     static func tree(_ cwd: String, _ tree: String, _ paths: Set<String>, from other: String) throws -> String {
-        let paths = paths.intersection(differ(cwd, tree, other))                 // git refuses a path that neither of them has
+        let paths = paths.intersection(differ(cwd, tree, other))
         if paths.isEmpty { return run(cwd, "rev-parse", tree + "^{tree}") }
+        let entries = names(cwd, "ls-tree", "-r", "--full-tree", other).filter { entry in          // "<mode> <type> <object>\t<path>"
+            entry.range(of: "\t").map { paths.contains(String(entry[$0.upperBound...])) } ?? false
+        }
         return try index(cwd) { _, git in
             try git(["read-tree", tree], nil)
-            try git(["--literal-pathspecs", "restore", "--staged", "--source=\(other)", "--pathspec-from-file=-", "--pathspec-file-nul"], paths.joined(separator: "\0"))
+            // not `restore --staged`, which refuses a path that is a file in one of the two and a folder in the other
+            try git(["update-index", "--force-remove", "-z", "--stdin"], paths.joined(separator: "\0"))
+            try git(["update-index", "-z", "--index-info"], entries.joined(separator: "\0"))
         }
     }
 

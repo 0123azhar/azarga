@@ -487,9 +487,8 @@ public enum Experts {
                 tier = tiers[min((tiers.firstIndex(of: r["tier"].s) ?? 1) + 1, tiers.count - 1)]   // weak model cannot fill the schema: one tier up
                 continue
             }
-            let bad = Git.outOfScope(try OwnerEdits.changed(p, work: workId), globs)
+            let bad = try OwnerEdits.undo(p, Git.outOfScope(OwnerEdits.changed(p, work: workId), globs), work: workId)
             if !bad.isEmpty {                                     // scoped tools, enforced after the fact for every provider
-                try OwnerEdits.undo(p, bad, work: workId)
                 try DB.audit("agent.scope_violation", project: project, work: workId, ref: "step:\(stepId)", ["reverted": J(Array(bad.prefix(20)))])
             }
             try step(stepId, base.merging(["state": "done", "summary": firstNonEmpty(data["summary"].s, data["fix_summary"].s).cut(200), "result": data.dump()]) { $1 })

@@ -8,6 +8,9 @@ final class OwnerEditsTests: WorkflowBase {
     var repo: String { p["workdir"].s }
     func file(_ path: String) -> String? { Files.read(Files.join(repo, path)) }
     func subjects() -> [String] { Git.run(repo, "log", "--format=%s").lines }
+    func write(_ path: String, _ text: String) throws { try Files.write(Files.join(repo, path), text) }
+    /// What the studio remembers of items that have stopped half-way.
+    func refs() -> [String] { Git.run(repo, "for-each-ref", "--format=%(refname)", "refs/studio-start", "refs/studio-left", "refs/studio-doubt").lines }
     func state(_ w: Int) throws -> JSON { JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", w)?["state"].str) ?? [:] }
 
     /// An app made with `studio new` is worked on in the owner's own folder. They have changed a file, added one and deleted one.
@@ -325,6 +328,216 @@ final class OwnerEditsTests: WorkflowBase {
         try Scheduler(maxParallel: 1).drain()
         XCTAssertEqual(try DB.work(w2)!["state"].s, "done")
         XCTAssertTrue(subjects().contains("chore: uncommitted changes found before studio work #\(w2) (4 files; 1 left by unfinished work #\(w1))"), "\(subjects())")
+    }
+
+    // The Mac restarted while an agent worked and the owner went on in the folder. When the item was cancelled, or went on and gave up, all
+    // that had changed since its start was undone, their work of days included.
+    func testAnUndoAfterARunThatWasCutOffLeavesWhatMayBeTheOwners() throws {
+        func cutOff() throws -> Int {
+            for f in ["App/ByHand.swift", "App/Half.swift"] { unlink(Files.join(repo, f)) }
+            try write("NOTES.md", "an hour of writing\n")
+            let w = try Projects.enqueue(slug, "feature", "Add a timer")
+            try DB.workSet(w, ["state": "running"])
+            try OwnerEdits.begin(p, work: w)
+            try write("App/Half.swift", "agent\n")                                                                 // here the run is gone
+            try write("App/ByHand.swift", "a week of work\n"); try write("NOTES.md", "a week of writing\n")
+            return w
+        }
+        func assertAllStands(_ what: String, line: UInt = #line) {
+            XCTAssertEqual(["App/ByHand.swift", "NOTES.md", "App/Half.swift"].map { file($0) }, ["a week of work\n", "a week of writing\n", "agent\n"], what, line: line)
+        }
+        var w = try cutOff()
+        try Projects.setWorkState(w, "cancel")
+        assertAllStands("cancelled")
+        XCTAssertTrue(Activity.tail(w).contains("⚠︎ the last run was cut off, and nothing tells its changes to App/ByHand.swift, App/Half.swift, NOTES.md from yours"), Activity.tail(w))
+        XCTAssertFalse(Activity.tail(w).contains("↩︎"), Activity.tail(w))
+        XCTAssertEqual(refs(), [])
+
+        w = try cutOff()
+        try run { [self] in
+            XCTAssertEqual(Set(try OwnerEdits.changed(p, work: w)), ["App/ByHand.swift", "App/Half.swift", "NOTES.md"], "it is the studio's to finish and commit")
+            try write("NOTES.md", "agent\n"); try write("App/New.swift", "agent\n")
+            XCTAssertEqual(Set(try OwnerEdits.undo(p, OwnerEdits.changed(p, work: w), work: w)), ["NOTES.md", "App/New.swift"])
+            assertAllStands("the agent of the next run gave up")
+            XCTAssertNil(file("App/New.swift"))
+            XCTAssertEqual(try OwnerEdits.undo(p, OwnerEdits.changed(p, work: w), work: w), [], "nothing is left to undo")
+            try write("App/Half.swift", "agent 2\n")
+            throw noQuota
+        }
+        try write("App/ByHand.swift", "a month of work\n")                                                         // while it waits for quota
+        try run { [self] in
+            try write("App/ByHand.swift", "agent\n")
+            try OwnerEdits.undo(p, ["App/ByHand.swift"], work: w)
+            XCTAssertEqual(file("App/ByHand.swift"), "a month of work\n")
+            throw noQuota
+        }
+        try write("App/ByHand.swift", "a week of work\n")
+        try Projects.setWorkState(w, "cancel")
+        assertAllStands("went on, stopped at a quota limit, cancelled")
+        XCTAssertEqual(refs(), [])
+    }
+
+    // What nothing tells apart after a run that was cut off is committed with the studio's work. From then on an undo goes back to the commit.
+    func testWhatIsInDoubtAfterACutOffRunIsCommittedOnceAndThenSettled() throws {
+        let w = try Projects.enqueue(slug, "feature", "Add a timer"), hook = Files.join(repo, ".git/hooks/pre-commit")
+        func commit() throws -> String? { var s: JSON = ["work_id": .int(w)]; return try Workflow.commit(p, &s, "build", ["provider": "sim"], "feat: timer") }
+        try OwnerEdits.begin(p, work: w)
+        try write("App/Half.swift", "agent\n"); try write("NOTES.md", "a week of writing\n")                       // cut off here
+        try Files.write(hook, "#!/bin/sh\nexit 1\n")                       // the owner's edits get their commit, then the studio's is refused
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook)
+        try run { [self] in
+            XCTAssertThrowsError(try commit())
+            XCTAssertEqual(Git.run(repo, "show", "HEAD:NOTES.md"), "an hour of writing")
+            try write("NOTES.md", "agent\n")
+            XCTAssertEqual(try OwnerEdits.undo(p, OwnerEdits.changed(p, work: w), work: w), ["NOTES.md"])
+            XCTAssertEqual(["App/Half.swift", "NOTES.md"].map { file($0) }, ["agent\n", "a week of writing\n"])
+            try FileManager.default.removeItem(atPath: hook)
+            XCTAssertNotNil(try commit())
+            XCTAssertEqual(Git.changed(repo), [])
+            for f in ["App/Half.swift", "NOTES.md"] { try write(f, "agent 2\n") }
+            XCTAssertEqual(Set(try OwnerEdits.undo(p, OwnerEdits.changed(p, work: w), work: w)), ["App/Half.swift", "NOTES.md"])
+            XCTAssertEqual(["App/Half.swift", "NOTES.md"].map { file($0) }, ["agent\n", "a week of writing\n"])
+        }
+        XCTAssertEqual(subjects().filter { $0.hasPrefix("chore: uncommitted") }.count, 1)
+    }
+
+    // The next run of such an item could not begin, because the owner was in a merge. What the folder held then was taken for the agent's.
+    func testARunThatCannotBeginAfterACutOffOneSaysNothingAboutTheAgents() throws {
+        let w = try Projects.enqueue(slug, "feature", "Add a timer"), merging = Files.join(repo, ".git/MERGE_HEAD")
+        try OwnerEdits.begin(p, work: w)
+        try write("App/ByHand.swift", "owner\n")                                                                    // cut off here
+        try Files.write(merging, Git.run(repo, "rev-parse", "HEAD") + "\n")
+        try run { XCTFail("must not start") }
+        try FileManager.default.removeItem(atPath: merging)
+        try Projects.setWorkState(w, "cancel")
+        XCTAssertEqual(file("App/ByHand.swift"), "owner\n")
+    }
+
+    // An agent told git to ignore a file that its owner had not committed. For the studio it was deleted from then on: an undo put the old
+    // text over what the owner had typed since, and no copy of that was kept.
+    func testAFileThatAnAgentToldGitToIgnoreStaysInView() throws {
+        let secrets = "Config/Secrets.xcconfig"
+        func ignored(_ agent: String? = nil) throws -> Int {
+            try write(secrets, "KEY = one\n")
+            let w = try Projects.enqueue(slug, "feature", "Add a timer")
+            try run { [self] in try write(".gitignore", "Config/\n"); if let agent { try write(secrets, agent) }; throw noQuota }
+            return w
+        }
+        var w = try ignored()
+        try write(secrets, "KEY = one\nSECOND = typed by the owner\n")
+        try Projects.setWorkState(w, "cancel")
+        XCTAssertEqual(file(secrets), "KEY = one\nSECOND = typed by the owner\n")
+        XCTAssertNil(file(".gitignore"))
+
+        w = try ignored("KEY = agent\n")
+        try Projects.setWorkState(w, "cancel")
+        XCTAssertEqual(file(secrets), "KEY = one\n", "what the agent wrote into it is undone like any other change")
+
+        w = try ignored()
+        try write(secrets, "KEY = two\n")
+        try run { [self] in
+            XCTAssertEqual(try OwnerEdits.changed(p, work: w), [".gitignore"])
+            try OwnerEdits.undo(p, [".gitignore"], work: w)
+            XCTAssertEqual(try OwnerEdits.changed(p, work: w), [], "the owner's edit, in view again, is not the agent's")
+            try write(".gitignore", "Config/\n")
+            var s: JSON = ["work_id": .int(w)]
+            XCTAssertNotNil(try Workflow.commit(p, &s, "build", ["provider": "sim"], "feat: timer"))
+        }
+        XCTAssertEqual(file(secrets), "KEY = two\n")
+        XCTAssertEqual(Git.run(repo, "log", "--format=%h", "--", secrets), "", "what git ignores by now is not committed")
+        assertOwnersFilesStand()
+    }
+
+    // The other way round, an undo must not take a file away that was out of view because its owner lets git ignore it.
+    func testAFileThatItsOwnerLetsGitIgnoreSurvivesAnAgentThatShowsIt() throws {
+        try write(".gitignore", "Secrets.xcconfig\n"); try write("Secrets.xcconfig", "KEY = one\n")
+        let w = try Projects.enqueue(slug, "feature", "Add a timer")
+        try run { [self] in try write(".gitignore", "build/\n"); throw noQuota }
+        try Projects.setWorkState(w, "cancel")
+        XCTAssertEqual(["Secrets.xcconfig", ".gitignore"].map { file($0) }, ["KEY = one\n", "Secrets.xcconfig\n"])
+    }
+
+    // Two items of an app stopped half-way in the same file. Undoing the second brought back what the first had left, and nobody knew whose it was.
+    func testCancellingTwoItemsThatChangedTheSameFileUndoesBoth() throws {
+        try write("App/Shared.swift", "v0\n"); checkedGit(repo, "add", "App/Shared.swift"); checkedGit(repo, "commit", "-qm", "owner: shared")
+        let before = Set(Git.changed(repo))
+        for (order, taken) in [([0, 1], false), ([1, 0], false), ([0, 1], true)] {
+            let head = Git.run(repo, "rev-parse", "HEAD")
+            let one = try Projects.enqueue(slug, "feature", "One")
+            try run { [self] in try write("App/Shared.swift", "agent 1\n"); try write("App/One.swift", "agent 1\n"); try write("App/Taken.swift", "agent 1\n"); throw noQuota }
+            try DB.workSet(one, ["state": "paused"])
+            let two = try Projects.enqueue(slug, "feature", "Two")
+            XCTAssertEqual(try Scheduler(maxParallel: 1) { [self] _ in try write("App/Shared.swift", "agent 2\n"); throw noQuota }.tick(wait: true), [two])
+            if taken { checkedGit(repo, "add", "App/Taken.swift"); checkedGit(repo, "commit", "-qm", "owner: that part is good", "App/Taken.swift") }
+            for i in order { try Projects.setWorkState([one, two][i], "cancel") }
+            XCTAssertEqual(file("App/Shared.swift"), "v0\n", "\(order)")
+            XCTAssertNil(file("App/One.swift"), "\(order)")
+            XCTAssertEqual(file("App/Taken.swift"), taken ? "agent 1\n" : nil, "\(order)")
+            XCTAssertEqual(Set(Git.changed(repo)), before, "\(order)")
+            XCTAssertEqual(refs(), [])
+            assertOwnersFilesStand()
+            checkedGit(repo, "reset", "-q", "--mixed", head)
+        }
+    }
+
+    // One of them goes on: what it changes in that file is its own, and giving up takes it back to how it was before both.
+    func testAnItemThatGoesOnDoesNotBringBackWhatACancelledOneHadLeft() throws {
+        try write("App/Shared.swift", "v0\n"); checkedGit(repo, "add", "App/Shared.swift"); checkedGit(repo, "commit", "-qm", "owner: shared")
+        let one = try Projects.enqueue(slug, "feature", "One")
+        try run { [self] in try write("App/Shared.swift", "agent 1\n"); throw noQuota }
+        try DB.workSet(one, ["state": "paused"])
+        let two = try Projects.enqueue(slug, "feature", "Two")
+        XCTAssertEqual(try Scheduler(maxParallel: 1) { [self] _ in try write("App/Shared.swift", "agent 2\n"); throw noQuota }.tick(wait: true), [two])
+        try Projects.setWorkState(one, "cancel")
+        XCTAssertEqual(file("App/Shared.swift"), "agent 2\n")
+        try run { [self] in
+            XCTAssertEqual(try OwnerEdits.changed(p, work: two), ["App/Shared.swift"])
+            try OwnerEdits.undo(p, OwnerEdits.changed(p, work: two), work: two)
+            XCTAssertEqual(file("App/Shared.swift"), "v0\n")
+        }
+    }
+
+    // git refused to save the start of an item whose agent had turned a file into a folder: it never went on, and cancelling it undid nothing.
+    func testEveryKindOfChangeCanBeUndone() throws {
+        let fm = FileManager.default
+        func path(_ f: String) -> String { Files.join(repo, f) }
+        /// The files on the disk. It keeps the old case of a name that only differs in that, and so does git.
+        func listed() -> Set<String> {
+            Set((fm.enumerator(atPath: repo)?.allObjects as? [String] ?? []).filter { f in
+                !f.hasPrefix(".git") && (try? fm.attributesOfItem(atPath: path(f))[.type] as? FileAttributeType) != .typeDirectory }.map { $0.lowercased() })
+        }
+        for f in ["Tool", "Dir/a.txt", "Dir/b.txt", "App/Old Name.swift", "Notes.swift", "Grüße.md", "[a]*.md", "a1.md", "run.sh", "target.txt"] { try write(f, "owner: \(f)\n") }
+        try fm.createSymbolicLink(atPath: path("link"), withDestinationPath: "target.txt")
+        try fm.createSymbolicLink(atPath: path("dirlink"), withDestinationPath: "Dir")
+        checkedGit(repo, "add", "-A"); checkedGit(repo, "commit", "-qm", "owner: files")
+        try write("App/New by owner.swift", "not committed\n"); try write("Grüße.md", "not committed\n")
+        let before = try Git.tree(repo), files = listed()
+        func change(_ body: @escaping () throws -> Void, line: UInt = #line) throws {
+            let w = try Projects.enqueue(slug, "feature", "Many kinds")
+            for goesOn in [false, true] { try run { if !goesOn { try body() }; throw self.noQuota } }
+            let item = try XCTUnwrap(DB.work(w))
+            XCTAssertEqual(item["state"].s, "waiting_quota", item["blocker"].s, line: line)
+            try Projects.setWorkState(w, "cancel")
+            XCTAssertEqual(Git.differ(repo, before, try Git.tree(repo)), [], line: line)
+            XCTAssertEqual(listed(), files, line: line)
+            XCTAssertEqual(refs(), [], line: line)
+        }
+        try change { [self] in
+            try fm.removeItem(atPath: path("Tool")); try write("Tool/Main.swift", "agent\n")                       // a file became a folder
+            try fm.removeItem(atPath: path("Dir")); try write("Dir", "agent\n")                                    // a folder became a file
+            try fm.removeItem(atPath: path("link")); try write("link", "agent\n")                                  // a link became a file
+            try fm.removeItem(atPath: path("dirlink")); try write("dirlink/a.txt", "agent\n")                      // a link to a folder became one
+            try fm.moveItem(atPath: path("App/Old Name.swift"), toPath: path("App/New Name.swift"))
+            checkedGit(repo, "mv", "Notes.swift", "notes.swift")
+            try write("Neu/ä ö.swift", "agent\n"); try write("Grüße.md", "agent\n")
+            try write("[a]*.md", "agent\n")                                                                        // looks like a pattern
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path("run.sh"))
+            try fm.removeItem(atPath: path("App/New by owner.swift"))
+        }
+        try change {
+            try fm.removeItem(atPath: path("Dir")); try fm.createSymbolicLink(atPath: path("Dir"), withDestinationPath: "App")
+            try fm.removeItem(atPath: path("target.txt")); try fm.moveItem(atPath: path("App"), toPath: path("target.txt"))
+        }
     }
 
     func testTheSavedStatesAreBounded() throws {

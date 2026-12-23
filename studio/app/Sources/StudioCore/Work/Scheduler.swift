@@ -114,6 +114,7 @@ public final class Scheduler {
         beat.name = "studio-lease-\(workId)"
         beat.start()
         defer { stop.signal() }
+        var began = false                                         // one that could not begin says nothing about what the agents have changed
         do {
             do {
                 // Without this check the item would fail again and again with whatever error came first, and use up its attempts.
@@ -133,6 +134,8 @@ public final class Scheduler {
                     if try !OwnerEdits.goesOn(p, work: workId) { _ = try? Sync.run(project, .save, haveLease: true) }
                     _ = try? Sync.run(project, .ff, haveLease: true)     // pick up the owner's new commits when the studio branch is only behind
                     try OwnerEdits.begin(p, work: workId)
+                    began = true
+                    try Experts.control(workId)                              // the index of a large app takes a while
                     let index = (try? Rag.ingestProject(project)) ?? [:], fresh = index["added"].int + index["updated"].int
                     if fresh > 0 { Activity.append(workId, "📚 indexed \(fresh) new or changed files and records for the specialists") }
                 }
@@ -179,7 +182,7 @@ public final class Scheduler {
             try? FileHandle.standardError.write(contentsOf: Data("studio: could not record the outcome of work \(workId): \(error)\n".utf8))
         }
         if let p = (try? DB.project(project)) ?? nil {
-            OwnerEdits.end(p, work: workId)
+            if began { OwnerEdits.end(p, work: workId) }
             _ = try? OwnerEdits.dropCancelled(p)
         }
         _ = try? DB.leaseRelease("repo:\(project)", "work:\(workId)")
