@@ -15,7 +15,11 @@ import Foundation
 public enum Sync {
     public enum Mode: String { case ff, merge, reset, undo, save, discard, deliver }
 
-    static func branch(_ p: JSON) -> String { "studio/\(p["slug"].s)" }
+    /// The studio's branch of the app. The factory gives each work item one of its own; then it is the one that is checked out.
+    static func branch(_ p: JSON) -> String {
+        let out = Factory.used(p) ? Git.run(p["workdir"].s, "branch", "--show-current") : ""
+        return out.hasPrefix(Factory.prefix) ? out : "studio/\(p["slug"].s)"
+    }
 
     /// Adopted apps only: the studio works in a separate worktree on its own branch.
     public static func adopted(_ p: JSON) -> Bool {
@@ -29,7 +33,7 @@ public enum Sync {
     @discardableResult
     public static func setShared(_ slug: String, _ shared: Bool) throws -> (Bool, String, [String]) {
         guard let p = try DB.project(slug) else { throw StudioError.value("unknown app \(slug)") }
-        let repo = Files.resolve(p["repo"].s), w = p["workdir"].s, br = branch(p)
+        let repo = Files.resolve(p["repo"].s), w = p["workdir"].s, br = "studio/\(slug)"
         guard !p["repo"].s.isEmpty, Files.exists(Files.join(repo, ".git")) else { throw StudioError.value("\(slug) has no git folder of its own") }
         if (repo == Files.resolve(w)) == shared {
             if try !shared && AppFolder.mend(p) { return (true, "the studio's copy at \(w) was gone; made it again on \(br)", []) }
@@ -44,6 +48,8 @@ public enum Sync {
         var lines: [String] = []
         let to: String
         if shared {
+            guard Factory.mode(p) == .off else { throw StudioError.value("the factory of \(slug) needs a copy of its own; turn it off first") }
+            try Factory.leave(p)
             if Files.exists(w) {
                 let dirty = Git.changed(w), b = base(p), ahead = count(w, "\(b)..\(br)")
                 if !dirty.isEmpty { throw StudioError.value("the studio's copy has uncommitted files (Keep or Discard them first): " + dirty.prefix(5).joined(separator: ", ")) }
@@ -134,6 +140,10 @@ public enum Sync {
         }
         defer { if !haveLease { _ = try? DB.leaseRelease("repo:\(slug)", holder) } }
 
+        if mode != .save, mode != .discard {                      // those two are about the files in the worktree, on whatever branch
+            guard Factory.mode(p) == .off else { throw StudioError.value("the factory of \(slug) is on: its work reaches \(base(p)) through pull requests") }
+            try Factory.leave(p)
+        }
         let w = p["workdir"].s, b = base(p), br = branch(p)
         guard Git.run(w, "branch", "--show-current") == br else { throw StudioError.value("\(w) is not on \(br)") }
         let dirty = Git.changed(w)
@@ -254,7 +264,8 @@ public enum Sync {
     public static func combine(_ slug: String) throws -> (Bool, String, [String]) {
         guard let p = try DB.project(slug) else { throw StudioError.value("unknown app \(slug)") }
         guard adopted(p) else { return (false, "\(slug) is the studio's own repo; nothing to combine", []) }
-        let repo = p["repo"].s, b = base(p), br = branch(p), w = p["workdir"].s
+        guard Factory.mode(p) == .off else { throw StudioError.value("the factory of \(slug) is on: its work reaches \(base(p)) through pull requests") }
+        let repo = p["repo"].s, b = base(p), br = "studio/\(slug)", w = p["workdir"].s
         var notes: [String] = []
         let mine = Git.changed(repo)
         if !mine.isEmpty {

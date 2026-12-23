@@ -423,6 +423,15 @@
     "usage": "<app> [--status|--combine|--deliver|--save|--discard|--reset|--undo]"
   },
   {
+    "help": "GitHub issues with the app's label become pull requests; trial: you merge them, auto: the studio merges what holds up; --protect: files that need you in every mode; --take: start one issue by number; --check: look at GitHub now",
+    "name": "factory",
+    "pos": [
+      0,
+      1
+    ],
+    "usage": "[APP] [--mode off|trial|auto] [--label L] [--protect GLOB,GLOB] [--take ISSUE] [--check]"
+  },
+  {
     "help": "restore points: repo (incl. uncommitted files) as tag restore/NAME + installed app + studio data; back saves the current state first",
     "name": "restore",
     "pos": [

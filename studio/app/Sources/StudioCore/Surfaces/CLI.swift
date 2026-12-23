@@ -127,6 +127,23 @@ public enum CLI {
         o.set(changed || what.contains("already"), what, lines)
     }
 
+    static func factory(_ a: Args, _ o: inout Out) throws {
+        guard let slug = a.pos.first else {
+            let apps = try DB.q("SELECT slug FROM projects WHERE state!='deleted' ORDER BY slug").compactMap { try DB.project($0["slug"].s) }
+            return o.set(true, "\(apps.filter { Factory.mode($0) != .off }.count) of \(apps.count) app(s) have the factory on", apps.map(Factory.headline))
+        }
+        var mode: Factory.Mode?
+        if let m = a["mode"] { mode = Factory.Mode(rawValue: m); guard mode != nil else { throw StudioError.value("--mode takes off, trial or auto") } }
+        try Factory.set(slug, mode: mode, label: a["label"], protected: a["protect"].map { $0.components(separatedBy: ",").map(\.trimmed).filter { !$0.isEmpty } })
+        if let t = a["take"] {
+            guard let n = Int(t.hasPrefix("#") ? String(t.dropFirst()) : t) else { throw StudioError.value("--take needs an issue number") }
+            _ = try Factory.take(slug, issue: n)
+        }
+        if a.has("check"), try !Factory.round(slug) { return o.set(false, "the studio is looking at GitHub right now; try again in a moment") }
+        guard let p = try DB.project(slug) else { throw StudioError.value("unknown app \(slug)") }
+        o.set(true, Factory.headline(p), try Factory.lines(p))
+    }
+
     static func board(_ a: Args, _ o: inout Out) throws {
         if let f = a["forget"] { guard let id = Int(f) else { throw StudioError.value("--forget needs a note id") }; try Board.forget(id); o.set(true, "board note \(id) forgotten", []); return }
         var work: Int? = nil
@@ -559,6 +576,9 @@ public enum CLI {
             let (changed, what, lines) = try Sync.run(a.pos[0], a.has("undo") ? .undo : a.has("save") ? .save : a.has("discard") ? .discard : a.has("reset") ? .reset : a.has("deliver") ? .deliver : .merge)
             o.set(changed || what.contains("up to date") || what.contains("nothing to sync"), what, lines)
         },
+        Command(name: "factory", usage: "[APP] [--mode off|trial|auto] [--label L] [--protect GLOB,GLOB] [--take ISSUE] [--check]",
+                help: "GitHub issues with the app's label become pull requests; trial: you merge them, auto: the studio merges what holds up; --protect: files that need you in every mode; --take: start one issue by number; --check: look at GitHub now",
+                pos: 0...1) { a, o in try factory(a, &o) },
         Command(name: "restore", usage: "save [REPO] [--note TEXT] [--push] [--no-app] | list | back NAME [--no-code] [--no-app] [--data]",
                 help: "restore points: repo (incl. uncommitted files) as tag restore/NAME + installed app + studio data; back saves the current state first", pos: 1...2) { a, o in
             switch a.pos[0] {

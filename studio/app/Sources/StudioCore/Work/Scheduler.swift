@@ -142,7 +142,8 @@ public final class Scheduler {
                     _ = try? OwnerEdits.dropCancelled(p)
                     // Never leave edits stranded: commit leftovers (undoable). What this item left half-finished it goes on with.
                     if try !OwnerEdits.goesOn(p, work: workId) { _ = try? Sync.run(project, .save, haveLease: true) }
-                    _ = try? Sync.run(project, .ff, haveLease: true)     // pick up the owner's new commits when the studio branch is only behind
+                    // With a factory each item has its own branch. Else pick up the owner's new commits when the studio branch is only behind.
+                    if try !Factory.begin(p, work: workId) { _ = try? Sync.run(project, .ff, haveLease: true) }
                     try OwnerEdits.begin(p, work: workId)
                     began = true
                     try Experts.control(workId)                              // the index of a large app takes a while
@@ -152,6 +153,7 @@ public final class Scheduler {
                 try runner(workId)
                 try DB.workSet(workId, ["state": "done", "last_result": try Workflow.advisedAgainst(workId) ?? "done", "next_action": "", "blocker": ""])
                 Scheduler.resolveFailures(workId)
+                _ = try? Factory.finished(work: workId)                          // its next round looks again if this could not be written
                 // The work is finished: a failed tidy-up or audit write must not send it down the retry path and run it again.
                 if let p = try? DB.project(project) { _ = try? Workflow.cleanupWorkBranches(workId, p) }
                 _ = try? DB.audit("work.done", project: project, work: workId)
@@ -264,7 +266,7 @@ public final class Scheduler {
         try Scheduler.housekeeping()
         try AppFolder.resume()
         try Notify.popup()
-        if !Config.get("providers.claude.sim").truthy { Quota.autoRefresh(); VSCodeBridge.monitor() }
+        if !Config.get("providers.claude.sim").truthy { Quota.autoRefresh(); VSCodeBridge.monitor(); Factory.autoRound() }
         let started = try Blocking.wait { [self] in try await jobs.tick({ _ in try self.candidates() }, claim: { try Scheduler.claim($0) }, starting: { j in
             try DB.tx {                                          // both or none: an item marked as running that did not start would stay so
                 try DB.workSet(j.id, ["state": "running"])

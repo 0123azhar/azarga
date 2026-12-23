@@ -34,7 +34,7 @@ public enum GitHubBridge {
 
     static func token() -> String? {
         if let t = env("GITHUB_PERSONAL_ACCESS_TOKEN"), !t.isEmpty { return t }
-        guard let gh = Sh.which("gh") ?? ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"].first(where: { Files.executable($0) }) else { return nil }
+        guard let gh = Projects.ghPath else { return nil }
         let r = Sh.run([gh, "auth", "token"], timeout: 10)
         let t = r.out.trimmingCharacters(in: .whitespacesAndNewlines)
         return r.code == 0 && !t.isEmpty ? t : nil
@@ -70,8 +70,9 @@ public enum GitHubBridge {
 
     static func repo(_ p: JSON) throws -> (String, String) {
         let dir = Files.exists(Files.join(p["workdir"].s, ".git")) ? p["workdir"].s : p["repo"].s
-        let url = Sh.run(["git", "-C", dir, "remote", "get-url", "origin"], timeout: 10).out.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let s = slug(url) else { throw StudioError.value("\(p["slug"].s) has no GitHub remote (origin)") }
+        // As git resolves it (`gh:me/app` and other short forms), else as it is written: `insteadOf` may lead to a mirror.
+        let urls = [["remote", "get-url", "origin"], ["config", "remote.origin.url"]].lazy.map { Sh.run(["git", "-C", dir] + $0, timeout: 10).out.trimmed }
+        guard let s = urls.compactMap(slug).first else { throw StudioError.value("\(p["slug"].s) has no GitHub remote (origin)") }
         let a = s.split(separator: "/").map(String.init)
         return (a[0], a[1])
     }

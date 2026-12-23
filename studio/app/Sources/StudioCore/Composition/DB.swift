@@ -75,6 +75,12 @@ public enum DB {
     CREATE TABLE IF NOT EXISTS board(
       id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, project TEXT, work_id INTEGER, node TEXT, provider TEXT, kind TEXT, file TEXT,
       lines TEXT, blob TEXT, text TEXT);
+    CREATE TABLE IF NOT EXISTS deliveries(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT, issue INTEGER, work_id INTEGER, title TEXT DEFAULT '', state TEXT, branch TEXT,
+      head TEXT DEFAULT '', pr INTEGER, url TEXT DEFAULT '', rounds INTEGER DEFAULT 0, followup INTEGER, approval TEXT DEFAULT '',
+      merged TEXT DEFAULT '', note TEXT DEFAULT '', created REAL, updated REAL);
+    CREATE INDEX IF NOT EXISTS deliveries_project ON deliveries(project, state);
+    CREATE INDEX IF NOT EXISTS deliveries_work ON deliveries(work_id);
     CREATE INDEX IF NOT EXISTS board_project ON board(project, id);
     CREATE INDEX IF NOT EXISTS work_state ON work(state, not_before);
     CREATE INDEX IF NOT EXISTS quota_pool ON quota(pool, win, ts);

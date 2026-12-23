@@ -73,6 +73,8 @@ public enum Components {
               "Runs queued work in parallel within quota.", uses: ["projects", "workflow", "providers"], pages: ["home", "app"]),
         .init("workflow", "Work pipeline", .studio, "Workflow.swift, ProductPipeline.swift", impl: "Workflow nodes",
               "Plan, build, debug, QA and release steps for every work item.", uses: ["graph", "experts", "apple"], pages: ["app"]),
+        .init("factory", "Factory", .studio, "Factory.swift, FactoryRound.swift, MergeDecision.swift, Hub.swift", impl: "Factory",
+              "Turns labelled GitHub issues into pull requests and follows them to the merge.", uses: ["projects", "workflow", "git"], pages: ["app"]),
         .init("experts", "Specialists", .studio, "Experts.swift", impl: "Experts",
               "Picks the specialist, model and budget for each step and builds its prompt.",
               uses: ["providers", "roles", "lessons", "board", "agents"], pages: ["specialists", "app"]),

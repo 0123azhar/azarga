@@ -892,6 +892,33 @@
           "annotations": {
             "destructiveHint": false,
             "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "description": "GitHub issues with the app's label become pull requests. Shows the app's items, their pull requests and the issues that wait. mode: off or trial (the owner merges each pull request); only the owner sets auto, on the Mac. take: start one issue by its number, for example one that waits because its author is not on the team: only when the owner asks for it.",
+          "inputSchema": {
+            "properties": {
+              "app": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string"
+              },
+              "take": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "app"
+            ],
+            "type": "object"
+          },
+          "name": "factory"
+        },
+        {
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
             "openWorldHint": false,
             "readOnlyHint": false
           },

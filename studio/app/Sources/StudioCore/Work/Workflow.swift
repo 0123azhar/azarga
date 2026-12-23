@@ -350,7 +350,7 @@ public enum Workflow {
             s["verified_sha"] = J(Git.state(p["workdir"].s))
             try candidateOutcome(&s, "verified", "checks passed")
             Lessons.confirm(&s, p["slug"].s, "verify")
-            return "qa"
+            return w["payload"]["reviewed"].truthy && s["debug_round"].int == 0 ? nil : "qa"      // only the base branch came in: nothing new to review
         }
         try candidateOutcome(&s, "rejected", "checks failed: " + res["results"].arr.map { $0["summary"].s.cut(160) }.joined(separator: "; "))
         // rounds spent on QA findings have their own budget (see qa), so they do not use up the rounds for failing checks
@@ -375,7 +375,8 @@ public enum Workflow {
         let (data, r) = try Experts.dispatch(wid, "debug", "debug", "Fix failing checks for \(w["title"].s)",
                                              orient + RepairBrief.prompt(brief) + "Reproduce, find the root cause, make the smallest fix. If a check hangs or times out, do not rerun it "
                                              + "or work around it: report where it stopped.",
-                                             Schemas.debugResult, tier: brief["tier"].s, attempt: rnd, specialist: s["session"]["specialist"].str,
+                                             Schemas.debugResult, tier: brief["tier"].s, attempt: rnd,     // without a builder, one who may change the app: QA may only write tests
+                                             specialist: try s["session"]["specialist"].str ?? Experts.pickSpecialist("fix", p["kind"].s, p["platforms"].strings).0,
                                              continueSession: s["session"].truthy && !fresh ? s["session"] : nil)
         s["session_problem"] = .string(problem)                // after the run: a blocked or throttled round retries fresh
         if data["fix_summary"].s.trimmed.isEmpty {

@@ -57,9 +57,11 @@ public enum Projects {
         return p
     }
 
+    static var ghPath: String? { Sh.which("gh") ?? ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"].first { Files.executable($0) } }
+
     /// Test hook: run a gh command (args without "gh") in a directory.
     package static var gh: ([String], String) -> ShResult = { args, cwd in
-        guard let bin = Sh.which("gh") ?? ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"].first(where: { Files.executable($0) }) else {
+        guard let bin = ghPath else {
             return ShResult(code: 127, out: "", err: "gh is not installed (brew install gh)")
         }
         return Sh.run([bin] + args, cwd: cwd, timeout: 300)
