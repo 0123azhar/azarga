@@ -65,6 +65,11 @@ public final class Scheduler {
         return true
     }
 
+    /// Whether a run of this item is under way, also one that its owner has stopped and that has not taken notice yet.
+    static func hasRun(_ w: JSON) throws -> Bool {
+        try isRunning() && DB.one("SELECT 1 FROM leases WHERE resource=? AND holder=? AND expires>?", "repo:\(w["project"].s)", "work:\(w["id"].int)", now()) != nil
+    }
+
     /// After a crash or restart: requeue what was running; the workflow resumes from its checkpoint. A run that was cut off before and
     /// has finished no step since then may be what takes the scheduler down, and with it the work of every other app: that counts as a
     /// failed attempt.
@@ -73,6 +78,7 @@ public final class Scheduler {
         let rows = try DB.q("SELECT w.id, w.project, f.next, f.updated, (SELECT MAX(ts) FROM audit WHERE event='work.recovered' AND work_id=w.id) cut "
             + "FROM work w LEFT JOIN wf f ON f.work_id=w.id WHERE w.state='running'")
         try DB.x("UPDATE steps SET state='paused' WHERE state='running'")       // nobody works on them: they wait to be resumed
+        try DB.x("DELETE FROM leases WHERE holder LIKE 'work:%'")               // also of items that their owner has stopped since
         for r in rows {
             let id = r["id"].int
             if r["cut"].dbl > r["updated"].dbl {
@@ -84,9 +90,9 @@ public final class Scheduler {
     }
 
     // -------------------------------------------------- picking
-    /// Runnable work, least recently served project first: nothing while everything is paused.
+    /// Runnable work, least recently served project first: nothing while everything is paused or the stored settings do not apply.
     func candidates() throws -> [Job] {
-        if try DB.kvGet("paused_all").truthy { return [] }
+        if try DB.kvGet("paused_all").truthy || Config.damage() != nil { return [] }
         return try DB.q("SELECT w.id, w.project FROM work w JOIN projects p ON p.slug=w.project WHERE w.state IN ('queued','waiting_quota') "
             + "AND w.not_before<=? AND p.state='active' ORDER BY p.served ASC, w.priority DESC, w.id ASC", clock()).map { Job(id: $0["id"].int, group: $0["project"].s) }
     }
@@ -293,8 +299,8 @@ public final class Scheduler {
 
     /// Run until nothing is runnable now (tests, soak, `studio run --drain`). A free slot takes the next item at once, however long the other
     /// items need. waitQuota (how the app starts it): stop only when nothing is left. Until then look again every `tick_s` for work that waits
-    /// for provider quota (each round refreshes usage, which lifts the waits once a provider has room), for its next attempt or for its app's
-    /// folder, because no other process wakes it, and go on after a round that failed. maxTicks: stop after so many rounds that started
+    /// for provider quota (each round refreshes usage, which lifts the waits once a provider has room) or for its next attempt, because no
+    /// other process wakes it, and go on after a round that failed. maxTicks: stop after so many rounds that started
     /// something. Returns why it stopped.
     @discardableResult
     public func drain(maxTicks: Int? = nil, waitQuota: Bool = false) throws -> String {
@@ -313,7 +319,7 @@ public final class Scheduler {
                     return "everything paused"
                 } else if waitQuota, try Decide.left() > 0 {
                     if try recover().isEmpty { waitForQuotaTick(pause) }     // nothing runs here, so what is marked as running lost its run
-                } else { return "nothing runnable" }
+                } else { return Config.damage() ?? "nothing runnable" }
             } catch {
                 guard waitQuota else { throw error }
                 Scheduler.roundFailed(error)

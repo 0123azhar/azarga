@@ -145,10 +145,10 @@ public enum Git {
         if !paths.isEmpty { Sh.run(["git", "-C", cwd, "update-index", option, "-z", "--stdin"], input: paths.joined(separator: "\0")) }
     }
 
-    /// The tree that `fill` makes in an index of its own. The checkout and the owner's index stay untouched.
+    /// The tree that `fill` makes in an index of its own. The checkout and the owner's index stay untouched. A file that goes away while git
+    /// reads the folder, because an agent or an editor replaces it, fails the whole command, so this looks up to three times.
     private static func index(_ cwd: String, _ fill: (_ index: String, _ git: (_ args: [String], _ input: String?) throws -> Void) throws -> Void) throws -> String {
         let index = Files.join(NSTemporaryDirectory(), "gs-index-\(randomHex(8))")
-        defer { for f in [index, index + ".lock"] { unlink(f) } }
         let env = ProcessInfo.processInfo.environment.merging(["GIT_INDEX_FILE": index]) { $1 }
         var out = ""
         func git(_ args: [String], _ input: String?) throws {
@@ -156,9 +156,19 @@ public enum Git {
             guard r.ok else { throw StudioError.runtime("git \(args[0]): \(r.err.trimmed.cut(200))") }
             out = r.out.trimmed
         }
-        try fill(index, git)
-        try git(["write-tree"], nil)
-        return out
+        var tries = 0
+        while true {
+            defer { for f in [index, index + ".lock"] { unlink(f) } }
+            do {
+                try fill(index, git)
+                try git(["write-tree"], nil)
+                return out
+            } catch {
+                tries += 1
+                if tries == 3 { throw error }
+                usleep(100_000)
+            }
+        }
     }
 
     /// `tree` as a commit on top of HEAD that no branch has yet.

@@ -185,7 +185,12 @@ final class AgentToolsTests: Base {
         XCTAssertTrue(open.unsaved && open.note.contains("changed since you opened it"), open.note)
         open.revert()
         XCTAssertEqual([open.text, "\(open.unsaved)"], ["let a = 10\n", "false"])
+        try Files.write(file, "let a = 11\n")
+        open.refresh()                                                      // back on the Files tab, which showed the old text
+        XCTAssertEqual([open.text, "\(open.unsaved)"], ["let a = 11\n", "false"])
         open.text = "mine\n"
+        open.refresh()
+        XCTAssertEqual([open.text, "\(open.unsaved)"], ["mine\n", "true"])
         unlink(file)
         open.revert()                                                       // an edit that cannot be dropped would keep every other file from opening
         XCTAssertFalse(open.unsaved)

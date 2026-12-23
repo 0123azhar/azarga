@@ -282,7 +282,7 @@ public enum CLI {
         Command(name: "approve", usage: "<code> [--deny]", help: "answer an approval with its one-time code", pos: 1...1) { a, o in
             do {
                 let r = try Approvals.respond(a.pos[0], a.has("deny") ? "deny" : "approve", NSUserName(), channel: "local")
-                o.set(true, "\(r["id"].s) \(r["state"].s): \(r["project"].s) \(r["action"].s)" + (r["work_id"].truthy ? " (work #\(r["work_id"].int) requeued)" : ""))
+                o.set(true, "\(r["id"].s) \(r["state"].s): \(r["project"].s) \(r["action"].s)" + (try DB.work(r["work_id"].int).map { " (work #\($0["id"].int) is \($0["state"].s))" } ?? ""))
             } catch StudioError.approval(let e) { o.set(false, e) }
         },
         Command(name: "approvals", usage: "[--project P]", help: "pending approvals", pos: 0...0) { a, o in

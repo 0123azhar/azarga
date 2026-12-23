@@ -67,8 +67,14 @@ final class OwnerMCPTests: Base {
         XCTAssertTrue(out.hasPrefix("OK") && out.contains("approved"), out)
         XCTAssertEqual(try DB.one("SELECT state FROM approvals WHERE id=?", id)?["state"].s, "approved")
         try DB.workSet(w, ["state": "failed", "blocker": "tests failed"])
-        XCTAssertTrue(rpc(m, "decide", ["work": .int(w), "choice": J(Decide.retry)]).hasPrefix("OK"))
+        let starter = Decide.starter
+        Decide.starter = {}
+        defer { Decide.starter = starter }
+        let retried = rpc(m, "decide", ["work": .int(w), "choice": J(Decide.retry)])
+        XCTAssertTrue(retried.hasPrefix("OK") && retried.contains(". The studio has started working."), retried)                      // two sentences ran together
         XCTAssertEqual(try DB.work(w)?["state"].s, "queued")
+        try Files.write(Files.join(Config.home(), "config.json"), "{]")                                                             // the default allows remote approvals
+        XCTAssertFalse(OwnerMCP(actor: "remote").approves)
     }
 
     /// A work item that waits for the owner's approval of an upload.
@@ -77,6 +83,38 @@ final class OwnerMCPTests: Base {
         let (id, _) = try Approvals.request("demo", "upload", SCOPE, workId: w, summary: "Upload build 7")
         try DB.workSet(w, ["blocker": J("approval \(id)")])
         return id
+    }
+
+    // Each of these was answered with OK: the work then ran for no OS, from the first step, or failed at every run on a model that nobody has.
+    func testWhatDoesNotExistIsRefused() throws {
+        let m = OwnerMCP()
+        for (tool, args, why) in [("queue_work", ["kind": "fix", "title": "x", "os": "andriod"], "unknown OS andriod (choose from ios, ipados, macos)"),
+                                  ("queue_work", ["kind": "fix", "title": "x", "start": "bild"], "unknown workflow step bild"),
+                                  ("suggest_work", ["os": "andriod"], "unknown OS andriod"),
+                                  ("set_specialist", ["specialist": "apple_engineering", "provider": "claude", "model": "opsu"], "claude does not list model opsu"),
+                                  ("set_work_model", ["work": .int(w), "provider": "claude", "model": "opsu"], "claude does not list model opsu")] as [(String, JSON, String)] {
+            let out = rpc(m, tool, tool == "set_work_model" ? args : args.merging(["app": "demo"]))
+            XCTAssertTrue(out.hasPrefix("FAIL") && out.contains(why), "\(tool): \(out)")
+        }
+        XCTAssertEqual(try DB.one("SELECT COUNT(*) n FROM work")!["n"].int, 1)
+        try DB.x("UPDATE projects SET kind='tool', platforms=? WHERE slug='demo'", "[\"python\"]")
+        XCTAssertTrue(rpc(m, "queue_work", ["app": "demo", "kind": "fix", "title": "x", "os": "python", "start": "build"]).hasPrefix("OK"), "a tool's own platform")
+    }
+
+    // Open work behind the newest 200 items did not exist for a chat; one item with long criteria filled a page of 66 KB, and 22 restore points
+    // were announced where 18 followed.
+    func testAListSaysHowMuchThereIsAndStaysShort() throws {
+        let m = OwnerMCP(), long = String(repeating: "The alarm rings. ", count: 60)
+        try DB.workSet(w, ["payload": (["acceptance": J((1...20).map { "\($0). \(long)" })] as JSON).dump()])
+        for _ in 1...201 { try DB.x("INSERT INTO work(project,kind,title,state,created,updated) VALUES('demo','fix','old','done',?,?)", now(), now()) }
+        let out = rpc(m, "list_work", ["app": "demo"])
+        XCTAssertTrue(out.hasPrefix("OK: 1 work item(s) for demo"), out)
+        XCTAssertTrue(out.contains("and 12 more (work_proof)"), out)
+        XCTAssertLessThan(out.utf8.count, 3000)
+        XCTAssertTrue(rpc(m, "list_work", ["app": "demo", "all": true]).hasPrefix("OK: 202 work item(s) for demo; 184 more from offset 18"))
+        for i in 1...22 { try Files.write(Files.join(Restore.dir(), "p\(i)", "meta.json"), (["name": J("p\(i)"), "at": .int(i)] as JSON).dump()) }
+        let points = rpc(m, "restore_point", ["action": "list"])
+        XCTAssertTrue(points.hasPrefix("OK: 22 restore points, newest first; these are the newest 18, `studio restore list` on the Mac shows all"), points)
     }
 
     /// Any text was taken: an approval sent for another item approved the first request in the outbox, and a misspelled choice answered OK.

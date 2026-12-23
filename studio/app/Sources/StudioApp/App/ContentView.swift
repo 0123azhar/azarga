@@ -29,7 +29,7 @@ struct ContentView: View {
         } detail: {
             detail(s, app)
                 .navigationTitle(app?["name"].s ?? page.title)
-                .inspector(isPresented: Binding(get: { settings && settingsFit }, set: { settings = $0 })) {
+                .inspector(isPresented: Binding(get: { settings && settingsFit }, set: { if settingsFit { settings = $0 } })) {
                     RunSettings(page: $page).inspectorColumnWidth(min: 220, ideal: 270, max: 480)
                 }
                 .toolbar { toolbar(s) }

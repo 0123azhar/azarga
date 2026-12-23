@@ -180,12 +180,13 @@ enum OwnerEdits {
         }
     }
 
-    private static let resuming = NSLock()
+    /// Agents of one item can work side by side (research). One's undo must not take files away while git reads the folder for another.
+    private static let alone = NSLock()
 
     /// The owner stopped the item and let it go on before its run took notice: what has changed in between is theirs.
     static func goOn(_ p: JSON, work: Int) throws {
         guard checkout(p) != nil else { return }
-        try resuming.withLock { if try saved(p, "left", work) != nil { try begin(p, work: work) } }
+        try alone.withLock { if try saved(p, "left", work) != nil { try begin(p, work: work) } }
     }
 
     /// The studio has committed. What an agent does from here on is a change to that, also when it takes the committed one back.
@@ -204,8 +205,10 @@ enum OwnerEdits {
     /// The files that the item's agents have changed and that are not committed.
     static func changed(_ p: JSON, work: Int) throws -> [String] {
         guard let cwd = checkout(p) else { return [] }
-        guard let start = try start(p, work) else { return Git.changed(cwd) }                     // a run without the scheduler, such as a benchmark's
-        return Git.differ(cwd, start.commit, try Git.tree(cwd, since: start.commit))
+        return try alone.withLock {
+            guard let start = try start(p, work) else { return Git.changed(cwd) }                 // a run without the scheduler, such as a benchmark's
+            return Git.differ(cwd, start.commit, try Git.tree(cwd, since: start.commit))
+        }
     }
 
     /// Put these files back to how the item found them, except what may be the owner's (after a run that was cut off). What they hold now is
@@ -213,6 +216,7 @@ enum OwnerEdits {
     @discardableResult
     static func undo(_ p: JSON, _ paths: [String], work: Int) throws -> [String] {
         guard let cwd = checkout(p), !paths.isEmpty else { return [] }
+        alone.lock(); defer { alone.unlock() }
         let kept: String, back: String, changed: [String]
         do {
             let now = try Git.tree(cwd, since: start(p, work)?.commit), asked = Set(paths)

@@ -50,7 +50,7 @@ flowchart TD
 
 The first-version suggestion is a feature: it starts at build and QA checks the owner's brief. The separate product suggestion adds market research, a second opinion, a plan and packaging. The owner sees every outstanding quick check at once, so one answer can settle the whole list for the candidate commit.
 
-**Run this step** starts an item at any step. That step and all that follow run again, and earlier results stay in its history. A step that lacks what an earlier one makes goes back to it first: decide to research, gate and release to package.
+**Run this step** in an app's flow window runs a step that an item skipped, and the steps after it again. The owner tool `run_work_step` and the Studio agent do that from any step. Earlier results stay in the item's history. A step that lacks what an earlier one makes goes back to it first: decide to research, gate and release to package.
 
 ## What stops each loop
 

@@ -69,7 +69,7 @@ struct FilesPane: View {
             }
         }
         .background(Theme.bg)
-        .onAppear(perform: reload)
+        .onAppear { editor.file.refresh(); reload() }
     }
 
     private func reload() {

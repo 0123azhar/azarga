@@ -95,6 +95,7 @@ public enum Experts {
         guard let w = try DB.work(workId), let p = try DB.project(w["project"].str) else { throw StudioError.value("unknown work \(workId)") }
         if w["state"].s == "cancelled" || p["state"].s == "cancelled" { throw StudioError.cancelled }
         if try DB.kvGet("paused_all").truthy || p["state"].s == "paused" || w["state"].s == "paused" { throw StudioError.paused }
+        try OwnerEdits.goOn(p, work: workId)
     }
 
     /// Verified successes and attempts for a specialist on a provider: benchmark results plus live verification outcomes.

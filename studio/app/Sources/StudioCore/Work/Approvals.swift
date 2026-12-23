@@ -152,9 +152,9 @@ public enum Approvals {
     }
 
     /// The work item was cancelled: nobody can answer its request, or use an answer, any more.
-    static func withdraw(_ workId: Int) throws {
+    static func withdraw(_ workId: Int, _ why: String = "work cancelled") throws {
         let n = try DB.x("UPDATE approvals SET state='expired' WHERE work_id=? AND state IN ('pending','approved')", workId).changes
-        if n > 0 { try DB.audit("approval.expired", work: workId, ["count": .int(n), "why": "work cancelled"]) }
+        if n > 0 { try DB.audit("approval.expired", work: workId, ["count": .int(n), "why": J(why)]) }
     }
 
     /// Open requests for status views and the assistant role. Never includes code material.

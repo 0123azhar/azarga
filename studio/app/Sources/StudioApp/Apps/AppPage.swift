@@ -128,7 +128,7 @@ struct AppPage: View {
                     .help("Show the work for one OS (work queued for all OSes is always shown)")
                 }
                 if shown.isEmpty { Text("Nothing queued. Describe what should be done below.").foregroundStyle(Theme.muted) }
-                ForEach(Array(shown.enumerated()), id: \.offset) { i, w in
+                ForEach(Array(shown.enumerated()), id: \.element["id"].int) { i, w in
                     if i > 0 { Divider().overlay(Theme.line) }
                     WorkRow(w: w, models: models)
                 }
@@ -312,7 +312,7 @@ struct Composer: View {
                 Button {
                     let t = title, k = kind, o = os
                     title = ""
-                    store.act { AppState.enqueue(slug, k, t, os: o) }
+                    store.act({ AppState.enqueue(slug, k, t, os: o) }, done: { if !$0["ok"].truthy, title.isEmpty { title = t } })      // refused: it can be tried again
                 } label: { Label("Queue", systemImage: "arrow.up") }
                     .buttonStyle(Pill(primary: true))
                     .keyboardShortcut(.return, modifiers: .command)

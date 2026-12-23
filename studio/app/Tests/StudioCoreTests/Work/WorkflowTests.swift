@@ -534,6 +534,35 @@ final class WorkflowTests: WorkflowBase {
         XCTAssertFalse(AppState.runStep(w, "nonsense")["ok"].truthy)
     }
 
+    // The request was about the earlier result. An owner who approved it afterwards released a build that nobody had asked them about.
+    func testAStepThatRunsAgainWithdrawsTheRequestForTheEarlierResult() throws {
+        for (step, state) in [("build", "expired"), ("release", "approved")] {
+            let w = try Projects.enqueue(slug, "release", "Ship it"), id = try Approvals.request(slug, "upload", ["n": .int(w)], workId: w, summary: "Upload").0
+            try DB.x("UPDATE approvals SET state='approved' WHERE id=?", id)
+            try Workflow.save(w, "gate", ["work_id": .int(w), "project": J(slug), "gate_approval": J(id), "approval": ["id": J(id), "state": "approved"]])
+            XCTAssertTrue(AppState.runStep(w, step)["ok"].truthy)
+            XCTAssertEqual(try DB.one("SELECT state FROM approvals WHERE id=?", id)?["state"].s, state, step)
+            let st = JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", w)?["state"].str) ?? [:]
+            XCTAssertEqual([st["gate_approval"].s, st["approval"]["id"].s], step == "release" ? [id, id] : ["", ""], step)
+        }
+    }
+
+    // Paused, but its run was still ending: the run then wrote its own checkpoint over the chosen step.
+    func testAStepIsNotChosenWhileTheRunOfAPausedItemIsStillEnding() throws {
+        let w = try Projects.enqueue(slug, "feature", "Add stats"), s = Scheduler(maxParallel: 1)
+        try Workflow.save(w, "verify", ["work_id": .int(w), "project": J(slug)])
+        try DB.workSet(w, ["state": "paused"])
+        try s.lock()
+        defer { s.unlock() }
+        XCTAssertTrue(try DB.leaseAcquire("repo:\(slug)", "work:\(w)"))
+        let r = AppState.runStep(w, "build")
+        XCTAssertFalse(r["ok"].truthy)
+        XCTAssertTrue(r["message"].s.contains("still finishing its step"), r["message"].s)
+        XCTAssertEqual(try DB.one("SELECT next FROM wf WHERE work_id=?", w)?["next"].s, "verify")
+        try DB.leaseRelease("repo:\(slug)", "work:\(w)")
+        XCTAssertTrue(AppState.runStep(w, "build")["ok"].truthy)
+    }
+
     /// How often an agent really ran for each of these steps.
     private func agentRuns(_ w: Int, _ nodes: String...) throws -> [Int] {
         try nodes.map { try count("SELECT COUNT(*) n FROM audit WHERE event='agent.start' AND work_id=? AND json_extract(data,'$.node')=?", w, $0) }
@@ -617,6 +646,7 @@ final class CommandChecksTests: GitEnvBase {
         p = try Projects.new("Tool Kit", platforms: ["python"], parent: tmp, scaffold: false)
         try fresh("claude_sub", 10)
         try fresh("codex_sub", 5)
+        XCTAssertEqual(try Projects.enqueue(p["slug"].s, "fix", "Fix the export"), 1)     // the item that the checks here run for
     }
 
     func policy(_ pol: JSON) throws -> JSON {

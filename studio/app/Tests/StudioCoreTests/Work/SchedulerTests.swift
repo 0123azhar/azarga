@@ -201,6 +201,41 @@ final class SchedulerTests: Base {
         XCTAssertEqual(try work(w)["state"].s, "done")
     }
 
+    // The scheduler died in a run and the owner cancelled the item: its lease kept the app's folder closed for up to half an hour.
+    func testRecoverGivesTheFoldersOfStoppedRunsBack() throws {
+        let w = try Projects.enqueue("a", "feature", "x"), next = try Projects.enqueue("a", "feature", "y")
+        for holder in ["work:\(w)", "sync:1"] { XCTAssertTrue(try DB.leaseAcquire(holder == "sync:1" ? "repo:b" : "repo:a", holder)) }
+        try DB.workSet(w, ["state": "cancelled"])
+        let s = sched { _ in }
+        try s.recover()
+        XCTAssertEqual(try DB.q("SELECT holder FROM leases").map { $0["holder"].s }, ["sync:1"], "another process may still hold this one")
+        XCTAssertEqual(try s.tick(wait: true), [next])
+    }
+
+    // With damaged settings every setting has its default, so a provider that the owner had switched off worked again.
+    func testNoWorkStartsWhileTheSettingsAreDamaged() throws {
+        let w = try Projects.enqueue("a", "feature", "x"), f = Files.join(Config.home(), "config.json"), good = try XCTUnwrap(Files.read(f)), starter = Decide.starter
+        let started = Locked(0)
+        Decide.starter = { started.withValue { $0 += 1 } }
+        defer { Decide.starter = starter; chmod(f, 0o600) }
+        chmod(f, 0)                                                          // the next change of a setting replaced a file that could not be read
+        XCTAssertTrue(Config.damage()?.contains("cannot be read") == true)
+        XCTAssertThrowsError(try Config.set("tick_s", 5))
+        chmod(f, 0o600)
+        XCTAssertEqual(Files.read(f), good)
+        try Files.write(f, good + "}")
+        let end = try sched { _ in XCTFail("work ran") }.drain()
+        XCTAssertTrue(end.contains("is not valid JSON"), end)
+        for said in [try Decide.maybeStart(), try AppState.start(), try Decide.statusLine()] {
+            XCTAssertTrue(said.contains("No work starts: ") && said.contains("is not valid JSON"), said)
+        }
+        XCTAssertEqual(started.v, 0)
+        try Files.write(f, good)
+        XCTAssertEqual(try Decide.maybeStart(), " The studio has started working.")
+        try sched { _ in }.drain()
+        XCTAssertEqual(try work(w)["state"].s, "done")
+    }
+
     func testLockIsExclusive() throws {
         let s1 = sched(), s2 = sched()
         try s1.lock()

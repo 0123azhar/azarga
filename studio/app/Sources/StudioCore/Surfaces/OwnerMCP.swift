@@ -16,7 +16,7 @@ public final class OwnerMCP {
     var isRemote: Bool { actor == "remote" || actor.hasPrefix("agent:a2a@") }
     /// Whether this caller speaks for the owner on approvals (`Approvals.respond` checks the same identity).
     var approves: Bool {
-        actor == Approvals.ownerIdentity(actor == "remote" ? "remote" : "local") && (!isRemote || Config.get("security.remote.approvals").truthy)
+        actor == Approvals.ownerIdentity(actor == "remote" ? "remote" : "local") && (!isRemote || Config.get("security.remote.approvals").truthy && Config.damage() == nil)
     }
 
     /// Direct mode: only the Studio agent's own runs (actor "agent:chat@provider") get app_do, and only while the owner has it on.
@@ -41,6 +41,12 @@ public final class OwnerMCP {
     /// Acceptance criteria given as a list or as text with one per line.
     static func lines(_ v: JSON) -> [String] {
         (v.arr.isEmpty ? v.s.components(separatedBy: "\n") : v.strings).map { $0.trimmed }.filter { !$0.isEmpty }
+    }
+
+    /// Acceptance criteria for a list of work: long ones are cut, and many are counted. `work_proof` has them all.
+    static func criteria(_ v: JSON) -> JSON {
+        let all = lines(v), shown = all.prefix(8).map { $0.cut(200) }
+        return v.isNull ? .null : J(shown + (all.count > shown.count ? ["and \(all.count - shown.count) more (work_proof)"] : []))
     }
 
     static func ok(_ r: JSON) -> String { MCPServer.fmt(r["ok"].truthy, r["message"].s) }
@@ -129,7 +135,7 @@ public final class OwnerMCP {
                                J(it["options"].strings.filter { approves || !Decide.isApproval($0) }.joined(separator: "\n")))
                 }
                 let message = try Decide.apply(it, choice, actor: actor, channel: actor == "remote" ? "remote" : "local")
-                return fmt(Decide.recorded(message), message + (try Decide.maybeStart(it["work"]["project"].s)))
+                return fmt(Decide.recorded(message), message + "." + (try Decide.maybeStart(it["work"]["project"].s)))
             },
             .init(name: "queue_work", desc: "Queue new work for an app. kind: product | feature | fix | qa | release; defects and regressions must be fix, not feature. os (optional): ios | ipados | macos "
                   + "marks it as for one OS so that OS's specialist settings apply. details: instructions for the agents; acceptance: one criterion per line; "
@@ -162,7 +168,7 @@ public final class OwnerMCP {
                 return fmt(true, "\(ws.count) work item(s) for \(a["app"].s)" + (more > 0 ? "; \(more) more from offset \(from + page.count)" : ""), .array(page.map { w in
                     let pl = JSON.parse(w["payload"].s) ?? [:]
                     return ["id": w["id"], "kind": w["kind"], "state": w["state"], "priority": w["priority"], "stage": w["stage"], "title": w["title"],
-                            "details": J(pl["instructions"].s.cut(300)), "acceptance": pl["acceptance"], "blocker": J(w["blocker"].s.cut(160)), "wait": J(Quota.waitText(w)), "progress": J(AppState.progress(w))]
+                            "details": J(pl["instructions"].s.cut(300)), "acceptance": OwnerMCP.criteria(pl["acceptance"]), "blocker": J(w["blocker"].s.cut(160)), "wait": J(Quota.waitText(w)), "progress": J(AppState.progress(w))]
                 }))
             },
             .init(name: "update_work", desc: "Edit a work item from list_work: title, details, acceptance (one per line, replaces), priority (only while queued, "
@@ -332,7 +338,10 @@ public final class OwnerMCP {
             },
             .init(name: "restore_point", desc: "Guard rail before risky changes: action save (app = adopted app slug; saves its repo incl. uncommitted files, the installed studio app and studio data) or list. Restoring is done on the Mac only (`studio restore back NAME`).",
                   params: [s("action"), s("app", required: false), s("note", required: false)]) { a in
-                if a["action"].s == "list" { let l = Restore.list(); return fmt(true, "\(l.count) restore points, newest first", J(Array(l.prefix(MCPServer.perPage)))) }
+                if a["action"].s == "list" {
+                    let l = Restore.list(), shown = Array(l.prefix(MCPServer.perPage))
+                    return fmt(true, "\(l.count) restore points, newest first" + (shown.count < l.count ? "; these are the newest \(shown.count), `studio restore list` on the Mac shows all" : ""), J(shown))
+                }
                 guard a["action"].s == "save" else { throw StudioError.value("action must be save or list") }
                 let p = try DB.project(a["app"].s) ?? { throw StudioError.value("unknown app \(a["app"].s)") }()
                 let m = try Restore.save(repo: Sync.adopted(p) ? p["repo"].s : p["workdir"].s, note: a["note"].s)

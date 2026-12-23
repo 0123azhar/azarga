@@ -19,7 +19,8 @@ public enum Restore {
     static func installedApp() -> String { Files.join(NSHomeDirectory(), "Applications", "Game Studio.app") }
 
     /// The studio's own source repo (the toolkit), so changes to it are protected before they happen.
-    public static func isSelf(_ repo: String) -> Bool { Files.exists(Files.join(repo, "studio", "app", "Package.swift")) }
+    /// An app without a folder is not: the path would then mean the folder that this process runs in.
+    public static func isSelf(_ repo: String) -> Bool { !repo.isEmpty && Files.exists(Files.join(repo, "studio", "app", "Package.swift")) }
 
     static func gitRoot(_ path: String) throws -> String {
         let r = Sh.run(["git", "-C", path, "rev-parse", "--show-toplevel"])

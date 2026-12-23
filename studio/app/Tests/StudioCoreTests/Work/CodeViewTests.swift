@@ -36,7 +36,7 @@ final class CodeViewTests: Base {
         XCTAssertTrue(s["agent"].s.contains("made it faster"))
         // what the studio saves of the folder while it works is nobody's commit
         try Files.write(Files.join(repo, "App", "Game.swift"), "let speed = 3\n")
-        try OwnerEdits.begin(p, work: w)
+        try OwnerEdits.begin(p, work: w); try Files.write(Files.join(repo, "App", "Game.swift"), "let speed = 40\n")
         try OwnerEdits.undo(p, ["App/Game.swift"], work: w)
         OwnerEdits.end(p, work: w)
         checkedGit(repo, "update-index", "--assume-unchanged", "App/Game.swift"); try Files.write(Files.join(repo, "App/Game.swift"), "my server\n")

@@ -199,6 +199,7 @@ extension AppState {
     /// Lifecycle and suggestions for an app: one OS, or every OS it builds for when `family` is empty (each suggestion then says its os).
     public static func advise(_ slug: String, _ family: String = "") throws -> JSON {
         guard let p = try DB.project(slug) else { throw StudioError.value("unknown app \(slug)") }
+        if !family.isEmpty { try Projects.check(os: Projects.family(family), p) }
         let fams = family.isEmpty ? Array(NSOrderedSet(array: p["platforms"].strings.map(Projects.family)).array as? [String] ?? []) : [Projects.family(family)]
         var life: [JSON] = [], all: [JSON] = []
         for fam in fams.isEmpty ? [""] : fams {

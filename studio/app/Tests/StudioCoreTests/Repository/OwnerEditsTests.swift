@@ -240,6 +240,37 @@ final class OwnerEditsTests: WorkflowBase {
         assertOwnersFilesStand()
     }
 
+    // Two researchers can end at the same moment. What one's undo took away was missing while git read the folder for the other, and the work
+    // was blocked until its owner let it go on.
+    func testAgentsThatEndTogetherDoNotStopEachOther() throws {
+        let w = try Projects.enqueue(slug, "product", "Pomodoro timer")
+        try OwnerEdits.begin(p, work: w)
+        for i in 1...12 { try write("docs/sim/\(i).md", "agent\n") }
+        try write("NOTES.md", "agent\n")
+        let errors = Locked<[String]>([]), undone = Locked<[String]>([])
+        DispatchQueue.concurrentPerform(iterations: 4) { [self] _ in
+            do {
+                let mine = try OwnerEdits.undo(p, OwnerEdits.changed(p, work: w), work: w)
+                undone.withValue { $0 += mine }
+            } catch { errors.withValue { $0.append("\(error)") } }
+        }
+        XCTAssertEqual(errors.v, [])
+        XCTAssertEqual(undone.v.sorted(), ((1...12).map { "docs/sim/\($0).md" } + ["NOTES.md"]).sorted(), "each file goes back once")
+        assertOwnersFilesStand()
+        XCTAssertEqual(try OwnerEdits.changed(p, work: w), [])
+    }
+
+    // An editor or an agent that is still at work replaces a file while git reads the folder: git gives up, but only for this once.
+    func testAFolderThatChangesWhileItIsReadIsReadAgain() throws {
+        let once = Files.join(tmp, "once")
+        checkedGit(repo, "config", "filter.once.clean", "if [ -f '\(once)' ]; then cat; else touch '\(once)'; cat > /dev/null; exit 1; fi")
+        checkedGit(repo, "config", "filter.once.required", "true")
+        try write(".git/info/attributes", "NOTES.md filter=once\n")
+        let tree = try Git.tree(repo)
+        XCTAssertTrue(Files.exists(once), "the first look did not fail")
+        XCTAssertEqual(Git.run(repo, "show", "\(tree):NOTES.md"), "an hour of writing")
+    }
+
     // Nothing can tell later what was the agent's when git could not save what a run left. An undo must not take the owner's edits along.
     func testWhatCannotBeSavedAfterARunCountsAsTheOwners() throws {
         let w = try Projects.enqueue(slug, "feature", "Add a timer"), nested = Files.join(repo, "nested")
@@ -455,6 +486,68 @@ final class OwnerEditsTests: WorkflowBase {
         try run { [self] in try write(".gitignore", "build/\n"); throw noQuota }
         try Projects.setWorkState(w, "cancel")
         XCTAssertEqual(["Secrets.xcconfig", ".gitignore"].map { file($0) }, ["KEY = one\n", "Secrets.xcconfig\n"])
+    }
+
+    /// Runs a small fix up to its project check, lets the owner act while only that check runs, and then lets it pass. The fix is not committed yet.
+    private func whileACheckRuns(_ act: (Int) throws -> Void) throws -> Int {
+        let checking = Files.join(tmp, "checking"), go = Files.join(tmp, "go"), starter = Decide.starter
+        Decide.starter = {}
+        defer { Decide.starter = starter; for f in [checking, go] { unlink(f) } }
+        try Config.set("workflow.checks", "")
+        let wait = "touch '\(checking)'; while [ ! -e '\(go)' ]; do sleep 0.02; done"
+        try DB.x("UPDATE projects SET policy=? WHERE slug=?", (["checks": [["name": "unit", "cmd": ["/bin/sh", "-c", J(wait)], "timeout": 20]]] as JSON).dump(), slug)
+        let w = try Projects.enqueue(slug, "fix", "Timer label wrong", payload: ["pipeline": "small"]), s = Scheduler(maxParallel: 1)
+        try s.lock()
+        defer { s.unlock() }
+        XCTAssertEqual(try s.tick(), [w])
+        let end = Date().addingTimeInterval(15)
+        while !Files.exists(checking), Date() < end { usleep(10_000) }
+        XCTAssertNotNil(file(fixed), "no check runs")
+        do { try act(w) } catch { XCTFail("\(error)") }
+        try Files.write(go, "")
+        s.waitAll()
+        return w
+    }
+    private var fixed: String { "docs/sim/quick_fix.md" }
+
+    // The owner stopped the work and went on in the folder at once. The check still ran, so their new edits counted as the agent's: a cancel
+    // undid them, and after a pause they became part of the studio's fix.
+    func testTheFolderIsTheOwnersAtOnceWhenTheyStopWorkDuringACheck() throws {
+        func edit() throws { try write("NOTES.md", "after the stop\n"); try write("App/New.swift", "owner\n") }
+        func assertEditsStand(_ what: String, line: UInt = #line) {
+            XCTAssertEqual(["NOTES.md", "App/New.swift", fixed].map { file($0) }, ["after the stop\n", "owner\n", nil], what, line: line)
+            XCTAssertEqual(refs(), [], what, line: line)
+            XCTAssertFalse(subjects().contains { $0.hasPrefix("fix:") }, what, line: line)
+        }
+        var w = try whileACheckRuns { try Projects.setWorkState($0, "cancel"); try edit() }
+        assertEditsStand("cancelled")
+        let stops: [(String, String, (Int) throws -> Void, () throws -> Void)] = [
+            ("paused", "paused", { try Projects.setWorkState($0, "pause") }, {}),
+            ("everything paused", "queued", { _ in try Projects.pauseAll() }, { try Projects.pauseAll(false) }),
+            ("app deactivated", "queued", { [slug] _ in try Projects.setProjectState(slug, "paused") }, { [slug] in try Projects.setProjectState(slug, "active") })]
+        for (what, state, stop, goOn) in stops {
+            try write("NOTES.md", "an hour of writing\n"); unlink(Files.join(repo, "App/New.swift"))
+            w = try whileACheckRuns { try stop($0); try edit() }
+            XCTAssertEqual(try DB.work(w)?["state"].s, state, what)
+            XCTAssertNotNil(file(fixed), what)                                                                      // the work can go on with it
+            try goOn()
+            try Projects.setWorkState(w, "cancel")
+            assertEditsStand(what)
+        }
+    }
+
+    // Stopped and let go on again before the check had ended: the run never noticed, and committed the owner's edits as its fix.
+    func testAPauseThatEndsDuringTheCheckStillKeepsTheOwnersEditsApart() throws {
+        let w = try whileACheckRuns {
+            try Projects.setWorkState($0, "pause")
+            try write("App/New.swift", "owner\n")
+            try Projects.setWorkState($0, "resume")
+        }
+        XCTAssertEqual(try DB.work(w)?["state"].s, "done")
+        let fix = try XCTUnwrap(subjects().firstIndex { $0.hasPrefix("fix: Timer label wrong") }, "\(subjects())")
+        XCTAssertEqual(Git.run(repo, "show", "--format=", "--name-only", "HEAD~\(fix)").lines, [fixed])
+        XCTAssertEqual(file("App/New.swift"), "owner\n")
+        XCTAssertTrue(subjects()[fix + 1].hasPrefix("chore: uncommitted changes found before studio work #\(w)"), "\(subjects())")
     }
 
     // Two items of an app stopped half-way in the same file. Undoing the second brought back what the first had left, and nobody knew whose it was.

@@ -101,7 +101,12 @@ final class Store: ObservableObject {
             self?.rebuilding.remove(slug)
             self?.say(r)
             self?.refresh()
-            if r["relaunch_studio"].truthy { Task { @MainActor in relaunchStudio() } }
+            if r["relaunch_studio"].truthy {
+                Task { @MainActor in
+                    relaunchStudio()
+                    self?.say(["ok": true, "message": "Rebuilt Game Studio. This window is still the earlier version: quit it and open it again when you are ready."])
+                }
+            }
         }
     }
 

@@ -111,7 +111,13 @@ public enum Workflow {
     }
 
     /// Deterministic verification: build and test on every target platform. `workflow.checks = sim` reads kv `sim_checks`.
+    /// It takes minutes: when the owner stops the work meanwhile, nothing is committed or undone on its result.
     public static func runChecks(_ workId: Int, _ p: JSON) throws -> JSON {
+        let results = try check(workId, p)
+        try Experts.control(workId)
+        return results
+    }
+    private static func check(_ workId: Int, _ p: JSON) throws -> JSON {
         if Config.get("workflow.checks").s == "sim" {
             var seq = try DB.kvGet("sim_checks").arr
             let res = seq.isEmpty ? "pass" : seq.removeFirst().s
@@ -882,10 +888,9 @@ public enum Workflow {
             return try save(workId, key, ["work_id": .int(workId), "project": w["project"]])
         }
         try DB.x("UPDATE steps SET key=key||'.'||id, state=CASE state WHEN 'done' THEN state ELSE 'cancelled' END WHERE work_id=? AND state IN ('done','running','paused')", workId)
-        st["blocked"] = .null
-        st["debug_changed"] = .null
-        st["qa_fix_round"] = .null
-        st["qa_runs"] = .null
+        let asked = key == "release" ? [] : ["gate_approval", "approval"]          // the owner was asked about the earlier result
+        if !asked.isEmpty { try Approvals.withdraw(workId, "an earlier step runs again") }
+        for old in ["blocked", "debug_changed", "qa_fix_round", "qa_runs"] + asked { st[old] = .null }
         if !["verify", "debug"].contains(key) { st["qa"]["commit"] = .null }      // the same code after those two: its verdict stands
         if ["qa", "acceptance_gate", "device", "audit"].contains(key) { st["reopened"] = true }
         if st["device_run"]["result"].s != "pass" { st["device_run"] = .null }

@@ -119,7 +119,8 @@ public enum Models {
             out["provider"] = p
         }
         if let m = m {
-            if p == nil, owner(of: m) == nil { throw StudioError.value("no provider lists model \(m); name the provider too, or add it with `studio models add`") }
+            if let p { try check(model: m, of: p) }
+            else if owner(of: m) == nil { throw StudioError.value("no provider lists model \(m); add it with `studio models add PROVIDER MODEL`") }
             out["model"] = m
         }
         if let e = e {
@@ -133,13 +134,17 @@ public enum Models {
         guard tiers.contains(tier) else { throw StudioError.value("tier must be one of \(tiers.joined(separator: ", "))") }
     }
 
-    /// The model must be one the provider lists: a misspelled one would fail every run of that tier.
-    public static func setTier(_ provider: String, _ tier: String, _ model: String) throws {
-        try check(provider: provider)
-        try check(tier: tier)
+    /// The model must be one the provider lists: a misspelled one would fail every run that it was chosen for.
+    private static func check(model: String, of provider: String) throws {
         guard known(provider).contains(model) else {
             throw StudioError.value("\(provider) does not list model \(model) (have: \(known(provider).joined(separator: ", "))); add it with `studio models add \(provider) MODEL`")
         }
+    }
+
+    public static func setTier(_ provider: String, _ tier: String, _ model: String) throws {
+        try check(provider: provider)
+        try check(tier: tier)
+        try check(model: model, of: provider)
         try Config.set("providers.\(provider).models.\(tier)", J(model))
         try DB.audit("models.tier", ["provider": J(provider), "tier": J(tier), "model": J(model)])
     }

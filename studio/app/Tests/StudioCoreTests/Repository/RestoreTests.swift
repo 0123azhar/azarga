@@ -28,6 +28,16 @@ final class RestoreTests: Base {
         XCTAssertEqual(points[1]["saved"].strings, ["code", "data", "config"])
     }
 
+    // The studio took an app without a folder for its own source when it was started there, and each work item left a tag in it. Tests did that.
+    func testAnAppWithoutAFolderIsNotTheStudiosOwnSource() throws {
+        let source = try gitRepo("source"), here = FileManager.default.currentDirectoryPath
+        try Files.write(Files.join(source, "studio", "app", "Package.swift"), "")
+        XCTAssertTrue(Restore.isSelf(source))
+        XCTAssertTrue(FileManager.default.changeCurrentDirectoryPath(source))
+        defer { _ = FileManager.default.changeCurrentDirectoryPath(here) }
+        XCTAssertFalse(Restore.isSelf(""))
+    }
+
     func testSaveRestoreUndo() throws {
         let repo = try gitRepo()
         try "1".write(toFile: Files.join(repo, "a.txt"), atomically: true, encoding: .utf8)

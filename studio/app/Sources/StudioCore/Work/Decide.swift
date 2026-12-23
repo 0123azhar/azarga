@@ -61,6 +61,7 @@ public enum Decide {
     public static func statusLine() throws -> String {
         let n = try DB.one("SELECT COUNT(*) n FROM work WHERE state='running'")!["n"].int
         if Scheduler.isRunning() { return "The studio is running now (\(n) item(s) in progress)." }
+        if let why = Config.damage() { return "No work starts: \(why)" }
         return "The studio is NOT running: nothing is working in the background. After you choose, it starts by itself if there is work to do."
     }
 
@@ -171,9 +172,9 @@ public enum Decide {
     /// what is marked as running, which without a scheduler was cut off.
     static func left() throws -> Int { try count("w.state IN ('queued','waiting_quota','running')") }
 
-    /// Start the studio when work is left and nothing is running. While everything is paused a start would end at once.
+    /// Start the studio when work is left and nothing is running. While everything is paused, or settings are damaged, a start would end at once.
     static func startIfLeft() throws -> Bool {
-        guard try left() > 0, try !DB.kvGet("paused_all").truthy, !Scheduler.isRunning() else { return false }
+        guard try left() > 0, try !DB.kvGet("paused_all").truthy, Config.damage() == nil, !Scheduler.isRunning() else { return false }
         starter()
         return true
     }
@@ -185,6 +186,7 @@ public enum Decide {
             return " \(p["name"].s) is deactivated: its work starts after you reactivate it."
         }
         if try DB.kvGet("paused_all").truthy, try left() > 0 { return " Everything is paused: work starts after Resume everything." }
+        if let why = Config.damage(), try left() > 0 { return " No work starts: \(why)" }
         return started ? " The studio has started working." : ""
     }
 
@@ -197,7 +199,8 @@ public enum Decide {
             while true {
                 let c = ask("Studio needs your decision (\(i + 1) of \(todo.count))", it["text"].s + "\n\n" + (try statusLine()), it["options"].strings)
                 let choice = c.isEmpty ? later : c
-                let res = try apply(it, choice)
+                let res: String
+                do { res = try apply(it, choice) } catch { res = "\(error)" }           // such as an item that was cancelled in the window meanwhile
                 if choice != evidence {
                     results.append(res)
                     break
@@ -212,8 +215,8 @@ public enum Decide {
         let q = try queued(), started = try startIfLeft()
         let nxt = (started ? "The studio has started working on it now."
             : try DB.kvGet("paused_all").truthy ? "Everything is paused: work starts after Resume everything."
-            : q > 0 ? "The studio is already running and will pick it up."
-            : "Nothing is queued, so nothing is running.") + " You are asked again only if it needs you again."
+            : q == 0 ? "Nothing is queued, so nothing is running."
+            : Config.damage().map { "No work starts: \($0)" } ?? "The studio is already running and will pick it up.") + " You are asked again only if it needs you again."
         tell("Studio: done", results.joined(separator: "\n") + "\n\n" + nxt)
         return results
     }
@@ -236,6 +239,7 @@ public enum AppState {
         guard Workflow.nodes[key] != nil else { return ["ok": false, "message": "Unknown workflow step \(key)."] }
         guard w["state"].s != "running" else { return ["ok": false, "message": "#\(id) is running; pause it first."] }
         do {
+            guard try !Scheduler.hasRun(w) else { return ["ok": false, "message": "#\(id) is still finishing its step; try again in a moment."] }
             try Workflow.rerun(id, from: key)
             try DB.workSet(id, ["state": "queued", "not_before": 0, "blocker": "", "attempts": 0])
             try DB.audit("work.run_step", project: w["project"].str, work: id, ["step": J(key)])
@@ -718,11 +722,13 @@ public enum AppState {
         }
     }
 
-    /// Queue owner work; `os` (ios | ipados | macos) marks it as for one OS, so that OS's specialist settings apply.
+    /// Queue owner work; `os` (ios | ipados | macos) marks it as for one OS, so that OS's specialist settings apply. `start` names a workflow step.
     public static func enqueue(_ project: String, _ kind: String, _ title: String, os: String = "", details: String = "",
                                acceptance: [String] = [], priority: Int = 0, start: String = "") -> JSON {
         do {
             guard !title.trimmed.isEmpty else { throw StudioError.value("give the work a title") }
+            if !os.isEmpty { try Projects.check(os: os, DB.project(project)) }
+            guard start.isEmpty || Workflow.nodes[start] != nil else { throw StudioError.value("unknown workflow step \(start)") }
             var pl: JSON = os.isEmpty ? ["by": "owner"] : ["platform": J(os), "by": "owner"]
             if !details.trimmed.isEmpty { pl["instructions"] = J(details.trimmed); if kind == "product" { pl["idea"] = J(details.trimmed) } }
             if !acceptance.isEmpty { pl["acceptance"] = J(acceptance) }
@@ -752,8 +758,7 @@ public enum AppState {
     /// An app's work items (open only unless all), newest first, for chats and editors.
     public static func listWork(_ project: String, all: Bool = false) throws -> [JSON] {
         guard try DB.project(project) != nil else { throw StudioError.value("unknown app \(project)") }
-        return try DB.q("SELECT * FROM work WHERE project=? ORDER BY id DESC LIMIT 200", project)
-            .filter { all || !["done", "cancelled", "failed"].contains($0["state"].s) }
+        return try DB.q("SELECT * FROM work WHERE project=?" + (all ? "" : " AND state NOT IN ('done','cancelled','failed')") + " ORDER BY id DESC", project)
     }
 
     /// Edit a work item: title, details (agent instructions), acceptance criteria and priority while it is not running or finished;

@@ -426,6 +426,22 @@ final class DecideTests: Base {
         XCTAssertEqual(try DB.work(w)?["state"].s, "waiting_approval")
     }
 
+    // An item was cancelled in the window while its question was open. The answer to it failed, and the other questions were never asked.
+    func testAnAnswerThatComesTooLateDoesNotEndTheOtherQuestions() throws {
+        let other = try project("demo2")
+        for id in [w, other] { try DB.workSet(id, ["state": "blocked", "blocker": "iPad is locked"]) }
+        var first = true
+        let said = try Decide.run(ask: { _, _, _ in
+            if first { _ = try? Projects.setWorkState(self.w, "cancel") }
+            first = false
+            return Decide.cancel
+        }, tell: { _, m in self.told.append(m) })
+        XCTAssertEqual(said.count, 2)
+        XCTAssertTrue(said[0].contains("#\(w) is cancelled"), said[0])
+        XCTAssertEqual(try DB.work(other)?["state"].s, "cancelled")
+        XCTAssertEqual(told.count, 1)
+    }
+
     func testBlockedRetryAndCancelAndResumeCommand() throws {
         try DB.workSet(w, ["state": "blocked", "blocker": "iPad is locked"])
         try go([Decide.retry])

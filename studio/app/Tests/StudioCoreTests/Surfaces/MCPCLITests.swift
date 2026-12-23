@@ -426,6 +426,12 @@ final class CLITests: Base {
         let r = run("approve", dash(code))
         XCTAssertEqual(r.code, 0, r.out)
         XCTAssertTrue(r.out.contains("approved"))
+        for (before, after) in [("waiting_approval", "queued"), ("paused", "paused")] {      // "requeued", said of an item that stays paused
+            let w = try Projects.enqueue("demo", "release", "Ship it"), again = try XCTUnwrap(Approvals.request("demo", "upload", ["b": .int(w)], workId: w, summary: "Upload").1)
+            try DB.workSet(w, ["state": before])
+            let said = run("approve", dash(again)).out
+            XCTAssertTrue(said.contains("(work #\(w) is \(after))"), said)
+        }
     }
 
     func testUsageQuotaAuditDoctorRag() throws {

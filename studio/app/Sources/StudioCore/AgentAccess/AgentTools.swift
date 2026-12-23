@@ -87,6 +87,9 @@ public struct OpenFile {
         read(file)
     }
 
+    /// What the file says by now, unless it has an edit that is not saved: an agent may have changed it while nobody looked.
+    public mutating func refresh() { if !unsaved, let name { read(name) } }
+
     /// Back to what the file says now. The edit goes even when the file cannot be read any more: otherwise it would keep every other file
     /// from opening.
     public mutating func revert() { text = saved; if let name { read(name) } }
