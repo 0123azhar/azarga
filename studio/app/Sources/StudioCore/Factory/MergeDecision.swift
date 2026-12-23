@@ -60,7 +60,8 @@ enum MergeDecision {
     }
 
     /// `head`: the commit that the studio delivered. `behind`: the base branch has commits that it lacks. `reasons`: why the owner has to agree.
-    static func next(_ pr: PullRequest, head: String, behind: Bool, reasons: [String], answer: Answer) -> Step {
+    /// `starting`: the commit is new and the repository has workflows, so checks that GitHub does not list yet may be on their way.
+    static func next(_ pr: PullRequest, head: String, behind: Bool, reasons: [String], answer: Answer, starting: Bool = false) -> Step {
         if pr.state == "MERGED" { return .merged(pr.mergedAs) }
         if pr.state == "CLOSED" { return .closed }
         if pr.head != head { return .leave("somebody else has pushed to its branch, and the studio has not checked those commits") }
@@ -75,6 +76,7 @@ enum MergeDecision {
         if let r = asking.first { return .wait("\(r.who) to look at it again") }
         if let c = pr.checks.first(where: { $0.result == .stopped }) { return .wait("the check \(c.name), which was stopped: run it again on GitHub") }
         if let c = pr.checks.first(where: { $0.result == .pending }) { return .wait("the check \(c.name)") }
+        if starting, pr.checks.isEmpty { return .wait("its checks to start") }
         if pr.draft { return .wait("somebody to mark it as ready for review") }
         if pr.needsReview { return .wait("a review that the repository requires") }
         if pr.mergeable != "MERGEABLE" { return .wait("GitHub to say whether it can be merged") }

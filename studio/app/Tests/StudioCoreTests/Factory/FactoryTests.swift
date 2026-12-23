@@ -212,6 +212,19 @@ final class FactoryTests: WorkflowBase {
         XCTAssertEqual(try titles().count, 2)
     }
 
+    /// Right after a push GitHub does not list any check yet. That is not the same as none.
+    func testItWaitsForWorkflowsToStart() throws {
+        try push(".github/workflows/ci.yml", "on: pull_request\n")
+        try turn(.auto)
+        hub.issue(1, "First")
+        try turnAround(); try round()
+        let n = try row(1)["pr"].int
+        XCTAssertEqual(hub.pulls[n]?.state, "OPEN")
+        try DB.x("UPDATE deliveries SET pushed=pushed-600")                                   // no workflow is meant for this branch
+        try round()
+        XCTAssertEqual(hub.pulls[n]?.state, "MERGED")
+    }
+
     func testCorrectionsEnd() throws {
         try turn(.auto); try Config.set("factory.max_rounds", 1)
         hub.issue(1, "First")

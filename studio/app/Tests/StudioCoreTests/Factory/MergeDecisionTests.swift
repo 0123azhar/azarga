@@ -69,6 +69,13 @@ final class MergeDecisionTests: XCTestCase {
         }
     }
 
+    /// GitHub needs a moment until it lists the checks of a new commit. An empty list then says nothing.
+    func testNoChecksYetIsNotNoChecks() {
+        let d = { MergeDecision.next($0, head: "h1", behind: false, reasons: [], answer: .none, starting: true) }
+        guard case .wait = d(pull()) else { return XCTFail() }
+        XCTAssertEqual(d(pull { $0["statusCheckRollup"] = [self.check("test", "SUCCESS")] }), .merge)
+    }
+
     func testTheOwnerIsAskedOnceAndTheAnswerHolds() {
         XCTAssertEqual(next(pull(), reasons: ["trial"]), .ask(["trial"]))
         guard case .wait = next(pull(), reasons: ["trial"], answer: .pending) else { return XCTFail() }

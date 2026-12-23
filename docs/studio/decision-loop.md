@@ -20,6 +20,7 @@ flowchart TD
   quick_fix -->|blocked or failed N times| build
   build --> verify{verify: build + tests}
   verify -->|pass| qa
+  verify -->|pass, only the base branch came in| done
   verify -->|fail, check rounds left| debug
   verify -->|fail, rounds used up| give_up([give_up, blocked])
   debug -->|fix, pass or fail| verify
@@ -60,6 +61,18 @@ The first-version suggestion is a feature: it starts at build and QA checks the 
 
 None of this uses up a fix round, and commits of other items do not count. An item that had ended after QA keeps its place when you answer it or ask for another try, because your word is about the code as it is now.
 
+## Around the pipeline: the factory
+
+With the factory on, a finished item goes to GitHub. `FactoryRound` looks at each open pull request once a minute and does the one step that `MergeDecision.next` names. The rules, first match wins:
+
+1. Merged or closed by somebody: done.
+2. Somebody else pushed to the branch, or the owner said no: it is the owner's.
+3. Conflict, failed check, or changes requested on the current commit: back to the agents as a work item on the same branch.
+4. Something is undecided (a check runs or was stopped, a draft, a required review): wait.
+5. Trial mode or a protected file: ask the owner, once per change.
+6. The base branch has moved: take it in and run the checks again (starts at verify; QA has already seen the change).
+7. Merge. In auto mode the merge commit's checks are watched, and a new failure is taken back.
+
 ## What stops each loop
 
 Every cycle has its own limit, so a stuck item ends with the owner instead of burning tokens.
@@ -74,4 +87,5 @@ Every cycle has its own limit, so a stuck item ends with the owner instead of bu
 | acceptance_gate → device / audit | once per commit | Results stored with the candidate SHA; never repeated for that commit. |
 | quick_fix retry | `small_fix.fails_to_escalate` | Revert, then the full pipeline takes over at build. |
 | owner reopen | resets counters | `studio resume` clears `qa_runs` and `qa_fix_round`, giving full budgets. |
+| pull request → correction → pull request | `factory.max_rounds` | It stays open and is the owner's. Taking in the base branch does not count. |
 | scheduler restart → same step cut off again | `max_attempts` | An item whose run is cut off again before it finished a step counts as a failed attempt; it fails like any other, and the other items go on. |

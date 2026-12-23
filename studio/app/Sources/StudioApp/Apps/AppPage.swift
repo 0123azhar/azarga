@@ -134,6 +134,9 @@ struct AppPage: View {
                 }
             }
 
+            if trouble.isNull { FactoryCard(slug: slug, f: app["factory"]) }
+
+            let factory = app["factory"]["mode"].s != "off"
             if trouble.isNull { Card {
                 DisclosureGroup(isExpanded: $showGit) {
                     VStack(alignment: .leading, spacing: 14) {
@@ -153,18 +156,20 @@ struct AppPage: View {
                             RepoRow(r: r, slug: slug)
                         }
                     }
+                    if !factory {                                                       // with it, pull requests are the way between the two
                     if app["sync"]["adopted"].truthy { SyncCard(slug: slug, s: app["sync"]) }
                     FolderModeCard(slug: slug, separate: app["sync"]["adopted"].truthy, s: app["sync"])
+                    }
                     }.padding(.top, 8)
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: "folder.badge.gearshape").foregroundStyle(Theme.accent)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Folders & sync").font(.headline).foregroundStyle(Theme.text)
-                            Text("Open your code · see what to do before new work · combine with the studio").font(.caption).foregroundStyle(Theme.muted)
+                            Text(factory ? "Open your code" : "Open your code · see what to do before new work · combine with the studio").font(.caption).foregroundStyle(Theme.muted)
                         }
                         let sy = app["sync"]
-                        if sy["adopted"].truthy {
+                        if sy["adopted"].truthy, !factory {
                             if sy["dirty"].truthy { Chip(text: "studio copy has uncommitted files", color: Theme.warn) }
                             if sy["mine"].int > 0 { Chip(text: "\(sy["mine"].int) of your files uncommitted", color: Theme.warn) }
                             if sy["behind"].int > 0 { Chip(text: "\(sy["behind"].int) of your commits not in studio", color: Theme.warn) }
@@ -190,6 +195,7 @@ extension AppPage {
         let base = sy["base"].s, mine = sy["mine"].int, behind = sy["behind"].int, ahead = sy["ahead"].int
         let ready = "Ready. To edit yourself, press Open in VS Code. To give the studio new work, type it in the Describe new work box at the bottom of this page."
         guard sy["adopted"].truthy else { return (ready + " You and the studio share this folder, so don't edit while work runs. What you leave uncommitted gets a commit of its own first.", "checkmark.circle.fill", Theme.good) }
+        if app["factory"]["mode"].s != "off" { return ("The factory is on: the studio's work reaches \(base) on GitHub through pull requests. Pull \(base) to get it here, and push your own commits so that new work starts from them.", "arrow.triangle.pull", Theme.accent) }
         if sy["dirty"].truthy { return ("Before new work: the studio's copy has uncommitted files. Choose Keep changes or Discard changes below.", "exclamationmark.triangle.fill", Theme.warn) }
         if sy["busy"].truthy { return ("The studio is working. Keep editing in your checkout (Open in VS Code); combine when it finishes.", "hammer.fill", Theme.accent) }
         if mine > 0 { return ("You have \(mine) uncommitted file\(mine == 1 ? "" : "s") in your checkout. Press Combine & relaunch (or commit them yourself) so new studio work starts from them.", "exclamationmark.triangle.fill", Theme.warn) }

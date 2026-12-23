@@ -78,7 +78,7 @@ public enum DB {
     CREATE TABLE IF NOT EXISTS deliveries(
       id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT, issue INTEGER, work_id INTEGER, title TEXT DEFAULT '', state TEXT, branch TEXT,
       head TEXT DEFAULT '', pr INTEGER, url TEXT DEFAULT '', rounds INTEGER DEFAULT 0, followup INTEGER, approval TEXT DEFAULT '',
-      merged TEXT DEFAULT '', note TEXT DEFAULT '', created REAL, updated REAL);
+      merged TEXT DEFAULT '', note TEXT DEFAULT '', pushed REAL, created REAL, updated REAL);
     CREATE INDEX IF NOT EXISTS deliveries_project ON deliveries(project, state);
     CREATE INDEX IF NOT EXISTS deliveries_work ON deliveries(work_id);
     CREATE INDEX IF NOT EXISTS board_project ON board(project, id);

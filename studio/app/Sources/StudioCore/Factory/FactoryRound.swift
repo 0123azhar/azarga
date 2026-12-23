@@ -125,6 +125,7 @@ extension Factory {
         do { try Hub.git(cwd, ["push", "-q", "origin", "\(tip):refs/heads/\(branch)"]) } catch where "\(error)".contains("[rejected]") {
             return try hold(p, row, "somebody else has pushed to its branch")
         }
+        if tip != row["head"].s { try update(row, ["pushed": now()]) }
         try DB.audit("factory.pushed", project: p["slug"].s, work: row["work_id"].int, ref: String(tip.prefix(10)), ["branch": J(branch)])
         let new = row["pr"].isNull, w = try DB.work(row["work_id"].int) ?? .null
         let pull = new ? try Hub.pull(repo, head: branch, base: Sync.base(p), title: row["title"].s, body: body(row, w)) : (row["pr"].int, row["url"].s)
@@ -166,7 +167,8 @@ extension Factory {
         // The change itself, not the commit: when the base branch is taken in, what the owner has agreed to stays the same.
         let scope: JSON = ["repo": J(repo), "pr": .int(n), "base": J(Sync.base(p)), "change": J(change(cwd, "\(base)...\(head)"))]
         let behind = !Sh.run(["git", "-C", cwd, "merge-base", "--is-ancestor", base, head]).ok
-        switch MergeDecision.next(pr, head: head, behind: behind, reasons: why, answer: try answer(row, scope)) {
+        let starting = now() - row["pushed"].dbl < 300 && !Git.run(cwd, "ls-tree", "--name-only", head, ".github/workflows/").isEmpty
+        switch MergeDecision.next(pr, head: head, behind: behind, reasons: why, answer: try answer(row, scope), starting: starting) {
         case .merged(let commit): try land(p, row, commit, watch: false)
         case .closed: try end(p, row, "closed", "closed on GitHub")
         case .leave(let why): try hold(p, row, why)

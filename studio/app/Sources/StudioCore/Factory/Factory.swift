@@ -231,3 +231,28 @@ public enum Factory {
                                                "pr": $0["pr"], "url": $0["url"], "branch": $0["branch"], "work": $0["work_id"]] })]
     }
 }
+
+// What the window's buttons do. Each returns {ok, message}.
+extension AppState {
+    private static func answer(_ what: () throws -> String) -> JSON {
+        do { return ["ok": true, "message": J(try what())] } catch { return ["ok": false, "message": J("\(error)")] }
+    }
+
+    public static func setFactory(_ slug: String, _ mode: Factory.Mode) -> JSON {
+        answer {
+            try Factory.set(slug, mode: mode)
+            guard let p = try DB.project(slug) else { return "" }
+            if mode != .off { try Factory.lookSoon(); Factory.autoRound() }
+            return Factory.headline(p) + "."
+        }
+    }
+
+    public static func takeIssue(_ slug: String, _ issue: Int) -> JSON {
+        answer { "Issue #\(issue) is work #\(try Factory.take(slug, issue: issue)) now." + (try Decide.maybeStart()) }
+    }
+
+    /// The look itself takes a few seconds on a thread of its own; the page shows what it found.
+    public static func checkFactory() -> JSON {
+        answer { try Factory.lookSoon(); Factory.autoRound(); return "Looking at GitHub now." }
+    }
+}

@@ -18,6 +18,8 @@ studio new <name> --platforms ios,ipados,macos-appstore --bundle com.example.<na
 studio adopt <repo> "<Name>" --kind app|game        # the studio works in a worktree on branch studio/<slug>
 ```
 
+From GitHub: `studio factory <project> --mode trial`, then label an issue `factory`. The studio opens a pull request for it and asks you before the merge; `studio factory <project>` shows where each one is. See "Factory" in studio/README.md.
+
 What each kind runs:
 - **product:** market research → second opinion → plan → build → verify → independent QA → package → approval gate.
 - **feature:** build → verify → QA. With `"plan": true` in the payload it starts with a plan.
