@@ -59,9 +59,9 @@ public enum Decide {
     }
 
     public static func statusLine() throws -> String {
+        if let why = Config.damage() { return "No work starts: \(why)" }
         let n = try DB.one("SELECT COUNT(*) n FROM work WHERE state='running'")!["n"].int
         if Scheduler.isRunning() { return "The studio is running now (\(n) item(s) in progress)." }
-        if let why = Config.damage() { return "No work starts: \(why)" }
         return "The studio is NOT running: nothing is working in the background. After you choose, it starts by itself if there is work to do."
     }
 
@@ -328,6 +328,9 @@ public enum AppState {
         let max = Config.get("debug_rounds").int, running = w["state"].s == "running"
         let spent = Spans.costLine(id)
         if !spent.isEmpty { parts.append(spent) }
+        if w["state"].s == "paused", (try? Scheduler.hasRun(w) && DB.one("SELECT 1 FROM steps WHERE work_id=? AND state='paused' AND ended IS NULL LIMIT 1", id) != nil) == true {
+            parts.append("its agent still ends this step: change files after that")
+        }
         let rnd = st["debug_round"].int + (running && w["stage"].s == "debug" ? 1 : 0)
         guard rnd > 0 else { return parts.joined(separator: "  ·  ") }
         let qaFix = st["qa_fix_round"].int                       // QA findings have their own rounds, counted apart from failing checks

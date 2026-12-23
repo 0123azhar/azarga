@@ -90,12 +90,20 @@ public enum Experts {
     static let allCaps = ["mcp", "read", "web", "write"]
     public static func specialist(_ name: String) -> Specialist? { specialists.first { $0.name == name } }
 
-    /// Honour pause and cancel between steps.
-    public static func control(_ workId: Int) throws {
+    /// The app of this item, and why its work must not go on now, if so: the owner has stopped it, or no stored setting applies.
+    static func halted(_ workId: Int) throws -> (app: JSON, why: StudioError?) {
         guard let w = try DB.work(workId), let p = try DB.project(w["project"].str) else { throw StudioError.value("unknown work \(workId)") }
-        if w["state"].s == "cancelled" || p["state"].s == "cancelled" { throw StudioError.cancelled }
-        if try DB.kvGet("paused_all").truthy || p["state"].s == "paused" || w["state"].s == "paused" { throw StudioError.paused }
-        try OwnerEdits.goOn(p, work: workId)
+        if w["state"].s == "cancelled" || p["state"].s == "cancelled" { return (p, .cancelled) }
+        let waits = try DB.kvGet("paused_all").truthy || p["state"].s == "paused" || w["state"].s == "paused" || Config.damage() != nil
+        return (p, waits ? .paused : nil)
+    }
+
+    /// Honour pause and cancel between steps. True when the owner had stopped the work, changed files and let it go on since the last step.
+    @discardableResult
+    public static func control(_ workId: Int) throws -> Bool {
+        let (p, why) = try halted(workId)
+        if let why { throw why }
+        return try OwnerEdits.goOn(p, work: workId)
     }
 
     /// Verified successes and attempts for a specialist on a provider: benchmark results plus live verification outcomes.
@@ -348,6 +356,7 @@ public enum Experts {
         var orphan = try DB.one("SELECT * FROM steps WHERE work_id=? AND key=? AND state IN ('running','paused') ORDER BY id DESC", workId, key)
         var tried: [String] = [], signedOut: [String] = [], failures = 0, tier = tier, switchWhy = "", lastFailure: String? = nil
         while true {
+            try control(workId)                                   // also before another agent takes the task over
             guard let w = try DB.work(workId), let p = try DB.project(w["project"].str) else { throw StudioError.value("unknown work \(workId)") }
             let cwd = p["workdir"].s, project = w["project"].s
             // A failed provider call can spend tokens before Studio switches provider or raises the tier.
@@ -441,8 +450,9 @@ public enum Experts {
             let capture = Captures.begin(work: workId, step: stepId, node: node, specialist: s.name, provider: prov, model: r["model"].str)
             spec.capture = capture?.scope
             var res: RunResult
-            do { res = try Providers.get(prov).run(spec) { sid in _ = try? DB.x("UPDATE steps SET session_id=? WHERE id=?", sid, stepId) } }
-            catch { Captures.finish(capture, work: workId, step: stepId, ok: false); Spans.close(span, ok: false, error: "\(error)"); throw error }
+            do {
+                res = try OwnerEdits.turn(p, work: workId) { try Providers.get(prov).run(spec) { sid in _ = try? DB.x("UPDATE steps SET session_id=? WHERE id=?", sid, stepId) } }
+            } catch { Captures.finish(capture, work: workId, step: stepId, ok: false); Spans.close(span, ok: false, error: "\(error)"); throw error }
             Captures.finish(capture, work: workId, step: stepId, ok: res.ok)
             Spans.tools(res.tools, parent: span, work: workId, project: project, provider: prov)
             Spans.retries(res.retries, parent: span, work: workId, project: project, provider: prov)
@@ -488,7 +498,7 @@ public enum Experts {
                 tier = tiers[min((tiers.firstIndex(of: r["tier"].s) ?? 1) + 1, tiers.count - 1)]   // weak model cannot fill the schema: one tier up
                 continue
             }
-            let bad = try OwnerEdits.undo(p, Git.outOfScope(OwnerEdits.changed(p, work: workId), globs), work: workId)
+            let bad = try OwnerEdits.undo(p, Git.outOfScope(OwnerEdits.changed(p, work: workId, asLeft: true), globs), work: workId)
             if !bad.isEmpty {                                     // scoped tools, enforced after the fact for every provider
                 try DB.audit("agent.scope_violation", project: project, work: workId, ref: "step:\(stepId)", ["reverted": J(Array(bad.prefix(20)))])
             }
@@ -498,6 +508,7 @@ public enum Experts {
             Board.record(workId, project: project, node: node, provider: prov, cwd: cwd, data["notes"])
             r["scope_violations"] = J(bad)
             r["session"] = ["provider": J(prov), "specialist": J(s.name), "id": J(res.sessionId), "tier": r["tier"], "model": r["model"]]
+            try control(workId)                                   // stopped meanwhile: the next run goes on with this result
             return (data, r)
         }
     }

@@ -98,7 +98,8 @@ public enum Git {
         if hidden.isEmpty { return now }
         return try index(cwd) { _, git in
             try git(["read-tree", now], nil)
-            try git(["--literal-pathspecs", "add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"], hidden.joined(separator: "\0"))
+            let there = hidden.filter { Files.exists(Files.join(cwd, $0)) }                       // one may have gone away since
+            try git(["--literal-pathspecs", "add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"], there.joined(separator: "\0"))
         }
     }
 

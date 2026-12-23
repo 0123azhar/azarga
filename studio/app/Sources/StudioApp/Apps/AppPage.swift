@@ -245,7 +245,7 @@ struct WorkRow: View {
                     if ["running", "queued"].contains(st) {
                         Button { store.act { AppState.updateWork(id, action: "pause") } } label: { Image(systemName: "pause.fill") }
                             .accessibilityLabel("Pause #\(id)")
-                            .buttonStyle(.borderless).help("Pause: stops the agent now; its session is kept so Resume continues it")
+                            .buttonStyle(.borderless).help("Pause: an agent at work ends its step first, then the work waits. Resume goes on from there")
                     }
                     Button { confirmCancel = true } label: { Image(systemName: "xmark.circle") }
                         .accessibilityLabel("Cancel #\(id)")

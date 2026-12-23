@@ -113,8 +113,12 @@ public final class Scheduler {
         // could take the lease and move the branch under a working agent.
         let stop = DispatchSemaphore(value: 0), every = max(1, Config.get("lease_ttl_s").dbl / 3)
         let beat = Thread {
-            while stop.wait(timeout: .now() + every) == .timedOut {
-                if (try? DB.leaseAcquire("repo:\(project)", "work:\(workId)")) == true { self.didRenewLease?() }
+            var renewed = self.clock()
+            // While the Mac sleeps a wait stands still and the lease runs out: a look at the clock every 2 s renews it soon after.
+            while stop.wait(timeout: .now() + min(every, 2)) == .timedOut {
+                guard self.clock() - renewed >= every, (try? DB.leaseAcquire("repo:\(project)", "work:\(workId)")) == true else { continue }
+                renewed = self.clock()
+                self.didRenewLease?()
             }
         }
         beat.name = "studio-lease-\(workId)"

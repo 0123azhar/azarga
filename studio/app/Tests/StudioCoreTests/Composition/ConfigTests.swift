@@ -12,6 +12,7 @@ final class BugHuntConfigTests: Base {
         try Files.mkdir(Config.home())
         let malformed: [(label: String, text: String)] = [
             ("trailing comma", "{\"notify\": {\"ntfy\": {\"topic\": \"mine\"}},}"),
+            ("emptied, so a provider that was switched off would be on again", ""),
             ("extra closing brace", "{\"products_dir\": \"/Users/me/Apps\", \"web\": {\"search_url\": \"https://s.example/?q=\"}}}"),
         ]
         for c in malformed {

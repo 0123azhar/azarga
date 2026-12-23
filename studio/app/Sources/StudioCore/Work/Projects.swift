@@ -227,7 +227,6 @@ public enum Projects {
         guard states.contains(state) else { throw StudioError.value("state must be one of \(states.joined(separator: ", "))") }
         guard try DB.project(slug) != nil else { throw StudioError.value("unknown app \(slug)") }
         try DB.x("UPDATE projects SET state=?, updated=? WHERE slug=?", state, now(), slug)
-        if state == "paused" { try handOver(DB.q("SELECT * FROM work WHERE project=? AND state='running'", slug)) }
         if state == "cancelled" {
             for w in try DB.q("SELECT id FROM work WHERE project=? AND state NOT IN ('done','failed','cancelled')", slug) { try setWorkState(w["id"].int, "cancel") }
         }
@@ -343,7 +342,6 @@ public enum Projects {
         }
         try DB.workSet(workId, f)
         if action != "resume" {     // the step's session is kept: resuming continues it (Experts.dispatch picks up paused steps)
-            try handOver([w])
             try DB.x("UPDATE steps SET state=? WHERE work_id=? AND state='running'", action == "pause" ? "paused" : "cancelled", workId)
         }
         try DB.audit("work.\(action)", actor: actor, project: w["project"].str, work: workId)
@@ -358,18 +356,8 @@ public enum Projects {
         return newState
     }
 
-    /// The owner has stopped these items. Where a run goes on for a while without an agent, because a check or the index has to end first, what
-    /// changes in the app's folder from now on is the owner's. An agent that is at work ends first (Scheduler.runOne).
-    private static func handOver(_ stopped: [JSON]) throws {
-        for w in stopped where try Scheduler.hasRun(w) {
-            guard try DB.q("SELECT 1 FROM steps WHERE work_id=? AND state='running' LIMIT 1", w["id"]).isEmpty, let p = try DB.project(w["project"].s) else { continue }
-            OwnerEdits.end(p, work: w["id"].int)
-        }
-    }
-
     public static func pauseAll(_ on: Bool = true) throws {
         try DB.kvSet("paused_all", .bool(on))
-        if on { try handOver(DB.q("SELECT * FROM work WHERE state='running'")) }
         try DB.audit(on ? "studio.pause_all" : "studio.resume_all")
     }
 

@@ -10,6 +10,13 @@
 // more (refs/studio-left/<slug>/<item>). When the item goes on, what its agents had changed by then is still theirs to finish or undo,
 // and a file that changed afterwards is the owner's.
 //
+// After the owner has stopped an item, a check or the index can still take minutes to end, and by then they may be back at their files.
+// Only the run knows when an agent works. So it keeps how the last one left the folder (`turn`), and once the owner has stopped the item,
+// as the audit log tells, that is what its agents had changed: at the `end`, and when it may go on before it took notice (`goOn`).
+//
+// The owner can also correct what an agent had left, or commit it. The file is theirs then and never undone, but still what the item is
+// about, so it is checked, committed with their edits if they have not done so, and reviewed (refs/studio-taken/<slug>/<item> until then).
+//
 // A run that was cut off left no such commit, and nothing tells what its agents had changed from what the owner has done since. The
 // studio goes on with all of it and commits it, but never undoes it: `begin` saves how it found the files then
 // (refs/studio-doubt/<slug>/<item>), and an undo goes back to that. What an owner edits while an agent works counts as the agent's. What
@@ -23,7 +30,7 @@ import Foundation
 enum OwnerEdits {
     static let keepUndone = 20, keepItems = 20
     /// For a git command that lists the commits of all refs: these, with those of the restore points, belong to nobody's history.
-    static let hidden = ["studio-start", "studio-left", "studio-doubt", "studio-undone", "studio-restore", "tags/restore"].map { "--exclude=refs/\($0)/*" }
+    static let hidden = ["studio-start", "studio-left", "studio-doubt", "studio-taken", "studio-undone", "studio-restore", "tags/restore"].map { "--exclude=refs/\($0)/*" }
 
     private static func refs(_ p: JSON, _ kind: String) -> String { "refs/studio-\(kind)/\(p["slug"].s)/" }
     /// The item's own ref. The time is part of it because a data restore gives the numbers of newer items out again.
@@ -35,8 +42,9 @@ enum OwnerEdits {
         let found = Git.run(p["workdir"].s, "for-each-ref", "--format=%(objectname) %(parent)", try ref(p, kind, work)).components(separatedBy: " ")
         return found.count > 1 ? (found[0], found[1]) : nil
     }
-    private static func forget(_ p: JSON, _ work: Int, _ kinds: String...) throws {
-        for kind in kinds { Git.run(p["workdir"].s, "update-ref", "-d", try ref(p, kind, work)) }
+    private static let kinds = ["start", "left", "doubt", "taken"]
+    private static func forget(_ p: JSON, _ work: Int, _ some: String...) throws {
+        for kind in some.isEmpty ? kinds : some { Git.run(p["workdir"].s, "update-ref", "-d", try ref(p, kind, work)) }
     }
     private static func files(_ n: Int) -> String { "\(n) file\(n == 1 ? "" : "s")" }
     private static func named(_ paths: [String]) -> String { paths.prefix(5).joined(separator: ", ") + (paths.count > 5 ? " and \(paths.count - 5) more" : "") }
@@ -56,6 +64,25 @@ enum OwnerEdits {
     }
 
     // -------------------------------------------------- one run
+    /// What this process knows about the run of an item, from `begin` to `end`.
+    private struct Run {
+        var agents = 0                                                                            // at work now
+        var left: String?                                                                         // the folder as the last one left it, as a git tree
+        let seen: Int                                                                             // the end of the audit log when the run last looked for a stop
+    }
+    private static var runs: [String: Run] = [:]                                                  // only under `alone`
+    /// Agents of one item can work side by side (research). One's undo must not take files away while git reads the folder for another.
+    private static let alone = NSLock()
+
+    private static func key(_ p: JSON, _ work: Int) throws -> String { p["workdir"].s + ":" + (try ref(p, "start", work)) }
+    private static func lastEntry() throws -> Int { try DB.one("SELECT MAX(seq) n FROM audit")?["n"].int ?? 0 }
+
+    /// Whether the owner has stopped this item, its app or everything since that entry of the audit log. By now it may go on again.
+    private static func stopped(_ p: JSON, _ work: Int, since seen: Int) throws -> Bool {
+        try DB.one("SELECT 1 FROM audit WHERE seq>? AND (event IN ('studio.pause_all','studio.resume_all') OR (project=? AND event IN "
+            + "('project.paused','project.active')) OR (work_id=? AND event IN ('work.pause','work.cancel','work.resume'))) LIMIT 1", seen, p["slug"], work) != nil
+    }
+
     /// The commit that holds what the item starts from, and the tip of the branch, which it follows.
     private static func start(_ p: JSON, _ work: Int) throws -> (commit: String, head: String)? {
         guard let cwd = checkout(p), let saved = try saved(p, "start", work) else { return nil }
@@ -117,9 +144,9 @@ enum OwnerEdits {
         guard let cwd = checkout(p) else { return }
         for (work, _, left) in try halfway(p, cwd) where try DB.work(work)?["state"].s == "cancelled" {
             let before = try safe(p, work)
-            try begin(p, work: work)                                                              // what has changed since its last run is the owner's
+            _ = try alone.withLock { try settle(p, cwd, work, left) }                             // what has changed since its last run is the owner's
             try undo(p, changed(p, work: work), work: work)
-            try forget(p, work, "start", "left", "doubt")
+            try forget(p, work)
             guard let left, let before else { continue }
             // Items that started after it found its edits in the folder. When they undo theirs, those must not come back.
             for other in try halfway(p, cwd) {
@@ -136,22 +163,66 @@ enum OwnerEdits {
     /// Remember what this run starts from. Work does not start on edits that cannot be saved, because it could not spare them.
     static func begin(_ p: JSON, work: Int) throws {
         guard let cwd = checkout(p) else { return }
+        try alone.withLock {
+            let seen = try lastEntry()
+            runs[try key(p, work)] = Run(left: try settle(p, cwd, work, saved(p, "left", work)?.commit), seen: seen)
+        }
+    }
+
+    /// The owner stopped the item and let it go on before its run took notice: what has changed since its last agent ended is theirs.
+    /// Returns whether anything has.
+    static func goOn(_ p: JSON, work: Int) throws -> Bool {
+        guard let cwd = checkout(p) else { return false }
+        return try alone.withLock {
+            let key = try key(p, work), seen = try lastEntry()
+            guard let run = runs[key], run.agents == 0, try stopped(p, work, since: run.seen) else { return false }
+            let now = try settle(p, cwd, work, run.left)
+            runs[key] = Run(left: now, seen: seen)
+            return run.left.map { !Git.differ(cwd, $0, now).isEmpty } ?? true
+        }
+    }
+
+    /// One turn of an agent of this item, or a file that the studio adds itself. What the folder holds when none is under way is what they leave.
+    static func turn<T>(_ p: JSON, work: Int, _ agent: () throws -> T) throws -> T {
+        guard let cwd = checkout(p) else { return try agent() }
+        let key = try key(p, work)
+        alone.withLock { runs[key]?.agents += 1 }
+        defer {
+            alone.withLock {
+                runs[key]?.agents -= 1
+                if runs[key]?.agents == 0 { runs[key]?.left = try? Git.tree(cwd, since: saved(p, "start", work)?.commit) }
+            }
+        }
+        return try agent()
+    }
+
+    /// Tell the item's own unfinished edits from the owner's and save both. `left` is the folder as its agents left it, a commit or a tree, or
+    /// nil after a run that was cut off. Returns the folder as it is now, as a tree.
+    private static func settle(_ p: JSON, _ cwd: String, _ work: Int, _ left: String?) throws -> String {
         if let what = unfinished(cwd) { throw StudioError.blocked("\(what) is not finished in \(cwd), so no work starts there: finish or abort it first") }
         if Git.head(cwd) == "none" { throw StudioError.blocked("the branch in \(cwd) has no commit yet, so no work starts there: commit your files first") }
-        let found: [String], news: Bool, unclear: [String]
+        let now: String, found: [String], news: Bool, unclear: [String]
         do {
-            let earlier = try start(p, work), left = try saved(p, "left", work)?.commit, now = try Git.tree(cwd, since: earlier?.commit)
-            var tree = now, back = now                                                            // what was found, and what an undo goes back to
-            if let earlier {
-                // the agents' unfinished edits: what they had changed, unless somebody has changed it since
-                let theirs = Set(Git.differ(cwd, earlier.commit, left ?? now)).subtracting(left.map { Git.differ(cwd, $0, now) } ?? [])
+            let first = try saved(p, "start", work), earlier = try start(p, work)                 // the second follows the branch
+            now = try Git.tree(cwd, since: earlier?.commit)
+            var tree = now, back = now, taken = false                                             // what was found, and what an undo goes back to
+            if let first, let earlier {
+                let agents = Set(Git.differ(cwd, earlier.commit, left ?? now))
+                let theirs = agents.subtracting(left.map { Git.differ(cwd, $0, now) } ?? [])      // unless somebody has changed it since
                 tree = try Git.tree(cwd, now, theirs, from: earlier.commit)
-                if left != nil, let before = try safe(p, work) { back = try Git.tree(cwd, now, theirs, from: before) }
+                if let left {
+                    if let before = try safe(p, work) { back = try Git.tree(cwd, now, theirs, from: before) }
+                    // Corrected or committed by the owner, but not thrown away: neither as the item found it nor as it was committed then.
+                    let kept = Set(Git.differ(cwd, first.commit, now)).intersection(Git.differ(cwd, first.head, now))
+                    taken = !kept.intersection(Git.differ(cwd, first.commit, left)).isSubset(of: theirs)
+                }
             }
             found = Git.differ(cwd, "HEAD", tree)
-            news = earlier.map { !Set(Git.differ(cwd, $0.commit, tree)).isDisjoint(with: found) } ?? !found.isEmpty
+            let fresh = earlier.map { Set(Git.differ(cwd, $0.commit, tree)) } ?? Set(found)
+            news = !fresh.isDisjoint(with: found)
             unclear = left == nil ? Git.differ(cwd, tree, back) : []
             _ = try save(p, work, tree)
+            if taken, let first, try saved(p, "taken", work) == nil { try Git.check(cwd, "update-ref", ref(p, "taken", work), first.commit) }
             if back == tree { try forget(p, work, "doubt") } else { try doubt(p, work, back) }
             try forget(p, work, "left")
         } catch { throw StudioError.blocked("the uncommitted files in \(cwd) cannot be saved, so no work starts there: \(error)") }
@@ -161,32 +232,28 @@ enum OwnerEdits {
         if !unclear.isEmpty {
             Activity.append(work, "⚠︎ the last run was cut off, and nothing tells its changes to \(named(unclear)) from yours: they stay, even if this work is given up")
         }
+        return now
     }
 
-    /// The run is over, or its owner has stopped it and no agent works any more. An item that stopped half-way goes on later, so save what it
-    /// leaves. One whose workflow has ended needs nothing more from here: what is not committed by then is the owner's to judge.
+    /// The run is over. An item that stopped half-way goes on later, so save what it leaves: the folder as it is now or, when its owner has
+    /// stopped it, as its last agent left it. One whose workflow has ended needs nothing more from here: what is not committed by then is the
+    /// owner's to judge.
     static func end(_ p: JSON, work: Int) {
+        let run = alone.withLock { (try? key(p, work)).flatMap { runs.removeValue(forKey: $0) } }
         guard let cwd = checkout(p), let start = (try? saved(p, "start", work)) ?? nil, let left = try? ref(p, "left", work) else { return }
         if let next = ((try? DB.one("SELECT next FROM wf WHERE work_id=?", work)) ?? nil)?["next"].s, next.isEmpty {
-            try? forget(p, work, "start", "left", "doubt")
-        } else if !Git.run(cwd, "for-each-ref", left).isEmpty {
-            return                                                                                // stopped before its end: what has changed since is the owner's
-        } else if let tree = try? Git.tree(cwd, since: start.commit), let now = try? Git.snapshot(cwd, "studio work #\(work): what its last run left", tree) {
-            Git.run(cwd, "update-ref", left, now)
-            for kind in ["start", "left", "doubt"] { prune(cwd, refs(p, kind), keepItems) }       // some items never go on
+            try? forget(p, work)
+            return
+        }
+        let now = try? Git.tree(cwd, since: start.commit)                                         // before the look for a stop: nothing in it can follow one
+        let stop = (try? Experts.halted(work).why != nil || stopped(p, work, since: run?.seen ?? 0)) ?? true
+        if let tree = stop ? run?.left ?? now : now, let kept = try? Git.snapshot(cwd, "studio work #\(work): what its last run left", tree) {
+            Git.run(cwd, "update-ref", left, kept)
+            for kind in kinds { prune(cwd, refs(p, kind), keepItems) }       // some items never go on
         } else {                                                                                  // in doubt it is the owner's: that is never undone
             try? forget(p, work, "start", "doubt")
             Activity.append(work, "⚠︎ what this run left in \(cwd) cannot be saved, so from now on it counts as yours")
         }
-    }
-
-    /// Agents of one item can work side by side (research). One's undo must not take files away while git reads the folder for another.
-    private static let alone = NSLock()
-
-    /// The owner stopped the item and let it go on before its run took notice: what has changed in between is theirs.
-    static func goOn(_ p: JSON, work: Int) throws {
-        guard checkout(p) != nil else { return }
-        try alone.withLock { if try saved(p, "left", work) != nil { try begin(p, work: work) } }
     }
 
     /// The studio has committed. What an agent does from here on is a change to that, also when it takes the committed one back.
@@ -202,12 +269,24 @@ enum OwnerEdits {
     }
 
     // -------------------------------------------------- an agent's changes
-    /// The files that the item's agents have changed and that are not committed.
-    static func changed(_ p: JSON, work: Int) throws -> [String] {
+    /// The commit that a step's changes follow, where their review starts: the tip of the branch or, when the owner has committed what an
+    /// agent of the item had left, the tip before that.
+    static func base(_ p: JSON, work: Int) throws -> String {
+        try checkout(p) == nil ? "" : saved(p, "taken", work)?.head ?? Git.run(p["workdir"].s, "rev-parse", "HEAD")
+    }
+
+    /// Whether there is something of this item to check and commit. What the owner has corrected or committed of it counts too.
+    static func pending(_ p: JSON, work: Int) throws -> Bool {
+        try checkout(p) != nil && saved(p, "taken", work) != nil || !changed(p, work: work).isEmpty
+    }
+
+    /// The files that the item's agents have changed and that are not committed: by now or, `asLeft`, when the last of them had ended.
+    static func changed(_ p: JSON, work: Int, asLeft: Bool = false) throws -> [String] {
         guard let cwd = checkout(p) else { return [] }
         return try alone.withLock {
             guard let start = try start(p, work) else { return Git.changed(cwd) }                 // a run without the scheduler, such as a benchmark's
-            return Git.differ(cwd, start.commit, try Git.tree(cwd, since: start.commit))
+            let run = asLeft ? runs[try key(p, work)] : nil, left = run?.agents == 0 ? run?.left : nil
+            return Git.differ(cwd, start.commit, try left ?? Git.tree(cwd, since: start.commit))
         }
     }
 
@@ -228,23 +307,26 @@ enum OwnerEdits {
         } catch { throw StudioError.blocked("unfinished changes to \(files(paths.count)) stay in \(cwd): they cannot be saved, so they were not undone: \(error)") }
         prune(cwd, refs(p, "undone"), keepUndone)
         Git.revert(cwd, changed, to: back)
+        if let key = try? key(p, work), let left = runs[key]?.left { runs[key]?.left = try? Git.tree(cwd, left, Set(changed), from: back) }
         Activity.append(work, "↩︎ undid the changes to \(named(changed)) (still in commit \(short(kept)))")
         return changed
     }
 
     // -------------------------------------------------- the studio's commits
     /// Give what the work found a commit of its own, now that the studio is about to make one. The files stay as they are.
-    /// Returns the new commit and the one it follows, or nil when there is nothing to commit.
-    static func commit(_ p: JSON, work: Int) throws -> (commit: String, head: String)? {
+    /// Returns the new commit, the one it follows and whether it holds something of the item's too, which the owner has corrected (or nil when
+    /// there is nothing to commit).
+    static func commit(_ p: JSON, work: Int) throws -> (commit: String, head: String, taken: Bool)? {
         guard let cwd = checkout(p), let start = try start(p, work) else { return nil }
         let hidden = Set(Git.hidden(cwd, start.commit, now: try Git.tree(cwd)))                    // git ignores these by now, so nobody wants them committed
         let commit = hidden.isEmpty ? start.commit : try found(p, work, Git.tree(cwd, start.commit, hidden, from: start.head))
-        guard !Git.differ(cwd, start.head, commit).isEmpty else { return nil }
+        guard !Git.differ(cwd, start.head, commit).isEmpty else { try forget(p, work, "taken"); return nil }
         let back = try saved(p, "doubt", work) == nil ? nil : safe(p, work)
         try Git.check(cwd, "reset", "-q", "--mixed", commit)
         if let back { try doubt(p, work, back) }                                                  // follows the branch: it is not committed yet
         try DB.audit("git.found_changes", project: p["slug"].str, work: work, ref: String(short(commit)))
         Activity.append(work, "→ what was not committed before is now commit \(short(commit)); the studio's changes follow in their own")
-        return (commit, start.head)
+        defer { try? forget(p, work, "taken") }
+        return (commit, start.head, try saved(p, "taken", work) != nil)
     }
 }

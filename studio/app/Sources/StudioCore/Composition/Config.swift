@@ -66,14 +66,14 @@ public enum Config {
 
     public static func get(_ path: String) -> JSON { load().at(path) }
 
-    /// Set when config.json cannot be read or holds something that is not JSON, such as a comma too many after an edit by hand. No stored setting
+    /// Set when config.json cannot be read or is not JSON: a comma too many after an edit by hand, or empty after a full disk. No stored setting
     /// applies then, also none that switched a provider or remote approvals off, so no work starts.
     static func damage() -> String? {
         let f = Files.join(home(), "config.json")
         guard let text = Files.read(f) else {
             return Files.exists(f) ? "\(f) cannot be read, so every setting has its default value and none can be changed. Correct its permissions." : nil
         }
-        guard !text.trimmed.isEmpty, JSON.parse(text) == nil else { return nil }
+        guard JSON.parse(text) == nil else { return nil }
         return "\(f) is not valid JSON, so every setting has its default value and none can be changed. Correct the file by hand."
     }
 

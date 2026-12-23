@@ -10,7 +10,7 @@ final class OwnerEditsTests: WorkflowBase {
     func subjects() -> [String] { Git.run(repo, "log", "--format=%s").lines }
     func write(_ path: String, _ text: String) throws { try Files.write(Files.join(repo, path), text) }
     /// What the studio remembers of items that have stopped half-way.
-    func refs() -> [String] { Git.run(repo, "for-each-ref", "--format=%(refname)", "refs/studio-start", "refs/studio-left", "refs/studio-doubt").lines }
+    func refs() -> [String] { Git.run(repo, "for-each-ref", "--format=%(refname)", "refs/studio-start", "refs/studio-left", "refs/studio-doubt", "refs/studio-taken").lines }
     func state(_ w: Int) throws -> JSON { JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", w)?["state"].str) ?? [:] }
 
     /// An app made with `studio new` is worked on in the owner's own folder. They have changed a file, added one and deleted one.
@@ -326,10 +326,12 @@ final class OwnerEditsTests: WorkflowBase {
         // cancelled while its agent runs
         let w1 = try Projects.enqueue(slug, "feature", "One")
         try run { [self] in
-            try Files.write(Files.join(repo, "App/Half.swift"), "agent\n"); try Files.write(Files.join(repo, "NOTES.md"), "agent\n")
-            XCTAssertEqual(try Projects.setWorkState(w1, "cancel"), "cancelled")
-            XCTAssertNotNil(file("App/Half.swift"), "not under a running agent")
-            throw StudioError.cancelled
+            try OwnerEdits.turn(p, work: w1) {
+                try Files.write(Files.join(repo, "App/Half.swift"), "agent\n"); try Files.write(Files.join(repo, "NOTES.md"), "agent\n")
+                XCTAssertEqual(try Projects.setWorkState(w1, "cancel"), "cancelled")
+                XCTAssertNotNil(file("App/Half.swift"), "not under a running agent")
+                throw StudioError.cancelled
+            }
         }
         assertOwnersFilesStand()
         XCTAssertEqual(Set(Git.changed(repo)), before)
