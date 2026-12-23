@@ -16,7 +16,7 @@ extension Workflow {
     /// Allowed next steps per step ("" = finish). A step that names any other step stops the run instead of taking a wrong path.
     /// The owner can start a run at any step: one that lacks what an earlier step makes goes back to that step.
     public static var routes: [String: Set<String>] = [
-        "research": ["decide"], "decide": ["plan", "", "research"], "plan": ["build"], "quick_fix": ["quick_fix", "build", "qa", ""], "build": ["verify"], "verify": ["qa", "debug", "give_up"],
+        "research": ["decide"], "decide": ["plan", "", "research"], "plan": ["build"], "quick_fix": ["quick_fix", "build", "qa", ""], "build": ["verify"], "verify": ["qa", "debug", "give_up", ""],
         "debug": ["verify", "qa_unresolved", "give_up"], "give_up": [""], "qa": ["acceptance_gate", "debug", "qa_unresolved"],
         "acceptance_gate": ["package", "", "device", "audit", "debug", "qa_unresolved"], "device": ["acceptance_gate", "debug", "qa_unresolved"],
         "audit": ["acceptance_gate", "debug", "qa_unresolved"], "qa_unresolved": ["package", ""],

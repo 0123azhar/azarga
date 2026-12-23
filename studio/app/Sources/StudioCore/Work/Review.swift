@@ -1,0 +1,59 @@
+// What the independent review gets to read: the whole change once, and after a correction only what is new. Whoever reviews hears what earlier
+// reviews of the item have found, so that a finding ends with an answer and not with another opinion. `Workflow.qa` runs it.
+@_spi(Internal) import SwilChainCore
+import Foundation
+
+extension Workflow {
+    /// What a review of this item has found and nothing has answered since. The checks and the proof gate speak for themselves: they run again.
+    static func doubts(_ s: JSON) -> [JSON] {
+        var said = Set<String>()
+        let now = s["proof_failure"].truthy || s["qa"]["passed"] != .bool(false) ? [] : s["qa"]["findings"].arr
+        return (now + s["qa"]["doubts"].arr).filter { said.insert(Verification.norm($0["title"].s)).inserted }
+    }
+
+    /// What a full review reads. That of a reopened item also looks at code that its change does not touch, but not at the changes of all the items
+    /// that have come after it on the same branch.
+    static func whatToReview(_ s: JSON, _ open: [JSON]) -> String {
+        let base = s["base"].s, again = s["reopened"].truthy, end = again ? firstNonEmpty(tip(s), "HEAD") : "HEAD"
+        return (again && base.isEmpty ? "" : "Review the change, not the repo: start with `git diff \(base.isEmpty ? "HEAD~1" : base)..\(end)` (stat first, then the hunks you need)\(again ? "" : " and read only code it touches"). ")
+            + (again ? "This item was reopened for a fresh check: judge the acceptance criteria against the code as it is now (locate it with rg, read only what the criteria need). " : "")
+            + (open.isEmpty ? "" : "An earlier review of this item found what follows. Look at each point in the code and say whether it still holds. One that does is a finding of yours, "
+                + "at its severity:\n" + lines(open) + "\n")
+    }
+    private static func lines(_ findings: [JSON]) -> String {
+        findings.prefix(8).map { "- \($0["severity"].s) \($0["title"].s.cut(160))" + ($0["file"].s.isEmpty ? "" : " (\($0["file"].s))") }.joined(separator: "\n")
+    }
+
+    /// Lines and files changed between two commits (numstat; binary files count as one line).
+    static func diffSize(_ cwd: String, _ from: String, _ to: String) -> (lines: Int, files: Int) {
+        let rows = Git.run(cwd, "diff", "--numstat", "\(from)..\(to)").lines.filter { !$0.trimmed.isEmpty }
+        return (rows.reduce(0) { n, l in let c = l.split(separator: "\t"); return n + (Int(c.first ?? "") ?? 1) + (c.count > 1 ? Int(c[1]) ?? 0 : 0) }, rows.count)
+    }
+
+    /// QA model choice. The first QA (or one after the owner reopened the item) is a full review at the routed tier (one up for
+    /// high risk). Every later QA is a re-check: only the diff since the last report plus its open findings, at qa.recheck_tier
+    /// (default standard: sonnet/medium on Claude) and never bumped for risk. Work 23 ran six full top-tier QAs (opus/high, ~45k fresh each).
+    static func qaRoute(prior: JSON, diff: (lines: Int, files: Int)) -> (recheck: Bool, tier: String?, why: String) {
+        guard !prior["commit"].s.isEmpty, !prior["passed"].isNull else { return (false, nil, "first review of this change") }
+        guard diff.files > 0 else { return (false, nil, "full review: nothing to diff against the last report") }
+        let tier = Config.get("qa")["recheck_tier"].str ?? "standard"
+        return (true, tier, "re-check of \(diff.lines) lines in \(diff.files) file(s) since the last QA report, at the \(tier) tier")
+    }
+
+    /// Prompt for a re-check: the earlier report, and only the diff since it.
+    static func recheckPrompt(_ prior: JSON, since: String, acc: [String]) -> String {
+        let open = prior["findings"].arr + prior["doubts"].arr
+        let checks = prior["acceptance_checks"].arr.prefix(12).map { c in
+            "- \(c["criterion"].s.cut(100)): \(c["passed"].truthy ? "passed" : "not passed") [\(c["method"].s)] \(c["evidence"].s.cut(160))"
+        }
+        return "RE-CHECK. QA already reviewed this work at \(prior["commit"].s.cut(10)) and its report stands except where the fix since then changes it. "
+            + "Review only `git diff \(since.cut(12))..HEAD`; do not re-read the rest of the change.\nEarlier open findings:\n"
+            + (open.isEmpty ? "- none" : lines(open)) + "\n"
+            + "Earlier acceptance checks:\n" + (checks.isEmpty ? "- none\n" : checks.joined(separator: "\n") + "\n")
+            + "Say for each earlier finding whether the diff fixes it; report only new defects the diff introduces. The studio's build and tests "
+            + "already passed at this commit: do not rerun the full suite; run only a test that covers the diff when it needs fresh evidence. "
+            + "Re-check with fresh evidence only the acceptance criteria this diff can affect; copy every other check from the earlier report unchanged, "
+            + "its evidence prefixed 'carried from QA at \(prior["commit"].s.cut(10)):'. A simulator is not real-device evidence. Mark each finding kind "
+            + "defect or proof-gap, and explains_report when it alone could cause the reported problem."
+    }
+}

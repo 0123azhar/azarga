@@ -37,6 +37,7 @@ Real work runs through the Claude Code or Codex command line that you sign in to
    ```
    `doctor` makes no provider calls. It checks that `claude`, `codex` and `git` are on your `PATH`, that Studio's audit chain is intact and that Studio can use the folder of every active app, and it lists your providers, notification channels, sandbox state and Studio home. VS Code's `code` command and the GitHub CLI are reported but optional. It ends with `OK` only when all of that is fine. If you installed only one agent CLI, it marks the other `MISSING` and ends with `FAIL`. It does not check sign-in, so an installed but signed-out CLI still counts as found.
 4. Create an app from **Home**, or run `studio new <Name> --parent ~/Developer`. Studio asks before every upload or release.
+5. Optional: let it work through your GitHub issues. Turn on the **Factory** on the app's page and label an issue `factory`; it comes back as a pull request ([how it works](studio/README.md#factory-from-ticket-to-merged-pull-request)).
 
 Optional: run `studio/app/embed_model.sh` once for semantic search. It downloads an MIT-licensed embedding model (see [NOTICE.md](NOTICE.md)).
 
@@ -131,4 +132,4 @@ After changing this repo, run `/plugin marketplace update game-producer` in Clau
 Godot 4: free, uses text scenes (cheap for agents to read and edit), and exports from the command line to Windows, Linux, macOS and iOS. You can use another engine with `--engine <name>`, then add build scripts for it with `/game-studio:forge-tool`.
 
 ## Developing this toolkit
-See [AGENTS.md](AGENTS.md). It covers the rules for working on this repo and the projects it draws inspiration from.
+See [CONTRIBUTING.md](CONTRIBUTING.md). It covers setting up a checkout, running the checks and sending a change.

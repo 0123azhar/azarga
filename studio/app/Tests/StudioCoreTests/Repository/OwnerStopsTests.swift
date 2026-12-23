@@ -356,13 +356,13 @@ final class OwnerStopsTests: WorkflowBase {
         try Projects.setWorkState(a, "resume")
         try Scheduler(maxParallel: 1).drain()
         XCTAssertTrue(try XCTUnwrap(DB.work(a))["blocker"].s.hasPrefix("verification needed"), Activity.tail(a))
-        XCTAssertEqual([checks(), try qa(a)], [2, 1], Activity.tail(a))
+        XCTAssertEqual([checks(), try qa(a)], [3, 1], Activity.tail(a))                       // the third with QA's test
 
         try write(path, "tuned by the owner\n"); checkedGit(repo, "commit", "-qm", "owner: tuned", path)
         try Workflow.ownerVerification(a, passed: true, actor: "owner")
         try Scheduler(maxParallel: 1).drain()
         XCTAssertEqual(try DB.work(a)?["state"].s, "done", Activity.tail(a))
-        XCTAssertEqual([checks(), try qa(a)], [2, 1], Activity.tail(a))
+        XCTAssertEqual([checks(), try qa(a)], [3, 1], Activity.tail(a))
     }
 
     // The studio writes some files itself. When a stop came before their commit, it wrote them again, over what the owner had corrected.
@@ -442,7 +442,7 @@ final class OwnerStopsTests: WorkflowBase {
         try Projects.setWorkState(a, "resume")
         try Scheduler(maxParallel: 1).drain()
         try assertThrough(a, "notes")
-        XCTAssertEqual([checks(), try ran(a, "qa")], [1, 1], Activity.tail(a))
+        XCTAssertEqual([checks(), try ran(a, "qa")], [2, 1], Activity.tail(a))                 // the second with QA's test
         XCTAssertEqual(file("NOTES.md"), "three hours of writing\n")
 
         for changesNothing in [true, false] {
@@ -518,7 +518,8 @@ final class OwnerStopsTests: WorkflowBase {
         XCTAssertEqual(try ran(w, "debug"), 2, Activity.tail(w))
     }
 
-    // A stop at every agent in turn, with nothing edited and the state as an older version has saved it: no agent and no check runs twice.
+    // A stop at every agent in turn, with nothing edited and the state as an older version has saved it: no agent runs twice, and the checks run
+    // once for the change and once with the test that QA has added.
     func testAPlainPauseRepeatsNoWork() throws {
         try Config.set("research_parallel", 1)
         for (kind, more, nodes) in [("feature", ["plan": true, "acceptance": ["The timer counts down"]] as JSON, ["plan", "build", "qa"]),
@@ -540,7 +541,7 @@ final class OwnerStopsTests: WorkflowBase {
             }
             try Scheduler(maxParallel: 1).drain()
             for node in nodes { XCTAssertEqual(try ran(w, node), 1, "\(kind) \(node): \(Activity.tail(w))") }
-            XCTAssertEqual(checks(), kind == "release" ? 0 : 1, "\(kind): \(Activity.tail(w))")
+            XCTAssertEqual(checks(), kind == "release" ? 0 : 2, "\(kind): \(Activity.tail(w))")
             if kind != "release" { XCTAssertEqual([source, test].map { commits(of: $0).count }, [1, 1]) }
         }
     }

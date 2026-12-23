@@ -20,6 +20,7 @@ public enum Verification {
 
     static func text(_ w: JSON) -> String {
         let p = w["payload"]
+        if p["by"].s == "factory" { return w["title"].s }                       // the issues of one repository share the words of its template
         return ([w["title"].s, p["instructions"].s, p["details"].s, p["idea"].s] + p["acceptance"].strings).joined(separator: " ")
     }
 
@@ -32,10 +33,10 @@ public enum Verification {
 
     /// Earlier work about the same symptom. This is deterministic and free: no embedding or agent call.
     public static func similar(_ workId: Int, limit: Int = 5) -> [JSON] {
-        guard let cur = try? DB.work(workId) else { return [] }
+        guard let cur = try? DB.work(workId), cur["payload"]["delivery"].isNull else { return [] }     // a correction repeats nothing
         let mine = terms(text(cur))
         guard !mine.isEmpty else { return [] }
-        let rows = (try? DB.q("SELECT * FROM work WHERE project=? AND id<? AND kind IN ('feature','fix') ORDER BY id DESC LIMIT 40",
+        let rows = (try? DB.q("SELECT * FROM work WHERE project=? AND id<? AND kind IN ('feature','fix') AND payload NOT LIKE '%\"delivery\":%' ORDER BY id DESC LIMIT 40",
                               cur["project"], workId)) ?? []
         return Array(rows.filter { row in
             var old = row
@@ -55,12 +56,12 @@ public enum Verification {
     /// the files this fix changed. A repeat means the earlier fix did not hold: pilot app #15–#22 closed the same alarm symptom six
     /// times on simulator proof while a repeating notification left by the first build kept firing. [{id, title, root_cause, files}]
     public static func repeats(_ workId: Int, files: [String] = []) -> [JSON] {
-        guard let cur = try? DB.work(workId), ["fix", "feature"].contains(cur["kind"].s) else { return [] }
+        guard let cur = try? DB.work(workId), ["fix", "feature"].contains(cur["kind"].s), cur["payload"]["delivery"].isNull else { return [] }
         var rows = similar(workId, limit: 8).filter { $0["state"].s == "done" }
         let mine = Set(files)
         if cur["kind"].s == "fix", !mine.isEmpty {
             let seen = Set(rows.map { $0["id"].int })
-            for r in (try? DB.q("SELECT * FROM work WHERE project=? AND id<? AND state='done' AND kind='fix' ORDER BY id DESC LIMIT 20",
+            for r in (try? DB.q("SELECT * FROM work WHERE project=? AND id<? AND state='done' AND kind='fix' AND payload NOT LIKE '%\"delivery\":%' ORDER BY id DESC LIMIT 20",
                                 cur["project"], workId)) ?? [] where !seen.contains(r["id"].int) {
                 if Double(filesChanged(r["id"].int).intersection(mine).count) >= Double(mine.count) / 2 { rows.append(r) }
             }

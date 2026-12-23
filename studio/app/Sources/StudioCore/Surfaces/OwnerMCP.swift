@@ -336,6 +336,18 @@ public final class OwnerMCP {
                 let (changed, what, lines) = try Sync.run(slug, m)
                 return fmt(changed || what.contains("up to date"), what, lines.isEmpty ? nil : J(lines))
             },
+            .init(name: "factory", desc: "GitHub issues with the app's label become pull requests. Shows the app's items, their pull requests and the issues that wait. mode: off or trial (the owner merges each pull request); only the owner sets auto, on the Mac. take: start one issue by its number, for example one without the label or to try one again: only when the owner asks for it. One that waits because its author is not on the team is the owner's to read and to take, on the Mac.",
+                  params: [s("app"), s("mode", required: false), i("take", 1...Int(Int32.max), required: false)]) { [unowned self] a in
+                let slug = a["app"].s
+                if let m = a["mode"].str, !m.isEmpty {
+                    guard let mode = Factory.Mode(rawValue: m) else { throw StudioError.value("mode must be off or trial") }
+                    guard mode != .auto else { return fmt(false, "only the owner turns on auto, which merges without asking: on the app's page, or with `studio factory \(slug) --mode auto` on the Mac", nil) }
+                    try Factory.set(slug, mode: mode, actor: actor)
+                }
+                if let n = a["take"].optInt { try Factory.take(slug, issue: n, actor: actor, strangers: false) }
+                guard let p = try DB.project(slug) else { throw StudioError.value("unknown app \(slug)") }
+                return fmt(true, Factory.headline(p), try Factory.view(p))
+            },
             .init(name: "restore_point", desc: "Guard rail before risky changes: action save (app = adopted app slug; saves its repo incl. uncommitted files, the installed studio app and studio data) or list. Restoring is done on the Mac only (`studio restore back NAME`).",
                   params: [s("action"), s("app", required: false), s("note", required: false)]) { a in
                 if a["action"].s == "list" {

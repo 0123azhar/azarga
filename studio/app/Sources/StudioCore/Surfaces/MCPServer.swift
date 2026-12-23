@@ -562,7 +562,7 @@ public final class MCPServer {
     static func content(_ text: String, _ image: String) -> [JSON] { MCPToolServer.content(text, image, onImage: Privacy.used) }
 
     static let openWorld: Set<String> = ["web_search", "web_fetch", "xcode_DocumentationSearch", "xcode_GetTopCrashIssues", "xcode_GetCrashIssueLogs",
-                                         "xcode_GetTopFieldPerformanceIssues", "xcode_GetFieldPerformanceIssueLogs"]
+                                         "xcode_GetTopFieldPerformanceIssues", "xcode_GetFieldPerformanceIssueLogs", "factory"]
     static func hints(_ name: String) -> ToolHints {
         ToolHints(readOnly: readOnly.contains(name), destructive: destructive.contains(name), openWorld: openWorld.contains(name))
     }

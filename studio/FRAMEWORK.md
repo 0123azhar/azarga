@@ -5,7 +5,7 @@ LangChain style (LLM, agent backends, tools, MCP, RAG, memory, tracing, graphs, 
 piece sits behind a protocol so it can be swapped. StudioCore keeps everything studio-specific and becomes the framework's first user.
 
 **The migration is complete (step 14c).** SwilChain is the public repo `0123azhar/swilchain-public` (package identity `swilchain-public`); Studio pins its release in
-`studio/app/Package.resolved`. Framework work now happens in that repo (its `AGENTS.md` carries the framework rules).
+`studio/app/Package.resolved`. Framework work now happens in that repo.
 Use the [step checklist](#step-checklist) for prompt numbers and scope. Earlier branch names retain their historical numbers.
 This file is a developer document. It is not a manual, so it never goes into `docs/studio/` or the app bundle.
 
@@ -550,6 +550,9 @@ update the next-step pointer at the top and commit on its branch. Preserve the g
     `0.4.2` (2026-12-23): fixes only, no API change. Studio gets file tools that refuse links which hide where they lead, a cancel
     that ends all a provider's CLI has started, arguments and file names with letters outside ASCII, keyword search in any script,
     and captures that say when a count is unknown. Built with Xcode 27.3 only. Studio pins `exact: "0.4.2"`.
+    `0.4.3` (2026-12-23): fixes only, no API change. Studio gets private keys and long tokens that are hidden to their end, also in
+    terminal output, a file search that stays in the app's folder and finds what its path and glob name, and Claude runs that broke
+    off counted as failed. Built with Xcode 27.3 only. Studio pins `exact: "0.4.3"`.
 
 ### Historical implementation notes
 

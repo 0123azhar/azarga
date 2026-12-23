@@ -14,7 +14,7 @@ public enum Decide {
     public static let failsPrefix = "❌  Fails: "
     /// Test hooks.
     public static var starter: () -> Void = { Decide.startScheduler() }
-    public static var opener: (String) -> Void = { Sh.run(["open", "-t", $0], timeout: 20) }
+    public static var opener: (String) -> Void = { Sh.run(["open"] + ($0.hasPrefix("https://") ? [] : ["-t"]) + [$0], timeout: 20) }
 
     static let askScript = "on run argv\nset opts to items 3 thru -1 of argv\ntell application \"System Events\" to activate\n"
         + "tell application \"System Events\" to set r to choose from list opts with title (item 1 of argv) with prompt (item 2 of argv) "
@@ -68,19 +68,23 @@ public enum Decide {
     /// Waiting work that needs an owner decision: [{work, approval, text, options}].
     public static func items() throws -> [JSON] {
         var out: [JSON] = []
+        func ask(_ w: JSON, _ a: JSON) {
+            let sum = a["summary"].s
+            let text = ["\(w["pname"].s)  ·  work #\(w["id"].int): \(w["title"].s.cut(80))",
+                        "THE STUDIO ASKS:  may I \(sum.isEmpty ? a["action"].s : sum.prefix(1).lowercased() + sum.dropFirst())?",
+                        a["recommended"].truthy ? "Recommended:  \(a["recommended"].s)" : "",
+                        a["defer_consequence"].truthy ? "If you decide later:  \(a["defer_consequence"].s)" : ""].filter { !$0.isEmpty }
+            let hasEvidence = !(JSON.parse(a["evidence"].str) ?? []).arr.isEmpty
+            out.append(["work": w, "approval": a, "text": J(text.joined(separator: "\n\n")),
+                        "options": J([approve, deny] + (hasEvidence ? [evidence] : []) + [later])])
+        }
         for w in try DB.q("SELECT w.*, p.name pname FROM work w JOIN projects p ON p.slug=w.project WHERE p.state='active' AND w.state IN "
             + "('waiting_approval','blocked','failed') ORDER BY w.id") {
             let head = "\(w["pname"].s)  ·  work #\(w["id"].int): \(w["title"].s.cut(80))"
             let a = w["state"].s == "waiting_approval"
                 ? try DB.one("SELECT * FROM approvals WHERE id=? AND state='pending'", w["blocker"].s.replacingOccurrences(of: "approval ", with: "")) : nil
             if let a = a {
-                let sum = a["summary"].s
-                let text = [head, "THE STUDIO ASKS:  may I \(sum.isEmpty ? a["action"].s : sum.prefix(1).lowercased() + sum.dropFirst())?",
-                            a["recommended"].truthy ? "Recommended:  \(a["recommended"].s)" : "",
-                            a["defer_consequence"].truthy ? "If you decide later:  \(a["defer_consequence"].s)" : ""].filter { !$0.isEmpty }
-                let hasEvidence = !(JSON.parse(a["evidence"].str) ?? []).arr.isEmpty
-                out.append(["work": w, "approval": a, "text": J(text.joined(separator: "\n\n")),
-                            "options": J([approve, deny] + (hasEvidence ? [evidence] : []) + [later])])
+                ask(w, a)
             } else if ["blocked", "failed"].contains(w["state"].s) {
                 var text = [head, "THE STUDIO IS STUCK (\(w["state"].s)):  \(firstNonEmpty(w["blocker"].s, w["last_result"].s, "no reason recorded").cut(400))",
                             w["next_action"].truthy ? "What it needs:  \(w["next_action"].s.cut(300))" : ""].filter { !$0.isEmpty }
@@ -103,6 +107,9 @@ public enum Decide {
                 }
                 out.append(["work": w, "approval": nil, "text": J(text.joined(separator: "\n\n")), "options": J(options)])
             }
+        }
+        for a in try Factory.asked() {                     // the work is done; its pull request waits for a yes
+            if let w = try DB.one("SELECT w.*, p.name pname FROM work w JOIN projects p ON p.slug=w.project WHERE p.state='active' AND w.id=?", a["work_id"]) { ask(w, a) }
         }
         return out
     }
@@ -130,6 +137,7 @@ public enum Decide {
             do {
                 let r = try Approvals.respond(code, choice == approve ? "approve" : "deny", user, channel: channel)
                 try DB.audit("approval.via_dialog", actor: user, project: w["project"].str, work: wid, ref: a["id"].str, ["state": r["state"]])
+                if a["action"].s == Factory.action { try Factory.lookSoon() }
                 return "\(name): \(r["state"].s)"
             } catch StudioError.approval(let e) {
                 return "\(name): not recorded (\(e))"
@@ -448,7 +456,7 @@ public enum AppState {
                         "repo": p["repo"], "adopted": .bool(Sync.adopted(p)), "trouble": trouble,
                         "choices": .array(Projects.apple.map { ["family": J($0), "name": J(platformNames[$0]!), "on": .bool(fams.contains($0))] }),
                         "building": J(plats.isEmpty ? "No platforms set" : "Building for: " + plats.map { $0["name"].s }.joined(separator: ", ")),
-                        "pipeline": .array(cur.map(pipeline) ?? []), "platforms": .array(plats), "repos": repos(p), "sync": { var y = syncInfo(p); y["in_progress"] = .bool(work.contains { !["done", "cancelled"].contains($0["state"].s) }); return y }(), "git_checked": J(gitCheckedAt()),
+                        "pipeline": .array(cur.map(pipeline) ?? []), "platforms": .array(plats), "repos": repos(p), "factory": try Factory.view(p), "sync": { var y = syncInfo(p); y["in_progress"] = .bool(work.contains { !["done", "cancelled"].contains($0["state"].s) }); return y }(), "git_checked": J(gitCheckedAt()),
                         "work": .array(work.map { w in
                             let pl = JSON.parse(w["payload"].str) ?? [:]
                             let steps = (try? DB.q("SELECT role,provider,model,effort,tokens FROM steps WHERE work_id=? ORDER BY id", w["id"])) ?? []

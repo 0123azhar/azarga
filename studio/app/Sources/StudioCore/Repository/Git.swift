@@ -14,6 +14,21 @@ public enum Git {
         if !r.ok { throw StudioError.runtime("git \(args.joined(separator: " ")): \(r.err.trimmed.cut(300))") }
     }
 
+    /// What a git command prints. It throws when the command fails, for a caller that must not take that for "nothing".
+    static func read(_ cwd: String, _ args: String...) throws -> String { try read(cwd, args) }
+    static func read(_ cwd: String, _ args: [String]) throws -> String {
+        let r = Sh.run(["git", "-C", cwd] + args)
+        guard r.ok else { throw StudioError.runtime("git \(args[0]): \(firstNonEmpty(r.err.trimmed, "failed").cut(300))") }
+        return r.out.trimmed
+    }
+
+    /// Whether the history of `commit` holds `other`.
+    static func contains(_ cwd: String, _ commit: String, _ other: String) throws -> Bool {
+        let r = Sh.run(["git", "-C", cwd, "merge-base", "--is-ancestor", other, commit])
+        guard r.code == 0 || r.code == 1 else { throw StudioError.runtime("git merge-base: \(firstNonEmpty(r.err.trimmed, "failed").cut(300))") }
+        return r.ok
+    }
+
     public static func head(_ cwd: String) -> String {
         let h = run(cwd, "rev-parse", "--short", "HEAD")
         return h.isEmpty ? "none" : h

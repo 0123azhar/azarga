@@ -44,6 +44,10 @@ public enum Guide {
               what: "Choose whether the studio works in your own folder and branch or in a private worktree, and move changes between the two. "
                   + "If you moved an app's folder, its page says so and takes the new place (`studio folder APP --moved PATH`); history and queue stay.",
               commands: ["folder", "sync", "workspace", "chat"], tools: ["set_folder_mode", "sync_app"]),
+        .init(id: "factory", area: "Apps and work", title: "Factory: issues to pull requests", page: "app",
+              what: "Label a GitHub issue and the studio plans, builds, tests and reviews it on a branch of its own and opens a pull request. It corrects failing checks, "
+                  + "requested changes and conflicts itself. On trial you merge; on auto the studio merges what holds up and takes it back when the main branch fails.",
+              commands: ["factory"], tools: ["factory"]),
         .init(id: "restore", area: "Apps and work", title: "Restore points", page: "restore",
               what: "Save the state of an app's code and data, and go back to it later.",
               commands: ["restore"], tools: ["restore_point"]),
