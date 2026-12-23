@@ -74,8 +74,8 @@ enum MergeDecision {
         if !new.isEmpty { return .fix(.review(new.map { "\($0.who): \($0.body)" })) }
 
         if let r = asking.first { return .wait("\(r.who) to look at it again") }
-        if let c = pr.checks.first(where: { $0.result == .stopped }) { return .wait("the check \(c.name), which was stopped: run it again on GitHub") }
-        if let c = pr.checks.first(where: { $0.result == .pending }) { return .wait("the check \(c.name)") }
+        if let c = pr.checks.first(where: { $0.result == .stopped }) { return .wait("the check “\(c.name)”, which was stopped: run it again on GitHub") }
+        if let c = pr.checks.first(where: { $0.result == .pending }) { return .wait("the check “\(c.name)”") }
         if starting, pr.checks.isEmpty { return .wait("its checks to start") }
         if pr.draft { return .wait("somebody to mark it as ready for review") }
         if pr.needsReview { return .wait("a review that the repository requires") }
