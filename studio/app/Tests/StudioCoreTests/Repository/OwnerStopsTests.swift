@@ -342,7 +342,8 @@ final class OwnerStopsTests: WorkflowBase {
         let a = try smallFix(["pipeline": "full", "acceptance": ["A system alarm rings at the set time on an iPhone"]])
         try agents(taking: 0.5)
         try whileRunning(a) {
-            try until("QA works") { try DB.one("SELECT 1 FROM steps WHERE work_id=? AND node='qa' AND state='running'", a) != nil }
+            try works(a, "qa")
+            try write("Tests/LabelTests.swift", "// QA\n")
             try Projects.setWorkState(a, "pause")
         }
         try agents(taking: 0)
@@ -350,6 +351,7 @@ final class OwnerStopsTests: WorkflowBase {
         try Scheduler(maxParallel: 1).drain()
         try assertThrough(b, "the other item")
         XCTAssertEqual(commits(of: path), ["feat: Add a timer", "fix: Timer label wrong"])
+        XCTAssertEqual(commits(of: "Tests/LabelTests.swift").count, 1, "what QA has not finished is committed before the other item's work")
         XCTAssertEqual(checks(), 2)
         try Projects.setWorkState(a, "resume")
         try Scheduler(maxParallel: 1).drain()
@@ -403,6 +405,26 @@ final class OwnerStopsTests: WorkflowBase {
             XCTAssertEqual(Git.run(repo, "show", "HEAD:\(path)"), "by the owner \(crash)")
             XCTAssertEqual([checks(), try ran(w, "qa")], [2, 2], "crash \(crash): \(Activity.tail(w))")
         }
+    }
+
+    // An agent of QA's that fails can leave a file where QA may not write. It is known to be an agent's: the next one's clean-up undoes it.
+    func testWhatAFailedQALeavesBehindIsUndoneAndNotCommitted() throws {
+        try slowChecks()
+        let w = try smallFix(["acceptance": ["The label says Start"]]), probe = "App/Probe.swift"
+        try whileRunning(w) {
+            try check(1)
+            try DB.kvSet("sim", ["claude": ["used_pct": 10, "delay_s": 0.6, "fail_times": 1], "codex": ["used_pct": 30, "delay_s": 0.6, "fail_times": 1]])
+            try openChecks()
+            try works(w, "qa")
+            try write(probe, "agent\n")
+        }
+        XCTAssertNotNil(file(probe)); XCTAssertNotEqual(try DB.work(w)?["state"].s, "done")
+        try agents(taking: 0)
+        try DB.workSet(w, ["state": "queued", "not_before": 0])
+        try Scheduler(maxParallel: 1).drain()
+        try assertThrough(w, "failed QA")
+        XCTAssertNil(file(probe), Activity.tail(w)); XCTAssertEqual(commits(of: probe), [])
+        XCTAssertEqual(checks(), 1, Activity.tail(w))
     }
 
     // The studio commits what the owner has not committed along with the item's work. Those files are still not the item's: it was checked and

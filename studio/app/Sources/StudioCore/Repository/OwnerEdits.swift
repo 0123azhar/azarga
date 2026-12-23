@@ -294,10 +294,25 @@ enum OwnerEdits {
     /// The files of the item's agents that the owner has corrected or committed since the studio's last commit for it.
     static func corrected(_ p: JSON, work: Int) throws -> [String] { try kept(p, work) ?? [] }
 
-    /// Whether the owner has corrected, committed or taken back this file since the item's agents or the studio had written it.
+    /// Those files that say something else now than when the item's agents had left them, and those of which nobody knows, because a run was cut off.
+    static func altered(_ p: JSON, work: Int) throws -> (corrected: [String], unclear: [String]) {
+        let theirs = try corrected(p, work: work)
+        guard let cwd = checkout(p) else { return ([], []) }
+        return try alone.withLock {
+            guard let start = try start(p, work) else { return ([], []) }
+            let since = try saved(p, "taken", work).map { Git.differ(cwd, $0.commit, start.commit) } ?? []
+            let doubt = try saved(p, "doubt", work) == nil ? nil : safe(p, work)
+            return (theirs.filter(since.contains), doubt.map { Git.differ(cwd, start.commit, $0) } ?? [])
+        }
+    }
+
+    /// Whether the owner has corrected or taken back this file since the item's agents or the studio had written it.
     static func tookOver(_ p: JSON, work: Int, _ path: String) throws -> Bool {
-        guard let cwd = checkout(p), let taken = try saved(p, "taken", work) else { return false }
-        return Git.differ(cwd, taken.head, taken.commit).contains(path)
+        guard let cwd = checkout(p) else { return false }
+        return try alone.withLock {
+            guard let taken = try saved(p, "taken", work), let start = try start(p, work) else { return false }
+            return Git.differ(cwd, taken.head, taken.commit).contains(path) && Git.differ(cwd, taken.commit, start.commit).contains(path)
+        }
     }
 
     /// Whether there is something of this item to check and commit: what its agents have changed, and what the owner has corrected or committed of it.

@@ -43,10 +43,11 @@ extension Workflow {
         try OwnerEdits.overtaken(p, work: s["work_id"].int, base: s["base"].s, tip: tip(s), corrected: s["corrected"].strings)
     }
 
-    /// Whether QA's commit would take in what QA cannot have left like that, so that nobody has checked it: a test of QA's that the owner has
-    /// corrected or, after a run that was cut off, a change outside of QA's files.
+    /// Whether QA's commit would take in what nobody has checked: a test of QA's that the owner has corrected or, after a run that was cut off,
+    /// a change outside of QA's files.
     private static func unchecked(_ p: JSON, _ workId: Int) throws -> Bool {
-        try !OwnerEdits.corrected(p, work: workId).isEmpty || !Git.outOfScope(OwnerEdits.changed(p, work: workId), Experts.writeScope(p, "qa_debug")).isEmpty
+        let (corrected, unclear) = try OwnerEdits.altered(p, work: workId)
+        return !corrected.isEmpty || !Git.outOfScope(unclear, Experts.writeScope(p, "qa_debug")).isEmpty
     }
 
     /// Whether something of this item is to be checked and committed: changes of its agents, or what the owner has made of them.
