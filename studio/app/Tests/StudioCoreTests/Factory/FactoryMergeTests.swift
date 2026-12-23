@@ -174,6 +174,17 @@ final class FactoryMergeTests: FactoryCase {
         XCTAssertEqual(try titles().count, 4); XCTAssertEqual(try [row(1), row(2)].map { $0["rounds"].int }, [1, 1])
     }
 
+    /// The window was closed in the middle of a round. Its lease would keep the others from GitHub for 15 minutes.
+    func testARoundThatWasCutOffDoesNotBlockTheNext() throws {
+        try turn(.trial); hub.issue(1, "First")
+        let gone = Process(); gone.executableURL = URL(fileURLWithPath: "/usr/bin/true"); try gone.run(); gone.waitUntilExit()
+        XCTAssertTrue(try DB.leaseAcquire("factory", "factory:\(ProcessInfo.processInfo.processIdentifier):other", ttl: 900))
+        XCTAssertFalse(try Factory.round())                                                   // that one is alive
+        try DB.x("UPDATE leases SET holder=? WHERE resource='factory'", "factory:\(gone.processIdentifier):cut")
+        try round()
+        XCTAssertEqual(try titles(), ["First"])
+    }
+
     // ---------------------------------------------------------------- the owner's own words
     /// GitHub lets nobody ask for changes on their own pull request, and the studio opens them in the owner's name.
     func testAComment() throws {

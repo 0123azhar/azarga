@@ -29,6 +29,9 @@ extension Factory {
     @discardableResult
     public static func round(_ slug: String? = nil) throws -> Bool {
         let holder = "factory:\(ProcessInfo.processInfo.processIdentifier):\(randomHex(4))"
+        // A process that ended in the middle of its round, because the window was closed, has left its lease behind.
+        if let old = try DB.one("SELECT holder FROM leases WHERE resource='factory'")?["holder"].s, let pid = pid_t(old.components(separatedBy: ":").dropFirst().first ?? ""),
+           pid > 0, kill(pid, 0) != 0, errno == ESRCH { try DB.leaseRelease("factory", old) }
         // Taken again before each step: after a sleep of the Mac another process may be at it.
         let mine = { try DB.leaseAcquire("factory", holder, ttl: 900) }
         guard try mine() else { return false }

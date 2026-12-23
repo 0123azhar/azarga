@@ -30,7 +30,7 @@ struct FactoryCard: View {
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
             ForEach(waiting, id: \.["issue"].int) { i in
-                line("#\(i["issue"].int)", i["title"].s, "Waits, because \(i["who"].s). Read it\(i["changed"].truthy ? " again, it was changed," : "") before you let agents work on it.", color: Theme.warn, url: i["url"].s) {
+                line("#\(i["issue"].int)", i["title"].s, "Waits, because \(i["who"].s). \(i["changed"].truthy ? "Its text has changed: read it again" : "Read it") before you let agents work on it.", color: Theme.warn, url: i["url"].s) {
                     Button { store.act { AppState.takeIssue(slug, i["issue"].int) } } label: { Label("Take", systemImage: "tray.and.arrow.down") }.buttonStyle(Pill())
                         .accessibilityLabel("Take issue #\(i["issue"].int)")
                 }

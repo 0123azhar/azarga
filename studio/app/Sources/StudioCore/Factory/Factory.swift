@@ -252,7 +252,7 @@ public enum Factory {
     static func lines(_ p: JSON) throws -> [String] {
         let v = try view(p)
         return (v["trouble"].s.isEmpty ? [] : ["TROUBLE: \(v["trouble"].s)"])
-            + v["waiting"].arr.map { "#\($0["issue"].int) “\($0["title"].s)” waits: \($0["who"].s). Read it\($0["changed"].truthy ? " again, it was changed" : ""), then --take \($0["issue"].int)" }
+            + v["waiting"].arr.map { "#\($0["issue"].int) “\($0["title"].s)” waits: \($0["who"].s). \($0["changed"].truthy ? "Its text has changed: read it again" : "Read it"), then --take \($0["issue"].int)" }
             + v["rows"].arr.map { r in
                 [r["issue"].isNull ? "work #\(r["work"].int)" : "#\(r["issue"].int)", "“\(r["title"].s.cut(80))”", r["words"].s + (r["note"].s.isEmpty ? "" : " (\(r["note"].s))"), r["url"].s]
                     .filter { !$0.isEmpty }.joined(separator: "  ")
