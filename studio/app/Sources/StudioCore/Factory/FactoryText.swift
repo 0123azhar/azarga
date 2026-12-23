@@ -4,22 +4,24 @@
 import Foundation
 
 extension Factory {
-    /// Text from GitHub as a reader sees it there: without comments and without characters that nobody can see.
+    /// Text from GitHub without what a reader does not see there: comments, which issue forms use for hints, and characters without a shape. What
+    /// is quoted as code stays. This is no protection: a page has more ways to hide text. Before a stranger's issue starts work, the owner is
+    /// shown exactly what this returns (`read`).
     static func plain(_ s: String) -> String {
         let seen = String(String.UnicodeScalarView(s.unicodeScalars.filter { !hidden($0.value) })).replacingOccurrences(of: "\r\n", with: "\n")
-        // An unclosed comment hides all the rest. `[x]: # (text)` is a link that goes nowhere, and shows nothing.
-        return Rx(#"(?m)^ {0,3}\[[^\]\n]+\]: *(?:#|<>)[^\n]*$"#).sub(Rx(#"<!--[\s\S]*?(?:-->|\z)"#).sub(seen, ""), "").trimmed
+        let parts = Rx(#"```[\s\S]*?(?:```|\z)|(`+)(?!`)[^\n]*?(?<!`)\1(?!`)|<!--[\s\S]*?-->"#), quoted = parts.all(seen).map { $0[0].hasPrefix("<!--") ? "" : $0[0] }
+        return zip(parts.split(seen), quoted + [""]).map(+).joined().trimmed
     }
 
-    /// Zero width, text direction, tags and variation selectors that no emoji uses. The joiners of emoji and scripts stay.
+    /// Zero width, text direction, tags, variation selectors that no emoji uses, and what moves a terminal's cursor. The joiners of emoji and scripts stay.
     private static func hidden(_ c: UInt32) -> Bool {
         switch c {
-        case 0x00AD, 0x200B, 0x200E...0x200F, 0x202A...0x202E, 0x2060...0x206F, 0xFEFF, 0xE0000...0xE0FFF: true
+        case 0...8, 0xB...0xC, 0xE...0x1F, 0x7F...0x9F, 0x00AD, 0x200B, 0x200E...0x200F, 0x202A...0x202E, 0x2060...0x206F, 0xFEFF, 0xE0000...0xE0FFF: true
         default: false
         }
     }
 
-    private static let localPath = Rx(#"(?<![A-Za-z0-9_.~-])/(?:Volumes|Users|private|var|tmp)/"#)
+    private static let localPath = Rx(#"(?<![A-Za-z0-9_.~-])(?:/(?:Volumes|Users|private|var|tmp|opt|usr|etc|home|Applications|Library|System)/|~/)"#)
 
     /// Text for GitHub: files of the app by their path in the repository, and no line that names another place on this Mac.
     static func publicText(_ s: String, _ p: JSON) -> String {

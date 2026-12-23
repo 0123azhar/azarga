@@ -123,16 +123,17 @@ public enum Factory {
         return try DB.one("SELECT * FROM deliveries WHERE id=?", id)
     }
 
-    /// Follow a work item. Its branch says what it is about, and no other pull request has the same one. `label`: what brought the issue in; none by hand.
+    /// Follow a work item. Its branch says what it is about, and no other pull request has the same one. `label`: what brought the issue in; none by
+    /// hand. `start`: the commit that its branch begins at, if not the base branch.
     @discardableResult
-    static func add(_ p: JSON, _ w: JSON, issue: Int? = nil, label: String = "") throws -> JSON {
+    static func add(_ p: JSON, _ w: JSON, issue: Int? = nil, label: String = "", start: String = "") throws -> JSON {
         let id = w["id"].int, words = Projects.slugify(w["title"].s).cut(40).trimmingCharacters(in: .init(charactersIn: "-"))
         let name = prefix + [issue.map(String.init) ?? "w\(id)", words].filter { !$0.isEmpty }.joined(separator: "-")
         let free = try ([name, "\(name)-w\(id)"] + (2...99).map { "\(name)-w\(id)-\($0)" }).first {
             try DB.one("SELECT 1 FROM deliveries WHERE project=? AND branch=?", p["slug"], $0) == nil
         }
-        let row = try DB.x("INSERT INTO deliveries(project,issue,work_id,title,state,branch,label,created,updated,since) VALUES(?,?,?,?,'working',?,?,?,?,?)",
-                           p["slug"], issue, id, w["title"], free ?? "\(name)-\(randomHex(4))", label, now(), now(), now()).lastRowId
+        let row = try DB.x("INSERT INTO deliveries(project,issue,work_id,title,state,branch,label,start,created,updated,since) VALUES(?,?,?,?,'working',?,?,?,?,?,?)",
+                           p["slug"], issue, id, w["title"], free ?? "\(name)-\(randomHex(4))", label, start, now(), now(), now()).lastRowId
         return try DB.one("SELECT * FROM deliveries WHERE id=?", row)!
     }
 
@@ -141,10 +142,26 @@ public enum Factory {
         try Git.read(p["workdir"].s, "for-each-ref", "--format=%(objectname)", "refs/heads/\(branch)")
     }
 
-    /// Delete the item's branch here when all of it went out with the pull request. Commits that came later stay where they are.
+    /// Whether the base branch would be another one with this commit merged into it.
+    static func adds(_ p: JSON, _ commit: String) throws -> Bool {
+        let cwd = p["workdir"].s, both = Sh.run(["git", "-C", cwd, "merge-tree", "--write-tree", remote(p), commit])
+        return try !both.ok || both.out.trimmed != Git.read(cwd, "rev-parse", "\(remote(p))^{tree}")
+    }
+
+    /// Delete the item's branch here once all of it went out with the pull request or is on the base branch. Other commits stay where they are.
     static func drop(_ p: JSON, _ row: JSON) throws {
-        let branch = row["branch"].s
-        if Sync.branch(p) != branch, try tip(p, branch) == row["head"].s { Git.run(p["workdir"].s, "branch", "-q", "-D", branch) }
+        let branch = row["branch"].s, tip = try tip(p, branch)
+        if Sync.branch(p) != branch, try !tip.isEmpty && (tip == row["head"].s || !adds(p, tip)) { Git.run(p["workdir"].s, "branch", "-q", "-D", branch) }
+    }
+
+    /// Commits on the item's branch here that no finished work explains. They must not go out with the next correction, which nobody would review
+    /// for them. nil: the branch is what the studio delivered or what finished work has left there since.
+    static func stray(_ p: JSON, _ row: JSON) throws -> String? {
+        let branch = row["branch"].s, head = row["head"].s, tip = try tip(p, branch)
+        guard ![head, row["built"].s, ""].contains(tip) else { return nil }
+        let n = try Git.read(p["workdir"].s, "rev-list", "--count", "\(head)..\(tip)")
+        return "its branch \(branch) has \(n) commit\(n == "1" ? "" : "s") in the studio's copy that no finished work explains, from a run that was cancelled or failed or by your own hand. "
+            + "Run the item again to its end, or take them off the branch"
     }
 
     static func fetch(_ p: JSON) throws { try Hub.git(p["workdir"].s, ["fetch", "-q", "origin", "+refs/heads/\(Sync.base(p)):\(remote(p))"]) }
@@ -156,14 +173,15 @@ public enum Factory {
         guard Sync.adopted(p), let w = try DB.work(work) else { return false }
         let last = try delivery(of: w), done = last.map { over.contains($0["state"].s) } ?? false
         if last == nil || done, mode(p) == .off { try leave(p); return false }
-        let row = try done || last == nil ? add(p, w, issue: last?["issue"].optInt) : last!
-        let kept = try done && last!["state"].s == "closed" ? tip(p, last!["branch"].s) : ""
+        let row = try done || last == nil ? add(p, w, issue: last?["issue"].optInt, start: last?["state"].s == "closed" ? tip(p, last!["branch"].s) : "") : last!
+        let first = try DB.one("SELECT 1 FROM wf WHERE work_id=?", work) == nil
+        if first, !w["payload"]["delivery"].isNull, !row["head"].s.isEmpty, let why = try stray(p, row) { throw StudioError.blocked(why) }
         try checkOut(p, row["branch"].s) {
-            if !kept.isEmpty { return kept }
+            if let there = [row["head"].s, row["start"].s].first(where: { !$0.isEmpty }) { return there }
             _ = try? fetch(p)                                                                 // offline: from what GitHub had last
             return remote(p)
         }
-        if w["payload"]["take_base"].truthy, try DB.one("SELECT 1 FROM wf WHERE work_id=?", work) == nil { try takeBase(p, w, row) }
+        if first, w["payload"]["take_base"].truthy { try takeBase(p, w, row) }
         return true
     }
 
@@ -208,14 +226,31 @@ public enum Factory {
         guard done.ok else { throw StudioError.runtime("git commit: \(done.err.trimmed.cut(200))") }
     }
 
-    /// The work is done: its branch can go to GitHub. A step that ran again after the pull request was open has something new for it.
+    /// The work is done: what is on its branch now can go to GitHub. A step that ran again after the pull request was open has something new for it.
     static func finished(work: Int) throws {
         guard let w = try DB.work(work), let row = try delivery(of: w), let p = try DB.project(row["project"].s) else { return }
-        let state = row["state"].s
-        guard ["working", "open", "yours"].contains(state) || (state == "fixing" && row["followup"].int == work) else { return }
+        let state = row["state"].s, branch = row["branch"].s, tip = try tip(p, branch), new = ![row["head"].s, ""].contains(tip)
+        if over.contains(state) {
+            guard new, tip != row["built"].s, mode(p) != .off, try adds(p, tip) else { return }
+            if state != "closed" { return try carryOn(p, row, w, tip) }
+            try update(row, ["built": tip, "note": "finished after its pull request was closed: its commits are on \(branch)"])
+            try Notify.send(p["slug"].s, "Finished too late", Notify.body("“\(row["title"].s)” was finished after its pull request was closed. Its commits are on the branch \(branch).",
+                recommended: "run the item again if you want them in a new pull request"))
+            return
+        }
+        if state == "fixing", row["followup"].int != work { return try update(row, ["built": tip]) }                     // goes out with the correction
+        guard ["working", "ready", "fixing"].contains(state) || (["open", "yours"].contains(state) && new) else { return }
         if let left = try w["payload"]["conflicts"].strings.first(where: { try marked(w, $0) }) { return try hold(p, row, "\(left) still has conflict marks") }
-        if ["open", "yours"].contains(state) { guard try ![row["head"].s, ""].contains(tip(p, row["branch"].s)) else { return } }
-        try move(row, "ready", ["note": ""])
+        try move(row, "ready", ["note": "", "built": tip])
+    }
+
+    /// Finished work came too late for its pull request, which is merged. It goes on in the next one, on a branch of its own.
+    static func carryOn(_ p: JSON, _ row: JSON, _ w: JSON, _ tip: String) throws {
+        try DB.tx {
+            let next = try add(p, w, issue: row["issue"].optInt)
+            try Git.check(p["workdir"].s, "branch", "-m", row["branch"].s, next["branch"].s)
+            try move(next, "ready", ["title": row["title"], "built": tip])
+        }
     }
 
     private static func marked(_ w: JSON, _ file: String) throws -> Bool {
@@ -252,7 +287,7 @@ public enum Factory {
     static func lines(_ p: JSON) throws -> [String] {
         let v = try view(p)
         return (v["trouble"].s.isEmpty ? [] : ["TROUBLE: \(v["trouble"].s)"])
-            + v["waiting"].arr.map { "#\($0["issue"].int) “\($0["title"].s)” waits: \($0["who"].s). \($0["changed"].truthy ? "Its text has changed: read it again" : "Read it"), then --take \($0["issue"].int)" }
+            + v["waiting"].arr.map { "#\($0["issue"].int) “\($0["title"].s)” waits: \($0["who"].s). Read and start it: --take \($0["issue"].int)" }
             + v["rows"].arr.map { r in
                 [r["issue"].isNull ? "work #\(r["work"].int)" : "#\(r["issue"].int)", "“\(r["title"].s.cut(80))”", r["words"].s + (r["note"].s.isEmpty ? "" : " (\(r["note"].s))"), r["url"].s]
                     .filter { !$0.isEmpty }.joined(separator: "  ")
@@ -294,8 +329,13 @@ extension AppState {
         }
     }
 
-    public static func takeIssue(_ slug: String, _ issue: Int) -> JSON {
-        answer { "Issue #\(issue) is work #\(try Factory.take(slug, issue: issue)) now." + (try Decide.maybeStart()) }
+    /// The text that agents would get, for the owner to read before `takeIssue` with its code.
+    public static func readIssue(_ slug: String, _ issue: Int) -> JSON {
+        do { return .object(try Factory.read(slug, issue: issue).obj.merging(["ok": true]) { $1 }) } catch { return ["ok": false, "message": J("\(error)")] }
+    }
+
+    public static func takeIssue(_ slug: String, _ issue: Int, _ code: String) -> JSON {
+        answer { "Issue #\(issue) is work #\(try Factory.take(slug, issue: issue, read: code)) now." + (try Decide.maybeStart()) }
     }
 
     /// The look itself takes a few seconds on a thread of its own; the page shows what it found.

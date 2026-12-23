@@ -71,6 +71,21 @@ class FactoryCase: WorkflowBase {
         return try row(1)["merged"].s
     }
     func run(_ name: String, _ conclusion: String) -> JSON { ["name": J(name), "status": J(conclusion.isEmpty ? "in_progress" : "completed"), "conclusion": J(conclusion)] }
+    /// A check run of GitHub Actions. `suite`: the workflow run that it belongs to.
+    func job(_ name: String, _ conclusion: String, suite: Int, started: String = "", ended: String = "") -> JSON {
+        .object(run(name, conclusion).obj.merging(["app": ["slug": "github-actions"], "check_suite": ["id": .int(suite)], "started_at": J(started), "completed_at": J(ended)]) { $1 })
+    }
+    /// main failed these checks after the merge `sha`, and passed them before it.
+    func broke(_ sha: String, _ names: String...) {
+        hub.mainChecks[sha] = names.map { run($0, "failure") }
+        hub.mainChecks[Git.run(hub.bare, "rev-parse", "\(sha)^1")] = names.map { run($0, "success") }
+    }
+    /// The owner runs a work item again, and `step` is what it does.
+    func rerun(_ id: Int, _ step: @escaping () throws -> Void) throws {
+        try DB.workSet(id, ["state": "queued"])
+        try Scheduler(maxParallel: 1, runner: { _ in try step() }).drain()
+    }
+    func add(_ file: String) throws { try Files.write(Files.join(wt, file), file); _ = try Git.commit(wt, "feat: \(file)") }
     /// A check in the list of a pull request.
     func check(_ name: String, _ conclusion: String, started: String = "", ended: String = "") -> JSON {
         ["__typename": "CheckRun", "name": J(name), "workflowName": "CI", "status": J(conclusion.isEmpty ? "IN_PROGRESS" : "COMPLETED"), "conclusion": J(conclusion),

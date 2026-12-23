@@ -28,6 +28,11 @@ enum Hub {
 
     static func issue(_ repo: String, _ n: Int) throws -> JSON { try json(["api", "repos/\(repo)/issues/\(n)"]) }
 
+    /// The same, or nil for one that was deleted.
+    static func issueIfThere(_ repo: String, _ n: Int) throws -> JSON? {
+        do { return try issue(repo, n) } catch where Rx(#"HTTP 4(04|10)\b"#).test("\(error)") { return nil }
+    }
+
     // ---------------------------------------------------------------- pull requests
     /// The pull request of this branch: the one that is there, else a new one. An answer that got lost must not open a second.
     static func pull(_ repo: String, head: String, base: String, title: String, body: String) throws -> (number: Int, url: String) {
@@ -72,9 +77,20 @@ enum Hub {
         return r.ok ? DB.redact(r.out).trimmed.tail(6000) : ""
     }
 
-    /// The checks of a commit on the base branch: check runs, and the statuses that other services report.
+    /// What a push to the base branch started for this commit: check runs, and the statuses that other services report. GitHub hangs the jobs of
+    /// scheduled workflows and of closed issues on the newest commit too; those say nothing about the push.
     static func checks(_ repo: String, _ commit: String) throws -> [PullRequest.Check] {
-        let runs = try json(["api", "--paginate", "--slurp", "repos/\(repo)/commits/\(commit)/check-runs?per_page=100"]).arr.flatMap { $0["check_runs"].arr }
+        let all = try json(["api", "--paginate", "--slurp", "repos/\(repo)/commits/\(commit)/check-runs?per_page=100"]).arr.flatMap { $0["check_runs"].arr }
+        let action = { (r: JSON) in r["app"]["slug"].s == "github-actions" }
+        let pushed = try !all.contains(where: action) ? [] : json(["api", "repos/\(repo)/actions/runs?head_sha=\(commit)&event=push&per_page=100"])["workflow_runs"].arr
+        let workflows = Dictionary(pushed.map { ($0["check_suite_id"].int, $0["name"].s) }) { $1 }
+        let runs = all.compactMap { r -> JSON? in
+            guard action(r) else { return r }
+            guard let name = workflows[r["check_suite"]["id"].int] else { return nil }
+            var r = r
+            r["workflowName"] = J(name)
+            return r
+        }
         return PullRequest.Check.current(runs + (try json(["api", "repos/\(repo)/commits/\(commit)/status?per_page=100"])["statuses"].arr))
     }
 

@@ -66,12 +66,12 @@ None of this uses up a fix round, and commits of other items do not count. An it
 With the factory on, a finished item goes to GitHub. `FactoryRound` looks at each open pull request once a minute and does the one step that `MergeDecision.next` names. The rules, first match wins:
 
 1. Merged or closed by somebody: done.
-2. Somebody else pushed to the branch, it goes into another branch now, or the owner said no: it is the owner's.
+2. Somebody else pushed to the branch, it goes into another branch now, the owner said no, or the studio's copy of the branch has commits that no finished work explains: it is the owner's.
 3. Conflict, failed check, or changes requested on the current commit (a review, or a comment that starts with `/fix`): back to the agents as a work item on the same branch.
-4. Something is undecided (a check runs or was stopped, green checks were seen only once, a draft, a required review): wait.
+4. Something is undecided (a check runs or was stopped, green checks were seen only once, a draft, a required review, work on it that runs again): wait. The owner hears about a wait of more than an hour, once.
 5. Trial mode, a protected file or an open finding of the review: ask the owner, once per change.
 6. The base branch has moved: take it in and run the checks again (starts at verify; QA has already seen the change).
-7. Merge, after one more look at the mode, the pause and the base branch. In auto mode the merge commit's checks are watched. One that passed on the commit before and fails now is taken back with a pull request of its own, which is followed the same way.
+7. Merge, after one more look at the mode, the pause and the base branch. In auto mode the merge commit's checks are watched until all have ended. When one that passed on the commit before fails now, and the newest commit of the base branch does not pass it again, the merge is taken back with a pull request of its own. That one goes in at once while the base branch is still at the merge commit, and waits for its own checks otherwise.
 
 ## What stops each loop
 

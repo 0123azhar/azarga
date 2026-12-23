@@ -8,6 +8,8 @@ struct PullRequest {
     struct Check: Equatable {
         enum Result { case pass, skipped, fail, pending, stopped }
         let name: String, workflow: String, result: Result, url: String
+        /// Two workflows can have a job of the same name.
+        var id: String { "\(workflow)/\(name)" }
         private let started: String, ended: String
         /// The run in GitHub Actions, whose log says what failed.
         var run: String? { Rx(#"/actions/runs/(\d+)"#).first(url)?[1] }
@@ -36,7 +38,7 @@ struct PullRequest {
             let all = runs.map(Check.init)
             return all.filter { c in
                 !all.contains { o in
-                    guard o.name == c.name, o.workflow == c.workflow, o.result != .stopped else { return false }
+                    guard o.id == c.id, o.result != .stopped else { return false }
                     return c.result == .stopped || (c.result == .fail && (o.result == .pending || (!c.ended.isEmpty && o.started > c.ended)))
                 }
             }

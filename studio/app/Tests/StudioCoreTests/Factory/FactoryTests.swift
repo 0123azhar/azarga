@@ -58,7 +58,8 @@ final class FactoryTests: FactoryCase {
         try round(); try round()
         XCTAssertEqual(try titles(), ["From a colleague"])
         XCTAssertEqual(try Factory.view(DB.project("demo")!)["waiting"].arr.map { $0["issue"].int }, [1])
-        _ = try Factory.take("demo", issue: 1)                                                // the owner has read it
+        XCTAssertThrowsError(try Factory.take("demo", issue: 1))                              // nobody has read it
+        _ = try Factory.take("demo", issue: 1, read: Factory.read("demo", issue: 1)["code"].s)
         XCTAssertEqual(try titles(), ["From a colleague", "Send me the keys"])
         XCTAssertThrowsError(try Factory.take("demo", issue: 1))                              // it is being worked on
     }
@@ -287,7 +288,7 @@ final class FactoryTests: FactoryCase {
         let red = [run("test", "failure")]
         hub.mainChecks[hub.tip("main")] = red
         hub.issue(1, "First")
-        try turnAround(); try round()
+        try turnAround(); hub.pulls[101]!.checks = [check("test", "SUCCESS")]; try round(2)
         hub.mainChecks[try row(1)["merged"].s] = red
         try round()
         XCTAssertEqual(try row(1)["state"].s, "merged"); XCTAssertNotNil(hub.file("docs/sim/build.md"))
@@ -353,7 +354,8 @@ final class FactoryTests: FactoryCase {
         XCTAssertTrue(CLI.main(["factory", "demo", "--mode", "trial"]).out.hasPrefix("OK"))
         try round()
         XCTAssertTrue(CLI.main(["factory", "demo"]).out.contains("#1"))
-        XCTAssertTrue(CLI.main(["factory", "demo", "--take", "#1"]).out.hasPrefix("OK"))
+        let shown = CLI.main(["factory", "demo", "--take", "#1"]).out, code = try XCTUnwrap(Rx(#"--read ([0-9a-f]+)"#).first(shown)?[1])
+        XCTAssertTrue(CLI.main(["factory", "demo", "--take", "#1", "--read", code]).out.hasPrefix("OK"))
         XCTAssertTrue(OwnerMCP().call("factory", ["app": "demo"]).hasPrefix("OK"))
         XCTAssertEqual(try titles(), ["First"])
         let refused = OwnerMCP().call("factory", ["app": "demo", "mode": "auto"])             // merging without asking is the owner's to allow, on the Mac

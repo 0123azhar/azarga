@@ -67,7 +67,7 @@ final class FactoryMergeTests: FactoryCase {
         let n = try opened(.trial)
         func put(_ text: String) throws {
             try Files.write(Files.join(wt, "auth.py"), text); checkedGit(wt, "add", "-A"); checkedGit(wt, "commit", "-qm", "c")
-            try DB.x("UPDATE deliveries SET state='ready'"); try round(2)
+            try DB.x("UPDATE deliveries SET state='ready', built=?", Git.read(wt, "rev-parse", "HEAD")); try round(2)
         }
         try put("def allowed(u):\n    if u.admin:\n        log(u)\n        return True\n    return False\n")
         try answer(Decide.approve)
@@ -134,6 +134,47 @@ final class FactoryMergeTests: FactoryCase {
         XCTAssertEqual(try told().dropFirst(before).filter { $0.contains("policy prohibits") }.count, 1)
         direct(); try round()
         XCTAssertEqual(hub.pulls[n]?.state, "MERGED"); XCTAssertEqual(try row(1)["fails"].int, 0)
+    }
+
+    /// What was refused was not merged by the studio. When the owner does it later, they answer for it.
+    func testAMergeByHandAfterARefusalIsTheOwners() throws {
+        let n = try opened()
+        intercept { a, real in a.starts(with: ["pr", "merge"]) ? .init(code: 1, out: "", err: "the base branch policy prohibits the merge") : real(a) }
+        try round(); direct(); hub.land(n); try round()
+        XCTAssertEqual(try state(1), "merged")
+    }
+
+    /// Nobody would run the check again if the studio only waited.
+    func testALongWaitIsSaidOnce() throws {
+        let n = try opened()
+        hub.pulls[n]!.checks = [check("test", "CANCELLED")]
+        let before = try told().count
+        try round(2)
+        XCTAssertEqual(try told().count, before)
+        try DB.x("UPDATE deliveries SET waited=waited-4000"); try round(3)
+        XCTAssertEqual(try told().dropFirst(before).filter { $0.contains("“test”") }.count, 1); XCTAssertEqual(try told().count, before + 1)
+    }
+
+    /// Its correction gave up, and the owner merged it on GitHub.
+    func testAMergeByHandEndsACorrection() throws {
+        for (issue, title, st) in [(1, "First", "failed"), (2, "Second", "queued")] {
+            try turn(.trial); hub.issue(issue, title); try turnAround()
+            let n = try row(issue)["pr"].int
+            hub.pulls[n]!.checks = [check("test", "FAILURE")]; try round()
+            let id = try row(issue)["followup"].int
+            try DB.workSet(id, ["state": J(st)])
+            hub.land(n); try round()
+            XCTAssertEqual(try state(issue), "merged"); XCTAssertEqual(try DB.work(id)?["state"].s, "cancelled")
+        }
+    }
+
+    /// A service outside of GitHub reports some minutes after the push. main shows that there is one.
+    func testItWaitsForChecksFromElsewhere() throws {
+        hub.statuses[hub.tip("main")] = [["context": "ci/other", "state": "success"]]
+        let n = try opened(); try round()
+        XCTAssertEqual(hub.pulls[n]?.state, "OPEN"); XCTAssertEqual(try row(1)["note"].s, "waits for its checks to start")
+        try DB.x("UPDATE deliveries SET pushed=pushed-600"); try round()
+        XCTAssertEqual(hub.pulls[n]?.state, "MERGED")
     }
 
     func testAnAppThatCannotBeReachedIsSaidOnce() throws {
@@ -210,7 +251,7 @@ final class FactoryMergeTests: FactoryCase {
     /// main needs its checks, so GitHub refuses the way back at first.
     func testTheWayBackIsOnePullRequestThatIsFollowed() throws {
         let sha = try landed(), before = hub.pulls.count
-        hub.mainChecks[sha] = [run("test", red)]; hub.mainChecks[Git.run(hub.bare, "rev-parse", "\(sha)^")] = [run("test", "success")]
+        broke(sha, "test")
         intercept { a, real in a.starts(with: ["pr", "merge"]) ? .init(code: 1, out: "", err: "the base branch policy prohibits the merge") : real(a) }
         try round(); let tip = hub.tip("factory/revert-101")
         try round(2)
@@ -220,9 +261,75 @@ final class FactoryMergeTests: FactoryCase {
         XCTAssertEqual(try state(1), "reverted"); XCTAssertNil(hub.file("docs/sim/build.md")); XCTAssertEqual(try told().filter { $0.hasPrefix("Taken back") }.count, 1)
     }
 
+    func testAWayBackInAMergeQueueIsTheOwners() throws {
+        broke(try landed(), "test"); hub.queues = true
+        try round(3)
+        XCTAssertEqual(try state(1), "merged"); XCTAssertEqual(try told().filter { $0.contains("queue") }.count, 1)
+        XCTAssertEqual(hub.writes.filter { $0.hasPrefix("pr merge") }.count, 2)
+    }
+
+    /// "At once" holds only while main is still at the merge.
+    func testAWayBackSeesAPushOfTheLastMoment() throws { try pushedDuring { $0.starts(with: ["pr", "view", "102"]) } }
+    func testAWayBackLooksAgainRightBeforeIt() throws { try pushedDuring { $0 == ["api", "repos/acme/demo"] } }
+
+    private func pushedDuring(_ call: @escaping ([String]) -> Bool) throws {
+        broke(try landed(), "test")
+        var done = false
+        intercept { [self] a, real in
+            if call(a), !done { done = true; try! push(".github/workflows/ci.yml", "on: pull_request\n") }
+            return real(a)
+        }
+        try round()
+        XCTAssertEqual(hub.pulls[102]?.state, "OPEN")
+        hub.pulls[102]!.checks = [check("test", "SUCCESS")]; try round(2)
+        XCTAssertEqual(try state(1), "reverted")
+    }
+
+    func testWhatIsMendedOrTakenBackAlreadyStays() throws {
+        let sha = try landed(); broke(sha, "test")
+        try push("mended.txt", "x"); hub.mainChecks[hub.tip("main")] = [run("test", "")]
+        try round()
+        XCTAssertEqual(try state(1), "landed")                                                // the newest commit is still being checked
+        hub.mainChecks[hub.tip("main")] = [run("test", "success")]
+        try round()
+        XCTAssertEqual(try state(1), "merged"); XCTAssertEqual(hub.pulls.count, 1)
+
+        hub.issue(2, "Second"); try turnAround(); hub.pulls[102]!.checks = [check("test", "SUCCESS")]; try round(2)
+        let second = try row(2)["merged"].s; broke(second, "test")
+        checkedGit(repo, "pull", "-q", "--rebase", "origin", "main"); checkedGit(repo, "revert", "--no-edit", second); checkedGit(repo, "push", "-q", "origin", "HEAD:main")
+        try round()
+        let note = try row(2)["note"].s
+        XCTAssertEqual(try state(2), "reverted"); XCTAssertEqual(hub.pulls.count, 2); XCTAssertTrue(note.contains("already"), note)
+    }
+
+    /// `docs` was red before and `deploy` never ran there. Neither may end the watch while `test` runs.
+    func testTheWatchLastsUntilTheLastCheck() throws {
+        let sha = try landed(), parent = Git.run(hub.bare, "rev-parse", "\(sha)^1")
+        hub.mainChecks[parent] = [run("docs", red), run("deploy", "cancelled"), run("test", "success")]
+        hub.mainChecks[sha] = [run("docs", red), run("deploy", red), run("test", "")]
+        try round(2)
+        XCTAssertEqual(try state(1), "landed")
+        hub.mainChecks[sha]![2] = run("test", red)
+        try round()
+        XCTAssertEqual(try state(1), "reverted")
+    }
+
+    /// A nightly job and one for closed issues hang on the newest commit of main too. The merge has not started them.
+    func testOnlyWhatThePushStartedIsTheMergesFault() throws {
+        let sha = try landed(), parent = Git.run(hub.bare, "rev-parse", "\(sha)^1")
+        for c in [sha, parent] { hub.pushRuns[c] = [["name": "CI", "check_suite_id": 1], ["name": "Docs", "check_suite_id": 2]] }
+        hub.mainChecks[parent] = [job("build", "success", suite: 1), job("build", "success", suite: 2), job("on-issue-close", "success", suite: 9)]
+        hub.mainChecks[sha] = [job("build", "", suite: 1), job("build", "success", suite: 2, started: "10:05", ended: "10:06"), job("on-issue-close", "failure", suite: 9)]
+        try round()
+        XCTAssertEqual(try state(1), "landed")
+        hub.mainChecks[sha]![0] = job("build", "failure", suite: 1, started: "10:00", ended: "10:01")      // two workflows, two jobs of one name
+        try round()
+        XCTAssertEqual(try state(1), "reverted")
+    }
+
     func testTheOwnerClosesTheWayBack() throws {
         let sha = try landed()
-        hub.mainChecks[sha] = [run("test", red)]; hub.mainChecks[Git.run(hub.bare, "rev-parse", "\(sha)^")] = [run("test", "success")]
+        broke(sha, "test")
         intercept { a, real in a.starts(with: ["pr", "merge"]) ? .init(code: 1, out: "", err: "not now") : real(a) }
         try round(); hub.pulls[102]!.state = "CLOSED"; try round(2)
         XCTAssertEqual(try state(1), "merged"); XCTAssertFalse(try told().contains { $0.hasPrefix("Taken back") }); XCTAssertEqual(hub.pulls.count, 2)
@@ -230,7 +337,7 @@ final class FactoryMergeTests: FactoryCase {
 
     func testAWayBackWithoutAnAnswerIsFound() throws {
         let sha = try landed()
-        hub.mainChecks[sha] = [run("test", red)]; hub.mainChecks[Git.run(hub.bare, "rev-parse", "\(sha)^")] = [run("test", "success")]
+        broke(sha, "test")
         intercept { a, real in let r = real(a); return a.starts(with: ["pr", "merge"]) ? .init(code: 1, out: "", err: "timeout") : r }
         try round(); direct(); try round()
         XCTAssertEqual(try state(1), "reverted"); XCTAssertEqual(hub.pulls.count, 2); XCTAssertEqual(hub.tip("factory/revert-101"), "")
@@ -240,7 +347,7 @@ final class FactoryMergeTests: FactoryCase {
     func testAWayBackThatConflictsIsTheOwners() throws {
         let sha = try landed()
         try push("docs/sim/build.md", "changed after it\n")
-        hub.mainChecks[sha] = [run("test", red)]; hub.mainChecks[Git.run(hub.bare, "rev-parse", "\(sha)^")] = [run("test", "success")]
+        broke(sha, "test")
         try round(2)
         XCTAssertEqual(try state(1), "merged"); XCTAssertEqual(try told().filter { $0.contains("cannot be taken back") }.count, 1); XCTAssertEqual(hub.pulls.count, 1)
     }
@@ -248,7 +355,7 @@ final class FactoryMergeTests: FactoryCase {
     /// main has moved on since, so the way back is a new combination and waits for its own checks.
     func testAWayBackOnTopOfNewerCommitsWaitsForItsChecks() throws {
         let sha = try landed()
-        hub.mainChecks[sha] = [run("test", red)]; hub.mainChecks[Git.run(hub.bare, "rev-parse", "\(sha)^")] = [run("test", "success")]
+        broke(sha, "test")
         try push(".github/workflows/ci.yml", "on: pull_request\n")
         try round()
         XCTAssertEqual(try state(1), "reverting"); XCTAssertEqual(hub.pulls[102]?.state, "OPEN")
@@ -281,7 +388,7 @@ final class FactoryMergeTests: FactoryCase {
     func testAMergeCommitIsTakenBackToo() throws {
         hub.squash = false
         let sha = try landed()
-        hub.mainChecks[sha] = [run("test", red)]; hub.mainChecks[Git.run(hub.bare, "rev-parse", "\(sha)^1")] = [run("test", "success")]
+        broke(sha, "test")
         try round()
         XCTAssertEqual(try state(1), "reverted"); XCTAssertNil(hub.file("docs/sim/build.md"))
     }
@@ -289,7 +396,7 @@ final class FactoryMergeTests: FactoryCase {
     /// GitHub has closed the issue with the merge, and the notification says to take it again.
     func testTheIssueCanBeTakenAgainAfterwards() throws {
         let sha = try landed()
-        hub.mainChecks[sha] = [run("test", red)]; hub.mainChecks[Git.run(hub.bare, "rev-parse", "\(sha)^")] = [run("test", "success")]
+        broke(sha, "test")
         try round()
         XCTAssertEqual(hub.issues[1]?["state"].s, "closed")
         _ = try Factory.take("demo", issue: 1)

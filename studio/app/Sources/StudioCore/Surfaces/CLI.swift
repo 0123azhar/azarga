@@ -137,7 +137,13 @@ public enum CLI {
         try Factory.set(slug, mode: mode, label: a["label"], protected: a["protect"].map { $0.components(separatedBy: ",").map(\.trimmed).filter { !$0.isEmpty } })
         if let t = a["take"] {
             guard let n = Int(t.hasPrefix("#") ? String(t.dropFirst()) : t) else { throw StudioError.value("--take needs an issue number") }
-            try Factory.take(slug, issue: n)
+            let i = try Factory.read(slug, issue: n), code = i["code"].s
+            guard i["who"].s.isEmpty || a["read"] == code else {
+                let again = a["read"] != nil
+                return o.set(!again, "\(again ? "the text of issue #\(n) is another one now" : i["who"].s). This is all that the agents would get. To start it: studio factory \(slug) --take \(n) --read \(code)",
+                             [i["title"].s + "\n\n" + i["text"].s])                          // one row, so that nothing of it is cut
+            }
+            try Factory.take(slug, issue: n, read: code)
         }
         if a.has("check"), try !Factory.round(slug) { return o.set(false, "the studio is looking at GitHub right now; try again in a moment") }
         guard let p = try DB.project(slug) else { throw StudioError.value("unknown app \(slug)") }
@@ -576,8 +582,8 @@ public enum CLI {
             let (changed, what, lines) = try Sync.run(a.pos[0], a.has("undo") ? .undo : a.has("save") ? .save : a.has("discard") ? .discard : a.has("reset") ? .reset : a.has("deliver") ? .deliver : .merge)
             o.set(changed || what.contains("up to date") || what.contains("nothing to sync"), what, lines)
         },
-        Command(name: "factory", usage: "[APP] [--mode off|trial|auto] [--label L] [--protect GLOB,GLOB] [--take ISSUE] [--check]",
-                help: "GitHub issues with the app's label become pull requests; trial: you merge them, auto: the studio merges what holds up; --protect: files that need you in every mode; --take: start one issue by number; --check: look at GitHub now",
+        Command(name: "factory", usage: "[APP] [--mode off|trial|auto] [--label L] [--protect GLOB,GLOB] [--take ISSUE] [--read CODE] [--check]",
+                help: "GitHub issues with the app's label become pull requests; trial: you merge them, auto: the studio merges what holds up; --protect: files that need you in every mode; --take: start one issue by number; it shows a stranger's issue first, and --read is your word that you have read it; --check: look at GitHub now",
                 pos: 0...1) { a, o in try factory(a, &o) },
         Command(name: "restore", usage: "save [REPO] [--note TEXT] [--push] [--no-app] | list | back NAME [--no-code] [--no-app] [--data]",
                 help: "restore points: repo (incl. uncommitted files) as tag restore/NAME + installed app + studio data; back saves the current state first", pos: 1...2) { a, o in

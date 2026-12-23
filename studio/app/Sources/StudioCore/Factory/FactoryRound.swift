@@ -80,12 +80,22 @@ extension Factory {
     }
 
     /// A step for one item did not work. The next round tries again; after ten the owner hears about it, once.
-    private static func failed(_ p: JSON, _ row: JSON, _ why: String) throws {
+    static func failed(_ p: JSON, _ row: JSON, _ why: String) throws {
         let n = row["fails"].int + 1
         try update(row, ["note": why, "fails": n])
         guard n == 10 else { return }
         try Notify.send(p["slug"].s, "“\(row["title"].s.cut(80))” does not go on", Notify.body("The studio has tried ten times and keeps trying. The last answer: \(why)",
             recommended: row["url"].s.isEmpty ? "see to it on the app's page" : "look at \(row["url"].s)", costOfWaiting: "other work goes on"), urgency: "blocking")
+    }
+
+    /// The item waits for something. When that takes more than an hour, the owner hears about it, once: nobody else may know that it is their turn.
+    private static func wait(_ p: JSON, _ row: JSON, _ what: String) throws {
+        let note = "waits for \(what)", since = row["waited"].dbl
+        if row["note"].s != note { return try update(row, ["note": note, "waited": now()]) }
+        guard since > 0, now() - since > 3600 else { return }
+        try update(row, ["waited": 0])
+        try Notify.send(p["slug"].s, "Pull request #\(row["pr"].int) waits", Notify.body("“\(row["title"].s)” has been waiting for more than an hour for \(what).",
+            recommended: "look at \(row["url"].s)", costOfWaiting: "it stays open; other work goes on"))
     }
 
     /// The studio stops here, and the owner hears why. It still notices when the pull request is merged or closed.
@@ -106,7 +116,12 @@ extension Factory {
                 if let now = try DB.one("SELECT * FROM deliveries WHERE id=? AND state='ready'", row["id"].int) { try deliver(p, repo, now) }
             case nil, "cancelled":
                 try fixing ? move(row, "yours", ["note": "you cancelled its correction (work #\(id))"]) : move(row, "closed", ["note": "the work was cancelled"])
-            default: break
+            case "running": break
+            default:
+                // Somebody can merge or close it on GitHub while its correction waits or after that gave up. Then there is nothing to correct.
+                guard fixing, try Hub.view(repo, row["pr"].int).state != "OPEN" else { return }
+                _ = try Projects.setWorkState(id, "cancel")
+                try follow(p, repo, row)
             }
         case "ready": try deliver(p, repo, row)
         case "landed": try watch(p, repo, row)
@@ -119,10 +134,10 @@ extension Factory {
     private static func deliver(_ p: JSON, _ repo: String, _ row: JSON) throws {
         let new = row["pr"].isNull, branch = row["branch"].s, cwd = p["workdir"].s
         if !new, try Hub.view(repo, row["pr"].int).state != "OPEN" { return try follow(p, repo, row) }                   // over while it was corrected
-        let tip = try tip(p, branch)
+        let tip = row["built"].s                                                              // what finished work left there, whatever came later
         guard !tip.isEmpty else { return try hold(p, row, "its branch \(branch) is gone from the studio's copy") }
-        guard try Git.read(cwd, "rev-list", "--count", "\(remote(p))..\(tip)") != "0" else {
-            return try new ? move(row, "closed", ["note": "it changed no file"]) : follow(p, repo, row)
+        guard try adds(p, tip) else {
+            return try new ? move(row, "closed", ["note": "it changed no file"]) : hold(p, row, "\(Sync.base(p)) has all of it already")
         }
         do { try Hub.git(cwd, ["push", "-q", "origin", "\(tip):refs/heads/\(branch)"]) } catch where "\(error)".contains("[rejected]") {
             return try hold(p, row, "somebody else has pushed to its branch")
@@ -137,9 +152,11 @@ extension Factory {
         }
     }
 
-    /// Work on this item that is under way: the owner runs a step of it again. What it adds belongs into the pull request.
-    static func underWay(_ row: JSON) throws -> Bool {
-        try DB.one("SELECT 1 FROM work WHERE id=? AND state NOT IN ('done','failed','cancelled')", row["work_id"]) != nil
+    /// Work on this pull request that is under way: the owner runs a step of the item or of a correction again. What it adds belongs into it.
+    static func underWay(_ row: JSON) throws -> Int? {
+        let id = row["id"].int
+        return try DB.one("SELECT id FROM work WHERE (id=? OR payload LIKE ? OR payload LIKE ?) AND state NOT IN ('done','failed','cancelled') ORDER BY id LIMIT 1",
+                          row["work_id"], "%\"delivery\":\(id),%", "%\"delivery\":\(id)}%")?["id"].int
     }
 
     private static func follow(_ p: JSON, _ repo: String, _ row: JSON) throws {
@@ -149,7 +166,7 @@ extension Factory {
         if pr.state == "OPEN" {
             if row["state"].s == "yours" { return }
             if row["asked"].int == queued { return try hold(p, row, "GitHub has put it into its merge queue, which the studio does not follow") }
-            if try underWay(row) { return try update(row, ["note": "waits for work #\(row["work_id"].int), which runs again"]) }
+            if let id = try underWay(row) { return try update(row, ["note": "waits for work #\(id), which runs again"]) }
         }
         let open = try findings(row)
         let changed = try Git.read(cwd, "diff", "-z", "--name-only", "--no-renames", "\(base)...\(head)").components(separatedBy: "\0").filter { !$0.isEmpty }
@@ -158,8 +175,7 @@ extension Factory {
         if !open.isEmpty { scope["findings"] = J(open) }
         // GitHub lists the checks of a new commit one by one, and none at first.
         let green = !pr.checks.isEmpty && pr.checks.allSatisfy { [.pass, .skipped].contains($0.result) }
-        let starting = try now() - row["pushed"].dbl < 300 && !Git.read(cwd, "ls-tree", "--name-only", head, ".github/workflows/").isEmpty
-        let settled = pr.checks.isEmpty ? !starting : row["green"].s == head
+        let settled = try pr.checks.isEmpty ? !starting(p, repo, head, since: row["pushed"].dbl) : row["green"].s == head
         if (green ? head : "") != row["green"].s { try update(row, ["green": green ? head : ""]) }
 
         switch try MergeDecision.next(pr, head: head, base: Sync.base(p), behind: !Git.contains(cwd, head, base), reasons: why, answer: answer(row, scope),
@@ -167,12 +183,20 @@ extension Factory {
         case .merged(let commit): try land(p, row, commit)
         case .closed: try end(p, row, "closed", "closed on GitHub")
         case .leave(let why): try hold(p, row, why)
-        case .wait(let what): try update(row, ["note": "waits for \(what)"])
+        case .wait("your answer"): try update(row, ["note": "waits for your answer"])         // that request was a message already
+        case .wait(let what): try wait(p, row, what)
         case .ask(let reasons): try ask(p, row, scope, reasons)
         case .fix(let fix): try correct(p, repo, row, fix, heard: pr.orders.last?.at)
         case .update: try queue(p, row, "Check pull request #\(n) on top of the new \(Sync.base(p))", ["start": "verify", "reviewed": true, "take_base": true])
         case .merge: try merge(p, repo, row) { if !why.isEmpty { try Approvals.check(row["approval"].str, p["slug"].s, action, scope) } }
         }
+    }
+
+    /// Whether checks of a commit without any may be on their way: it is new, and the repository has workflows or the base branch has checks.
+    static func starting(_ p: JSON, _ repo: String, _ head: String, since: Double) throws -> Bool {
+        guard now() - since < 300 else { return false }
+        let cwd = p["workdir"].s
+        return try !Git.read(cwd, "ls-tree", "--name-only", head, ".github/workflows/").isEmpty || !Hub.checks(repo, Git.read(cwd, "rev-parse", remote(p))).isEmpty
     }
 
     /// The commit whose content the owner is asked about. Where the base branch was taken in and git did it alone, that is the commit before:
@@ -224,6 +248,7 @@ extension Factory {
 
     /// Queue a correction as work on the same branch, ahead of new tickets. `round`: it counts against `factory.max_rounds`.
     private static func queue(_ p: JSON, _ row: JSON, _ title: String, _ pay: JSON, kind: String = "feature", round: Bool = false, heard: String? = nil) throws {
+        if let why = try stray(p, row) { return try hold(p, row, why) }
         try DB.tx {                                                                           // both or neither: a second round finds the row moved on
             var pay = pay
             pay["by"] = "factory"; pay["delivery"] = row["id"]

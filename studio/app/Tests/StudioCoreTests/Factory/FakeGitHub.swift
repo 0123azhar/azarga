@@ -10,6 +10,8 @@ final class FakeGitHub {
     let bare: String
     /// `comments`: at single lines. `mainChecks` and `statuses`: per commit.
     var issues: [Int: JSON] = [:], pulls: [Int: Pull] = [:], comments: [Int: [JSON]] = [:], mainChecks: [String: [JSON]] = [:], statuses: [String: [JSON]] = [:]
+    /// The workflow runs that a push started, per commit.
+    var pushRuns: [String: [JSON]] = [:]
     var log = "", squash = true, mergeCommits = true, signedIn = true
     /// A merge only puts the pull request into GitHub's queue.
     var queues = false
@@ -54,7 +56,8 @@ final class FakeGitHub {
             let hits = issues.sorted { $0.key < $1.key }.map(\.value).filter { i in i["state"].s == "open" && i["labels"].arr.contains { $0["name"].s == label } }
             return ok(.array([.array(hits)]))
         }
-        if path.hasPrefix("/issues/") { return issues[number(path)].map(ok) ?? .init(code: 1, out: "", err: "Not Found") }
+        if path.hasPrefix("/issues/") { return issues[number(path)].map(ok) ?? .init(code: 1, out: "", err: "gh: Not Found (HTTP 404)") }
+        if path.hasPrefix("/actions/runs?head_sha=") { return ok(["workflow_runs": .array(pushRuns[path.components(separatedBy: "head_sha=")[1].components(separatedBy: "&")[0]] ?? [])]) }
         if path.hasPrefix("/pulls?head=") {
             let head = path.components(separatedBy: "head=acme:")[1].components(separatedBy: "&")[0].removingPercentEncoding!
             return ok(.array(pulls.filter { $0.value.head == head }.map { ["number": .int($0.key), "html_url": J("https://github.com/acme/demo/pull/\($0.key)")] }))

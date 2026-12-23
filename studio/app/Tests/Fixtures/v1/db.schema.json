@@ -61,7 +61,7 @@
   },
   {
     "name": "deliveries",
-    "sql": "CREATE TABLE deliveries(\n  id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT, issue INTEGER, work_id INTEGER, title TEXT DEFAULT '', state TEXT, branch TEXT,\n  head TEXT DEFAULT '', pr INTEGER, url TEXT DEFAULT '', rounds INTEGER DEFAULT 0, followup INTEGER, approval TEXT DEFAULT '',\n  merged TEXT DEFAULT '', note TEXT DEFAULT '', label TEXT DEFAULT '', heard TEXT DEFAULT '', green TEXT DEFAULT '',\n  asked INTEGER DEFAULT 0, undo TEXT DEFAULT '', fails INTEGER DEFAULT 0, pushed REAL, created REAL, updated REAL, since REAL)",
+    "sql": "CREATE TABLE deliveries(\n  id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT, issue INTEGER, work_id INTEGER, title TEXT DEFAULT '', state TEXT, branch TEXT,\n  head TEXT DEFAULT '', pr INTEGER, url TEXT DEFAULT '', rounds INTEGER DEFAULT 0, followup INTEGER, approval TEXT DEFAULT '',\n  merged TEXT DEFAULT '', note TEXT DEFAULT '', label TEXT DEFAULT '', heard TEXT DEFAULT '', green TEXT DEFAULT '',\n  start TEXT DEFAULT '', built TEXT DEFAULT '', asked INTEGER DEFAULT 0, onto TEXT DEFAULT '', undo TEXT DEFAULT '', fails INTEGER DEFAULT 0,\n  waited REAL DEFAULT 0, pushed REAL, created REAL, updated REAL, since REAL)",
     "type": "table"
   },
   {
