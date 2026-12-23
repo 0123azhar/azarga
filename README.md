@@ -131,4 +131,4 @@ After changing this repo, run `/plugin marketplace update game-producer` in Clau
 Godot 4: free, uses text scenes (cheap for agents to read and edit), and exports from the command line to Windows, Linux, macOS and iOS. You can use another engine with `--engine <name>`, then add build scripts for it with `/game-studio:forge-tool`.
 
 ## Developing this toolkit
-See [AGENTS.md](AGENTS.md). It covers the rules for working on this repo and the projects it draws inspiration from.
+See [CONTRIBUTING.md](CONTRIBUTING.md). It covers setting up a checkout, running the checks and sending a change.

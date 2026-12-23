@@ -1,6 +1,6 @@
 # Contributing to azarga
 
-Thank you for helping. This page covers setting up a checkout, running the checks and sending a change. The repository's working rules for people and coding agents are in [AGENTS.md](AGENTS.md). Read them before larger changes.
+Thank you for helping. This page covers setting up a checkout, running the checks and sending a change.
 
 ## What you need
 

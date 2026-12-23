@@ -5,7 +5,7 @@ LangChain style (LLM, agent backends, tools, MCP, RAG, memory, tracing, graphs, 
 piece sits behind a protocol so it can be swapped. StudioCore keeps everything studio-specific and becomes the framework's first user.
 
 **The migration is complete (step 14c).** SwilChain is the public repo `0123azhar/swilchain-public` (package identity `swilchain-public`); Studio pins its release in
-`studio/app/Package.resolved`. Framework work now happens in that repo (its `AGENTS.md` carries the framework rules).
+`studio/app/Package.resolved`. Framework work now happens in that repo.
 Use the [step checklist](#step-checklist) for prompt numbers and scope. Earlier branch names retain their historical numbers.
 This file is a developer document. It is not a manual, so it never goes into `docs/studio/` or the app bundle.
 
