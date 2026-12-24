@@ -287,6 +287,22 @@ final class ReviewTests: WorkflowBase {
         XCTAssertNil(try Workflow.qaUnresolved(&st), "it stops"); XCTAssertTrue(st["blocked"].s.hasPrefix("QA findings"), st["blocked"].s)
     }
 
+    /// The owner has corrected both and asks for another try. A full review names only what still holds, so what it leaves out is gone, and so is what was kept.
+    func testAFullReviewSettlesWhatItLeavesOut() throws {
+        let closes = finding("Message closes the editor", "P2"), faint = finding("Faint ring", "P3")
+        for (again, kept) in [([], []), ([faint], ["Faint ring"])] as [([JSON], [String])] {
+            var (_, st) = try inReview([Self.twice], ["passed": false, "findings": [finding("Crash", "P1"), closes, faint]])
+            XCTAssertNil(try Workflow.qaUnresolved(&st)); XCTAssertEqual(try followUps().count, 2)
+            st["qa"]["commit"] = .null                                                              // as `reopen` leaves it
+            try says("pass", again, [check(Self.twice, true)])
+            XCTAssertEqual(try Workflow.qa(&st), "acceptance_gate"); XCTAssertEqual(try followUps(), kept.map { "Follow-up: " + $0 })
+        }
+        var (_, st) = try inReview([Self.twice], ["passed": false, "findings": [finding("Crash", "P1"), closes]])
+        XCTAssertNil(try Workflow.qaUnresolved(&st))
+        try says("pass", [finding("Crash", "P1", "fixed"), finding("Message closes the editor", "P2", "fixed")], [check(Self.twice, true)])
+        XCTAssertEqual(try Workflow.qa(&st), "acceptance_gate"); XCTAssertEqual(try followUps(), ["Follow-up: Faint ring"], "a re-check says so")
+    }
+
     func testMinorFollowUpsPushOutNoSeriousOne() throws {
         try AppState.addFollowUps(slug, 1, [finding("Data loss", "P1")])
         for n in 1...25 { try AppState.addFollowUps(slug, 2, [finding("Polish \(n)", "P3")]) }

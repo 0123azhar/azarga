@@ -559,7 +559,9 @@ public enum Workflow {
         var blocking = plain + left + (gapsOnly ? [] : defects.filter { blocks($0, w) } + accFindings.filter { f in !accGaps.contains(f) })
         if !pick.recheck, data["verdict"].s != "pass" || !blocking.isEmpty { blocking += minor }
         let passed = blocking.isEmpty && (data["verdict"].s == "pass" || !all.isEmpty || gone > 0 || awaitingObservation)
-        try keepMinor((passed || pick.recheck ? minor : []) + unnamed(data, earlier).filter { !blocks($0, w) }, p, wid)
+        let silent = unnamed(data, earlier)                      // a full review names only what still holds, a re-check has to answer for each
+        for f in data["findings"].arr.filter({ $0["kind"].s == "fixed" }) + (pick.recheck ? [] : silent) { try AppState.dropFollowUp(p["slug"].s, f["title"].s) }
+        try keepMinor((passed || pick.recheck ? minor : []) + (pick.recheck ? silent.filter { !blocks($0, w) } : []), p, wid)
         let titles = { (f: [JSON]) in Set(f.filter { blocks($0, w) }.map { Verification.norm($0["title"].s) }) }
         let repeated = !passed && s["qa"]["passed"] == .bool(false) && s["qa"]["commit"].s != candidate && !blocking.isEmpty
             && titles(blocking) == titles(s["qa"]["findings"].arr)
