@@ -45,6 +45,7 @@ class Base: XCTestCase {
         Projects.gh = { args, _ in ShResult(code: 1, out: "", err: "no GitHub in tests: gh \(args.joined(separator: " "))") }
         Setup.ghSignedIn = { false }
         DirectUsage.keychain = { _ in ("not found", nil, "test") }
+        TrialSimulator.ctl = { _ in ShResult(code: 1, out: "", err: "no simctl in tests") }
         Setup.simulator = { ["state": "ready", "devices": []] }         // no simctl in tests
         DirectUsage.codexFile = { nil }
         DirectUsage.http = { url, _ in throw StudioError.transport("no network in tests: \(url)") }
@@ -293,6 +294,10 @@ extension XCTestCase {
             return XCTFail("Missing or invalid fixture at \(url.path)", file: file, line: line)
         }
         guard let difference = Golden.firstDifference(expected, JSON.parse(value.dump()) ?? value, name) else { return }
+        if env("STUDIO_WRITE_FIXTURES") == "1" {                 // after a change that is meant: write them, then read the diff
+            XCTAssertNoThrow(try Files.write(url.path, value.dump(indent: 2) + "\n"))
+            return XCTFail("written: \(difference)", file: file, line: line)
+        }
         let dump = XCTAttachment(data: Data(value.dump(indent: 1).utf8), uniformTypeIdentifier: "public.json")
         dump.name = "\(name)-\(UUID().uuidString).json"
         dump.lifetime = .keepAlways

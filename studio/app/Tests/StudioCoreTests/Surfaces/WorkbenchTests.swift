@@ -1,0 +1,155 @@
+// The commands for whoever has only a shell: each is used as a script would use it, through CLI.main, and judged by its text and its exit code.
+@_spi(Internal) import SwilChainCore
+import XCTest
+@testable import StudioCore
+
+final class WorkbenchTests: WorkflowBase {
+    private var said: [String] = []
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        let (stdin, say) = (Workbench.stdin, Workbench.say)
+        addTeardownBlock { (Workbench.stdin, Workbench.say) = (stdin, say) }
+        Workbench.say = { [unowned self] in said.append($0) }
+    }
+
+    private func run(_ args: String..., stdin: String = "") -> (code: Int32, out: String) {
+        Workbench.stdin = { stdin }
+        let r = CLI.main(args)
+        return (r.code, r.out)
+    }
+
+    // MARK: outline, edit
+
+    func testOutlineOfAnyFolder() throws {
+        let f = Files.join(tmp, "code/Shop.swift")
+        try Files.write(f, "struct Shop {\n    func sell() {\n    }\n}\n")
+        XCTAssertEqual(run("outline", f).out, "OK: Shop.swift: 2 declarations in 4 lines\n1-4 struct Shop\n  2-3 func sell()\n")
+        XCTAssertEqual(run("outline", Files.join(tmp, "code")).out, "OK: 1 file with declarations\nShop.swift (4 lines): struct Shop\n")
+        XCTAssertEqual(run("outline", f, "Shop.sell").out, "OK: Shop.swift:2-3 func sell()\n2\t    func sell() {\n3\t    }\n")
+        let none = run("outline", f, "buy")
+        XCTAssertEqual(none.code, 1)
+        XCTAssertEqual(none.out, "FAIL: nothing is called buy in Shop.swift\n")
+        XCTAssertEqual(run("outline", Files.join(tmp, "nowhere")).code, 1)
+    }
+
+    func testEditChangesAllBlocksOrNothing() throws {
+        let f = Files.join(tmp, "a.txt")
+        try Files.write(f, "one\ntwo \"$x\" \\n\nthree\nfour")
+        let good = run("edit", f, stdin: "<<<<<<< old\ntwo \"$x\" \\n\n=======\n2 'y'\n2b\n>>>>>>> new\n\n<<<<<<<\nthree\n=======\n>>>>>>>\n<<<<<<<\nfour\n=======\n4\n>>>>>>>\n")
+        XCTAssertEqual(good.code, 0, good.out)
+        XCTAssertEqual(Files.read(f), "one\n2 'y'\n2b\n4")
+        for (bad, says) in [("<<<<<<<\none\n=======\n1\n>>>>>>>\n<<<<<<<\nmissing\n=======\nx\n>>>>>>>\n", "edit 2: old text not found"), ("", "no blocks"), ("hello", "outside a block"),
+                            ("<<<<<<<\none\n=======\n1\n", "not closed"), ("<<<<<<<\non\n=======\nx\n>>>>>>>\n", "FAIL")] {
+            let r = run("edit", f, stdin: bad)
+            XCTAssertEqual(r.code, 1, bad)
+            XCTAssertTrue(r.out.contains(says), r.out)
+            XCTAssertEqual(Files.read(f), "one\n2 'y'\n2b\n4", "nothing is changed: \(bad)")
+        }
+    }
+
+    // MARK: call
+
+    func testCallUsesTheToolsOfARole() throws {
+        let list = run("call")
+        XCTAssertEqual(list.code, 0)
+        XCTAssertTrue(list.out.contains("\nadd_work(") || list.out.contains("queue_work("), list.out)
+        XCTAssertTrue(run("call", "--role", "engineer", "--project", slug).out.contains("file_outline(path?, symbol?)"))
+        XCTAssertTrue(run("call", "--role", "engineer").out.contains("needs --project"))
+
+        try Files.write(Files.join(p["workdir"].s, "A.swift"), "func a() {}\n")
+        let r = run("call", "file_outline", #"{"path": "A.swift"}"#, "--role", "engineer", "--project", slug)
+        XCTAssertEqual(r.out, "OK: A.swift: 1 declaration in 1 lines\n1 func a()\n")
+        XCTAssertEqual(run("call", "file_read", "-", "--role", "engineer", "--project", slug, stdin: #"{"path": "A.swift"}"#).code, 0)
+
+        for (args, says) in [(["call", "diagnose_wrk"], "diagnose_work"), (["call", "diagnose_work"], "diagnose_work("), (["call", "diagnose_work", "7"], "no JSON object"),
+                             (["call", "diagnose_work", #"{"work_id": 999}"#], "FAIL")] {
+            let r = CLI.main(args)
+            XCTAssertEqual(r.code, 1, "\(args)")
+            XCTAssertTrue(r.out.contains(says), r.out)
+        }
+    }
+
+    func testStepsSayWhichOneWasNotAsExpected() throws {
+        let f = Files.join(tmp, "steps.json")
+        try Files.write(f, #"""
+        [{"tool": "handoff", "args": {}, "expect": "no handoff note"},
+         {"tool": "handoff", "args": {}, "expect": "zebra"},
+         {"tool": "handoff", "args": {}, "without": "no handoff"},
+         {"tool": "no_such_tool", "args": {}}]
+        """#)
+        let r = run("call", "--steps", f)
+        XCTAssertEqual(r.code, 1)
+        XCTAssertTrue(r.out.hasPrefix("FAIL: 1 of 4 steps as expected"), r.out)
+        let heads = said.filter { !$0.hasPrefix("      ") }
+        XCTAssertEqual(heads.map { String($0.prefix(5)) }, ["ok  1", "BAD 2", "BAD 3", "BAD 4"])
+        XCTAssertTrue(heads[1].hasSuffix("wants “zebra”"))
+        XCTAssertTrue(heads[2].hasSuffix("must not say “no handoff”"))
+        XCTAssertTrue(said.contains { $0.contains("      OK: no handoff note") }, "what it said instead: \(said)")
+        XCTAssertEqual(run("call", "--steps", Files.join(tmp, "none.json")).code, 1)
+    }
+
+    func testPicturesOfAToolAreKept() throws {
+        let png = Data([1, 2, 3]), dir = Files.join(tmp, "pictures")
+        let reply: (JSON) -> JSON? = { _ in ["result": ["content": [["type": "text", "text": "OK: seen"], ["type": "image", "mimeType": "image/png", "data": J(png.base64EncodedString())]]]] }
+        try Files.mkdir(dir)
+        XCTAssertEqual(Workbench.ask("look", [:], reply, dir, 3), "OK: seen\npicture: \(dir)/3.png")
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: "\(dir)/3.png")), png)
+        XCTAssertEqual(Workbench.ask("look", [:], reply, nil, 3), "OK: seen\n(with a picture; --save DIR keeps it)")
+    }
+
+    func testAWindowOfNoAppNamesThoseThatRun() {
+        let r = run("window", "No Such App 7")
+        XCTAssertEqual(r.code, 1)
+        XCTAssertTrue(r.out.hasPrefix("FAIL: no app No Such App 7 is running; there are "), r.out)
+    }
+
+    // MARK: show, watch
+
+    func testShowIsOnePage() throws {
+        let w = try Projects.enqueue(slug, "feature", "Add a timer")
+        try DB.x("UPDATE work SET state='blocked', stage='qa', next_action='Say which one', blocker='two timers' WHERE id=?", w)
+        try DB.x("INSERT OR REPLACE INTO wf(work_id, state, updated) VALUES(?,?,?)", w,
+                 (["qa": ["passed": false, "commit": "0123456789", "summary": "One defect.", "findings": [["severity": "high", "kind": "bug", "title": "It stops", "detail": "at\nnight"]]]] as JSON).dump(), now())
+        let r = run("show", "#\(w)")
+        XCTAssertEqual(r.code, 0)
+        for s in ["#\(w) feature in \(slug): Add a timer", "step qa", "next: Say which one", "last review of 0123456: not passed: One defect.", "  high bug: It stops | at night"] {
+            XCTAssertTrue(r.out.contains(s), "\(s) is not in\n\(r.out)")
+        }
+        XCTAssertFalse(r.out.contains("\n\n"), "no empty lines")
+        XCTAssertTrue(run("show", "999").out.contains("no work #999"))
+        XCTAssertTrue(run("show", "timer").out.contains("timer is not the number"))
+    }
+
+    func testWatchEndsWhenNothingWillHappenByItself() throws {
+        let w = try Projects.enqueue(slug, "feature", "Add a timer")
+        try DB.x("UPDATE work SET state='waiting_owner', next_action='Answer it' WHERE id=?", w)
+        let over = run("watch", "\(w)")
+        XCTAssertEqual(over.code, 0, over.out)
+        XCTAssertTrue(over.out.contains("Answer it"), over.out)
+        XCTAssertEqual(run("watch").out, "OK: nothing is running or about to\n")
+
+        try DB.x("UPDATE work SET state='queued', not_before=? WHERE id=?", now() + 7200, w)
+        XCTAssertEqual(run("watch", "\(w)").code, 0, "it waits for hours")
+        try DB.x("UPDATE work SET not_before=0 WHERE id=?", w)
+        var o = CLI.Out()
+        try Workbench.watch(w, minutes: 1, &o, every: 0.01)
+        XCTAssertFalse(o.ok)
+        XCTAssertTrue(o.head.hasPrefix("nothing runs this work"), o.head)
+        XCTAssertTrue(run("watch", "999").out.contains("no work #999"))
+    }
+
+    // MARK: usage
+
+    func testUsageTellsWhenToStop() throws {
+        XCTAssertEqual(run("usage", "--pool", "claude", "--stop-at", "97").code, 0)
+        try fresh("codex_sub", 99)
+        XCTAssertEqual(run("usage", "--pool", "claude", "--stop-at", "97").code, 0, "another pool is not asked about")
+        try fresh("claude_sub", 97)
+        let r = run("usage", "--pool", "claude", "--stop-at", "97")
+        XCTAssertEqual(r.code, 1)
+        XCTAssertTrue(r.out.hasPrefix("FAIL: stop here: claude_sub"), r.out)
+        XCTAssertFalse(r.out.contains("codex_sub"))
+        XCTAssertEqual(run("usage").code, 0)
+    }
+}

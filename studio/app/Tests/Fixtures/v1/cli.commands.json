@@ -9,13 +9,13 @@
     "usage": "[--project P]"
   },
   {
-    "help": "Claude and Codex usage by pool",
+    "help": "Claude and Codex usage by pool; --stop-at 97 fails once a window has that much used: time to bring the work to an end",
     "name": "usage",
     "pos": [
       0,
       0
     ],
-    "usage": "[--refresh]"
+    "usage": "[--refresh] [--pool P] [--stop-at PCT]"
   },
   {
     "help": "store a manual usage reading",
@@ -195,7 +195,7 @@
       0,
       7
     ],
-    "usage": "[tier … | specialist … | limit … | add-provider <name> <adapter> <path> <cheap> <standard> <deep> | onboard <provider> | remove|logout <provider>] [--provider P] [--model M] [--effort E] [--clear] [--app SLUG] [--os ios|ipados|macos]"
+    "usage": "[tier \u2026 | specialist \u2026 | limit \u2026 | add-provider <name> <adapter> <path> <cheap> <standard> <deep> | onboard <provider> | remove|logout <provider>] [--provider P] [--model M] [--effort E] [--clear] [--app SLUG] [--os ios|ipados|macos]"
   },
   {
     "help": "open the Studio app: status, what waits for you and why, a button per choice",
@@ -258,7 +258,7 @@
       0,
       12
     ],
-    "usage": "[topic…] [--refresh]"
+    "usage": "[topic\u2026] [--refresh]"
   },
   {
     "help": "readiness checks without provider calls",
@@ -520,5 +520,86 @@
       0
     ],
     "usage": ""
+  },
+  {
+    "help": "where things are in code, without reading it: a file's declarations with their lines, a folder's files with their types, or the source of one SYMBOL (Shop.sell); any folder, Swift, JS, TS, Python, GDScript, Markdown",
+    "name": "outline",
+    "pos": [
+      0,
+      2
+    ],
+    "usage": "[PATH] [SYMBOL]"
+  },
+  {
+    "help": "change a file by exact text, all or nothing; stdin holds blocks of whole lines: <<<<<<< / old / ======= / new / >>>>>>>",
+    "name": "edit",
+    "pos": [
+      1,
+      1
+    ],
+    "usage": "<file>"
+  },
+  {
+    "help": "do the tests fail without the change? Puts changed sources (not tests) back to --base, runs the command (in quotes), restores them; OK: it fails",
+    "name": "red",
+    "pos": [
+      1,
+      1
+    ],
+    "usage": "<command> [--base HEAD] [--minutes 15]"
+  },
+  {
+    "help": "use a studio tool from the shell, as an MCP client would: no TOOL lists them; --role engineer|qa|\u2026 --project P for an app's own; --steps runs a JSON list of {tool, args, expect}; --save keeps the pictures",
+    "name": "call",
+    "pos": [
+      0,
+      2
+    ],
+    "usage": "[TOOL] [JSON|-] [--role owner] [--project P] [--steps FILE] [--save DIR]"
+  },
+  {
+    "help": "look at and use the window of any Mac app: view [FILTER] lists what is in it, tap LABEL, type TEXT --in LABEL, key cmd+s, scroll 300; --save keeps a picture",
+    "name": "window",
+    "pos": [
+      1,
+      3
+    ],
+    "usage": "<PID|APP> [view|tap|type|key|scroll] [LABEL|TEXT|KEY|DY] [--in LABEL] [--save FILE]"
+  },
+  {
+    "help": "a work item on one page: state, what it waits for, criteria, the last review and its findings, checks, commits, time, end of its log",
+    "name": "show",
+    "pos": [
+      1,
+      1
+    ],
+    "usage": "<work>"
+  },
+  {
+    "help": "wait until a work item (or all work) needs no more waiting, printing each step; OK: it stopped, FAIL: it still runs or nothing runs it",
+    "name": "watch",
+    "pos": [
+      0,
+      1
+    ],
+    "usage": "[<work>] [--minutes 9]"
+  },
+  {
+    "help": "what the next assistant must know (state, next steps, traps), for the studio or an app: read it first, write it last; an empty TEXT removes it",
+    "name": "handoff",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": "[--project P] [--write TEXT|-]"
+  },
+  {
+    "help": "a throwaway studio to try things in: a copy of the data with a clone of APP, or without APP a sample app; simulated models, no messages, and with --simulator a simulator of its own",
+    "name": "scratch",
+    "pos": [
+      0,
+      2
+    ],
+    "usage": "[new [APP] | remove NAME | list] [--name N] [--simulator iphone|ipad]"
   }
 ]

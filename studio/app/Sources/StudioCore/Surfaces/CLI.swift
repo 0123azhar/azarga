@@ -234,11 +234,15 @@ public enum CLI {
         }
     }
 
-    static let commands: [Command] = [
+    static let commands = own + Workbench.commands
+    private static let own: [Command] = [
         Command(name: "status", usage: "[--project P]", help: "projects, work and pending approvals", pos: 0...0) { a, o in try status(a["project"], &o) },
-        Command(name: "usage", usage: "[--refresh]", help: "Claude and Codex usage by pool", pos: 0...0) { a, o in
+        Command(name: "usage", usage: "[--refresh] [--pool P] [--stop-at PCT]", help: "Claude and Codex usage by pool; --stop-at 97 fails once a window has that much used: time to bring the work to an end", pos: 0...0) { a, o in
             if a.has("refresh") { _ = try Quota.refresh(force: true) }
-            o.set(true, "usage by pool (labels say how each number was obtained)", try Quota.report().map { r in
+            let all = try Quota.report().filter { r in a["pool"].map { r["pool"].s.hasPrefix($0) } ?? true }, limit = try a.int("stop-at")
+            let over = all.filter { r in limit.map { r["used_pct"].dbl >= Double($0) && r["resets_at"].dbl > now() } ?? false }
+            let head = over.isEmpty ? "usage by pool (labels say how each number was obtained)" : "stop here: " + over.map { "\($0["pool"].s) \($0["win"].s) \(num($0["used_pct"]))%, resets \(when($0["resets_at"]))" }.joined(separator: "; ")
+            o.set(over.isEmpty, head, all.map { r in
                 "\(pad(r["pool"].s, 13)) \(pad(r["win"].s, 10)) used \(lpad(num(r["used_pct"]), 5))%  resets \(when(r["resets_at"]))  \(r["label"].s)  \(r["throttle"].s)"
             })
         },

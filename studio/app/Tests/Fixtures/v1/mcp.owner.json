@@ -186,7 +186,7 @@
             "openWorldHint": false,
             "readOnlyHint": false
           },
-          "description": "A work item's proof ledger: per acceptance criterion (AC1…) the evidence classes it needs (automated, real-device, owner) and why, the recorded evidence that proves it for the candidate commit, what is missing or failed; plus the device run and evidence audit.",
+          "description": "A work item's proof ledger: per acceptance criterion (AC1\u2026) the evidence classes it needs (automated, real-device, owner) and why, the recorded evidence that proves it for the candidate commit, what is missing or failed; plus the device run and evidence audit.",
           "inputSchema": {
             "properties": {
               "work": {
@@ -709,6 +709,28 @@
         {
           "annotations": {
             "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "description": "Notes from one assistant to the next about the studio or an app: state, next steps, traps. Read before you start (no text). Before you stop, write the whole new note as text; an empty text removes it.",
+          "inputSchema": {
+            "properties": {
+              "app": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "name": "handoff"
+        },
+        {
+          "annotations": {
+            "destructiveHint": false,
             "idempotentHint": true,
             "openWorldHint": false,
             "readOnlyHint": true
@@ -1010,7 +1032,7 @@
             "openWorldHint": false,
             "readOnlyHint": true
           },
-          "description": "Look at an app's code through the studio (read only): action list (path, glob), search (pattern, path, glob, ignore_case) or read (path, offset, limit). To change code, queue work.",
+          "description": "Look at an app's code through the studio (read only): action outline (path, symbol: declarations with their lines, or one declaration's source; start here), list (path, glob), search (pattern, path, glob, ignore_case) or read (path, offset, limit). To change code, queue work.",
           "inputSchema": {
             "properties": {
               "action": {
@@ -1035,6 +1057,9 @@
                 "type": "string"
               },
               "pattern": {
+                "type": "string"
+              },
+              "symbol": {
                 "type": "string"
               }
             },

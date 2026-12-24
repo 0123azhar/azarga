@@ -132,12 +132,12 @@ public enum Apple {
     public static func simulatorReadiness() -> JSON { Simulator.readiness() }
 
     static func preferredSimulator(_ devices: [JSON], _ named: String = "") -> JSON? {
-        let key = named.trimmed.lowercased()
-        let iphone = devices.filter { $0["name"].s.lowercased().hasPrefix("iphone") }
-        let choices = iphone.isEmpty ? devices : iphone
+        let key = named.trimmed.lowercased(), usual = devices.filter { !TrialSimulator.isOne($0["name"].s) }      // a trial's is only for whom it is named
+        let iphone = usual.filter { $0["name"].s.lowercased().hasPrefix("iphone") }
+        let choices = iphone.isEmpty ? usual : iphone
         if key.isEmpty { return choices.first }
         return devices.first { $0["name"].s.lowercased() == key || $0["udid"].s.lowercased() == key }
-            ?? devices.first { $0["name"].s.lowercased().contains(key) }
+            ?? usual.first { $0["name"].s.lowercased().contains(key) }
     }
 
     /// Pick (by name/UDID, else config `apple.simulator`, else an iPhone) and boot an available iOS Simulator.

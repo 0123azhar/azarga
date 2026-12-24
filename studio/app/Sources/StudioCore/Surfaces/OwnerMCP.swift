@@ -116,7 +116,7 @@ public final class OwnerMCP {
             .init(name: "studio_overview", desc: "Studio status, what needs the owner, and each app (slug, kind, OSes, what it is doing, open work).",
                   params: []) { [unowned self] _ in
                 let st = try AppState.overview()
-                var lines = ["running: \(st["running"].truthy)  queued: \(st["queued"].int)  paused_all: \(st["paused_all"].truthy)"]
+                var lines = ["running: \(st["running"].truthy)  queued: \(st["queued"].int)  paused_all: \(st["paused_all"].truthy)"] + (try Handoff.overview())
                 for d in st["decisions"].arr {
                     let all = d["options"].strings, mine = all.filter { approves || !Decide.isApproval($0) }
                     lines.append("DECISION work #\(d["work"].int): \(d["text"].s.replacingOccurrences(of: "\n", with: " ").cut(160))  "
@@ -300,6 +300,10 @@ public final class OwnerMCP {
                 try Prefs.set(a["project"].s, a["key"].s, a["value"].s)
                 return fmt(true, "preference \(a["value"].s.trimmed.isEmpty ? "removed" : "saved")", J(try Prefs.list(a["project"].s)))
             },
+            .init(name: "handoff", desc: "Notes from one assistant to the next about the studio or an app: state, next steps, traps. Read before you start (no text). "
+                  + "Before you stop, write the whole new note as text; an empty text removes it.", params: [s("app", required: false), s("text", required: false)]) { [unowned self] a in
+                a["text"].isNull ? try Handoff.text(a["app"].s) : fmt(true, try Handoff.write(a["app"].s, a["text"].s, by: actor))
+            },
             .init(name: "usage_status", desc: "Usage split into Claude and ChatGPT (Codex), with whether each can start work and the reserve kept back.",
                   params: []) { _ in
                 fmt(true, "usage", ["accounts": try AppState.usage(), "reserve_pct": Config.get("reserve")])
@@ -383,11 +387,11 @@ public final class OwnerMCP {
                 lastImage = srv.lastImage
                 return out
             },
-            .init(name: "app_files", desc: "Look at an app's code through the studio (read only): action list (path, glob), search (pattern, path, glob, "
-                  + "ignore_case) or read (path, offset, limit). To change code, queue work.",
-                  params: [s("app"), s("action"), s("path", required: false), s("glob", required: false), s("pattern", required: false),
+            .init(name: "app_files", desc: "Look at an app's code through the studio (read only): action outline (path, symbol: declarations with their lines, or one declaration's source; start here), "
+                  + "list (path, glob), search (pattern, path, glob, ignore_case) or read (path, offset, limit). To change code, queue work.",
+                  params: [s("app"), s("action"), s("path", required: false), s("symbol", required: false), s("glob", required: false), s("pattern", required: false),
                            i("offset", offset, required: false), i("limit", 1...AgentFiles.maxRead, required: false), .init(name: "ignore_case", type: "boolean", required: false)]) { [unowned self] a in
-                guard ["list", "search", "read"].contains(a["action"].s.lowercased()) else { throw StudioError.value("action must be list, search or read") }
+                guard ["outline", "list", "search", "read"].contains(a["action"].s.lowercased()) else { throw StudioError.value("action must be outline, list, search or read") }
                 return try MCPServer(role: "release", project: a["app"].s, actor: actor).forward("file_" + a["action"].s.lowercased(), a)
             },
             .init(name: "studio_guide", desc: "What the studio can do and how: no topic lists the capabilities; a topic (a question in plain words) returns the matching guide entries (screen, commands, owner tools) and manual text.",
