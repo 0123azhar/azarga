@@ -6,7 +6,7 @@
 
 | Step | Command |
 |---|---|
-| Health check (makes no provider calls) | `studio doctor` |
+| Health check (makes no provider calls) | `studio doctor`. It ends with `FAIL` when a required tool is missing, or one that an active app needs, like the iOS Simulator for an iPhone app; the first line names the command that installs it |
 | Run the scheduler (foreground, owner decision 1) | `studio serve`. Stop it with Ctrl-C. On the next start, items that were running are requeued and resume from their checkpoints. |
 | One scheduling round only | `studio run`, or `studio run --drain` to keep going until nothing can run |
 
@@ -14,7 +14,8 @@
 
 ```
 studio enqueue <project> product|feature|fix|qa|release "<title>" [--payload '{"instructions": "...", "acceptance": ["..."]}'] [--priority 1]
-studio new <name> --platforms ios,ipados,macos-appstore --bundle com.example.<name> --parent ~/Developer
+studio bundle --prefix com.yourname                 # once: what the identifiers of your apps start with
+studio new <name> --platforms ios,ipados,macos --parent ~/Developer
 studio adopt <repo> "<Name>" --kind app|game        # the studio works in a worktree on branch studio/<slug>
 ```
 
