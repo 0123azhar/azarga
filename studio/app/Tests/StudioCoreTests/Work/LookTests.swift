@@ -79,6 +79,36 @@ final class LookTests: WorkflowBase {
         XCTAssertEqual(try review("feature", look: scores(1, 1, 1, 1), screen: "struct Clock { let now: Date }").state["qa"]["passed"], .bool(true))
     }
 
+    func testWhoMakesAPictureIsAskedToLookAtIt() {
+        let icon = "App/Assets.xcassets/AppIcon.appiconset/icon.png", phone: JSON = ["platforms": ["ios"]], tool: JSON = ["platforms": ["python"], "policy": ["checks": [["name": "unit", "cmd": ["true"]]]]]
+        for p in [phone, tool] { XCTAssertTrue(Look.brief(["kind": "feature"], p).contains("image_view"), p.dump()) }
+        XCTAssertFalse(Look.brief(["kind": "feature"], tool).contains("IF YOU CHANGE A SCREEN"))
+        let one = Look.pictures(["kind": "feature"], phone, files: ["App/Home.swift", icon])
+        XCTAssertTrue(one.contains("changed \(icon). Look") && one.contains("ui_key home") && one.contains("tinted ones only as files"), one)
+        XCTAssertTrue(Look.pictures(["kind": "feature"], phone, files: (1...6).map { "App/art\($0).PNG" }).contains("6 image files (App/art1.PNG, App/art2.PNG, App/art3.PNG, App/art4.PNG, …)"))
+        for p in [tool, ["platforms": ["macos-appstore"]] as JSON] {
+            let text = Look.pictures(["kind": "feature"], p, files: [icon])
+            XCTAssertTrue(text.contains("image_view") && !text.contains("Home Screen"), "it has none: \(text)")
+        }
+        for (kind, file) in [("fix", icon), ("feature", "App/Home.swift"), ("feature", "Tests/Fixtures/a.png")] { XCTAssertEqual(Look.pictures(["kind": J(kind)], phone, files: [file]), "", file) }
+    }
+
+    /// An icon that only the repair added was in no report of the builder.
+    func testTheReviewerHearsOfPicturesByWhatHasChanged() throws {
+        let wd = p["workdir"].s, base = Git.head(wd)
+        func add(_ rel: String?, dropping old: String? = nil) throws -> String {
+            if let rel { try Files.write(Files.join(wd, rel), rel) }
+            if let old { try FileManager.default.removeItem(atPath: Files.join(wd, old)) }
+            return try XCTUnwrap(try Git.commit(wd, "chore: pictures", trailers: []))
+        }
+        let first = try add("App/a.png"), second = try add("App/b.png"), third = try add(nil, dropping: "App/a.png")
+        XCTAssertEqual(Workflow.toReview(["base": J(base)], p, since: nil), ["App/b.png"], "one that is gone cannot be looked at")
+        XCTAssertEqual(Workflow.toReview(["base": J(base)], p, since: first), ["App/b.png"])
+        XCTAssertEqual(Workflow.toReview(["base": J(base)], p, since: second), [])
+        XCTAssertEqual(Workflow.toReview(["reopened": true], p, since: nil), [], "a review without a change of its own")
+        XCTAssertEqual(Workflow.toReview(["base": J(second)], p, since: nil), []); XCTAssertNotEqual(third, second)
+    }
+
     func testTheBuilderKnowsTheMarksTheReviewerUses() {
         let feature: JSON = ["kind": "feature"]
         for m in Look.marks {

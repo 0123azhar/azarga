@@ -38,7 +38,7 @@ public enum Experts {
         + "(7) Finish by returning only the JSON object the schema asks for."
     }
 
-    static let appleWrite = ["App/**", "Tests/**", "Config/**", "Packages/**", "docs/**", "store/**"]
+    static let appleWrite = ["App/**", "Tests/**", "Config/**", "Packages/**", "docs/**", "store/**", "Scripts/**"]
 
     public static let builtInSpecialists: [Specialist] = [
         Specialist(name: "market_research", handles: ["research"], tools: ["read", "write", "web"], mcp: "research", tier: "cheap", write: ["docs/research/**"],

@@ -493,10 +493,11 @@ public enum Workflow {
             + "anything else you notice (pre-existing or unrelated code, improvements): it becomes follow-up work and does not fail this item. "
         // A re-check looks again only when the look failed before.
         let looks = Look.applies(w, p, files: s["build"]["files"].strings) && (!pick.recheck || !Look.findings(s["qa"]).isEmpty)
+        let pictures = Look.pictures(w, p, files: toReview(s, p, since: pick.recheck ? since : nil))
         s["qa_runs"] = .int(s["qa_runs"].int + 1)
         let (answer, r) = try Experts.dispatch(wid, "qa", "qa", "Independent QA: \(w["title"].s)",
                                              pick.recheck ? recheckPrompt(s["qa"], since: since, acc: acc)
-                                                + (fixing ? "\nREPORTED PROBLEM: \(problem.cut(300))\n" : "\n") + scope + (looks ? Look.review(p) : "") : scope + whatToReview(s, open) + checkAdvice + "If a check hangs or "
+                                                + (fixing ? "\nREPORTED PROBLEM: \(problem.cut(300))\n" : "\n") + scope + (looks ? Look.review(p) : "") + pictures : scope + whatToReview(s, open) + checkAdvice + "If a check hangs or "
                                              + "times out, report it as a P1 finding with its last output instead of rerunning or working around it. "
                                              + (Checks.commands(p).isEmpty ? "" : "This project is verified by project_check only (it has no Xcode project): "
                                                 + "the apple_* and ui_* tools do not apply here, so do not call them and do not fail the verdict for their absence. ")
@@ -506,7 +507,7 @@ public enum Workflow {
                                              + "Mark each finding: kind defect (a code change would fix it) or proof-gap (only device/owner evidence is missing), and "
                                              + "explains_report when it alone could cause the reported problem. " + report
                                              + "Add regression tests for behavior the existing tests miss; never a test that only searches the source text.\nBuilder's root cause: \(s["build"]["root_cause"].s)\nBuilder's summary: \(s["build"]["summary"].s)\n"
-                                             + "Files changed: \(s["build"]["files"].strings.joined(separator: ", "))" + (looks ? Look.review(p) : ""), Schemas.qaReport,
+                                             + "Files changed: \(s["build"]["files"].strings.joined(separator: ", "))" + (looks ? Look.review(p) : "") + pictures, Schemas.qaReport,
                                              risk: Verification.risk(wid, kind: w["kind"].s), acceptance: acc, avoidProvider: s["build"]["provider"].str,
                                              tier: pick.tier, attempt: s["debug_round"].int, recheck: pick.recheck)
         var data = answer

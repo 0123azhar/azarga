@@ -30,22 +30,37 @@ public enum Look {
     }
     private static let drawsRx = Rx(":\\s*(some\\s+)?(View|UIView|NSView|UIViewController|NSViewController|Widget)\\b")
 
+    private static func phone(_ p: JSON) -> Bool { !Set(p["platforms"].strings).isDisjoint(with: ["ios", "ipados"]) }
+
     private static var list: String { marks.map { "\($0.id) (pass \($0.pass)): \($0.asks)" }.joined(separator: "\n- ") }
 
     /// For the builder, before anything is built.
     static func brief(_ w: JSON, _ p: JSON) -> String {
-        guard w["kind"].s != "fix", Checks.commands(p).isEmpty else { return "" }
-        return "\n\nIF YOU CHANGE A SCREEN: an independent reviewer looks at it in the running app and scores it from 1 to 5. One score below its pass mark fails the work:\n- \(list)\n"
+        guard w["kind"].s != "fix" else { return "" }
+        let picture = "\nIF YOU MAKE A PICTURE (an app icon, artwork): look at it with image_view, large and as small as it is used, and correct it before you finish.\n"
+        guard Checks.commands(p).isEmpty else { return picture }
+        return "\n\nIF YOU CHANGE A SCREEN: an independent reviewer looks at it in the running app and scores it from 1 to 5. One score below its pass mark fails the work:\n- \(list)\n" + picture
     }
 
     /// For the reviewer. No tool changes the appearance or text size of a Mac app, because those are the owner's own settings.
     static func review(_ p: JSON) -> String {
-        let sim = !Set(p["platforms"].strings).isDisjoint(with: ["ios", "ipados"])
+        let sim = phone(p)
         return "\nTHE LOOK: this work changed a screen. Open the app (ui_launch, ui_view), look at each changed screen "
             + (sim ? "in light and dark and at the largest text size (ui_view with appearance and text_size), " : "as this Mac shows it (its other appearance and text sizes cannot be shown: do not list them as missed), ")
             + "and fill `look` with one entry for each mark. Score what you saw, never what the code intends; name the screen and what is there. What you could not see goes "
             + "into `missed`, with the reason, and never lowers a score; leave out a mark of which you saw nothing. When you hesitate between two scores, give the lower one.\n- \(list)\n\(examples) "
             + "If the app cannot be opened, leave `look` empty and say why in the summary.\n"
+    }
+
+    /// For the reviewer of new pictures. They were made without a look at them, and measured: one had the right size and was cut off by the edge.
+    static func pictures(_ w: JSON, _ p: JSON, files: [String]) -> String {
+        let made = files.filter { Pictures.isOne($0) && !$0.contains("Tests/") }
+        guard w["kind"].s != "fix", let first = made.first else { return "" }
+        let home = phone(p) && Checks.commands(p).isEmpty ? ", and on the simulator's Home Screen with ui_key home, which shows its default version in every appearance; "
+            + "the dark and tinted ones only as files" : ""
+        return "\nPICTURES: this work made or changed \(made.count == 1 ? first : "\(made.count) image files (\(made.prefix(4).joined(separator: ", "))\(made.count > 4 ? ", …" : ""))"). Look at them "
+            + "with image_view, large and as small as they are used (an app icon: size 60\(home)). "
+            + "What is cut off, too near an edge, off centre or lost at the small size is a P1 defect.\n"
     }
 
     /// The scores of a report. A mark that failed `before` and is left out now keeps its score: nobody has seen the repaired screen.

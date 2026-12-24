@@ -72,6 +72,7 @@ enum SimulatorDriverProject {
             case "tap": at("y").tap()
             case "type": app.typeText(text)
             case "key": press(app, text, c["held"] as? [String] ?? [])
+            case "home": XCUIDevice.shared.press(.home); pause(1)
             case "drag": at("y").press(forDuration: 0.05, thenDragTo: at("to"), withVelocity: XCUIGestureVelocity(number("speed")), thenHoldForDuration: 0)
             case "wheel": if let w = under(app.pickerWheels) { w.adjust(toPickerWheelValue: text) } else { return ["error": "the picker wheel is gone"] }
             case "slide": if let s = under(app.sliders) { s.adjust(toNormalizedSliderPosition: number("to")) } else { return ["error": "the slider is gone"] }

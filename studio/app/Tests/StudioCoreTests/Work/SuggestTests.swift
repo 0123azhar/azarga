@@ -32,6 +32,9 @@ final class GitHubIssueSuggestionTests: Base {
         try DB.kvChange("github_issues.demo") { s in for k in ["at", "tried", "failed"] where !s[k].isNull { s[k] = .double(s[k].dbl - seconds) } }
     }
 
+    /// Whether it holds for the minute of `t` or for this one: on a busy Mac a minute ends between the read and the look at it.
+    private func about(_ t: Double, ago: Double = 0, _ holds: (String) throws -> Bool) rethrows -> Bool { try [t, now()].contains { try holds(AppState.when($0 - ago)) } }
+
     /// `studio suggest`, the tool and the "Next task" of the window waited for the GitHub server, up to 30 seconds when GitHub was slow.
     func testAnAnswerNeverWaitsForGitHub() throws {
         let r = try AppState.advise("demo")
@@ -45,30 +48,33 @@ final class GitHubIssueSuggestionTests: Base {
     }
 
     func testIssuesReadBeforeAreSuggestedWithTheirAge() throws {
+        let t = now()
         try AppState.readIssues("demo")
         XCTAssertEqual(asked.v, 1)
         XCTAssertEqual(try titles(), ["Crash on launch", "Bigger text"], "a bug before a wish, and no pull request")
         XCTAssertEqual(try AppState.advise("demo")["suggestions"].arr.first { $0["title"].s == "Bigger text" }?["kind"].s, "feature")
-        XCTAssertTrue(try note().hasPrefix("GitHub issues of me/demo as of \(AppState.when(now()))"))
+        XCTAssertTrue(try about(t) { try note().hasPrefix("GitHub issues of me/demo as of \($0)") })
         XCTAssertEqual(started, [], "read a moment ago")
         try age(26 * 3600)
-        let old = AppState.when(now() - 26 * 3600), r = try AppState.advise("demo")
-        XCTAssertEqual(r["github"].s, "GitHub issues of me/demo as of \(old). They are being read again now.")
-        XCTAssertEqual(r["suggestions"].arr.first { $0["title"].s == "Crash on launch" }?["why"].s, "Open GitHub issue #7 (as of \(old))")
+        let r = try AppState.advise("demo")
+        XCTAssertTrue(about(t, ago: 26 * 3600) { r["github"].s == "GitHub issues of me/demo as of \($0). They are being read again now." }, r["github"].s)
+        let why = r["suggestions"].arr.first { $0["title"].s == "Crash on launch" }?["why"].s
+        XCTAssertTrue(about(t, ago: 26 * 3600) { why == "Open GitHub issue #7 (as of \($0))" }, why ?? "")
         XCTAssertEqual(started, ["demo"])
         // A closed issue goes with the next read, and an app without open ones has none.
         answer.v = ["issues": []]
+        let again = now()
         try AppState.readIssues("demo")
         XCTAssertEqual(try titles(), [])
-        XCTAssertTrue(try note().contains("as of \(AppState.when(now()))"))
+        XCTAssertTrue(try about(again) { try note().contains("as of \($0)") })
     }
 
     /// Without an answer from GitHub, no issue was suggested, as if none was open.
     func testSaysWhenGitHubWasNotReachable() throws {
-        let issues = answer.v
+        let issues = answer.v, t = now()
         answer.v = nil
         try AppState.readIssues("demo")
-        XCTAssertEqual(try note(), "GitHub issues are missing: GitHub could not be read at \(AppState.when(now())) (no route to host).")
+        XCTAssertTrue(try about(t) { try note() == "GitHub issues are missing: GitHub could not be read at \($0) (no route to host)." })
         XCTAssertEqual(started, [], "it was tried a moment ago")
         try age(120)
         XCTAssertTrue(try note().hasSuffix("Trying again now."))
@@ -79,7 +85,8 @@ final class GitHubIssueSuggestionTests: Base {
         answer.v = "not what the server says"
         try AppState.readIssues("demo")
         XCTAssertEqual(try titles().count, 2, "the last known ones stay")
-        XCTAssertTrue(try note().hasPrefix("GitHub issues of me/demo as of \(AppState.when(now() - 26 * 3600)): GitHub could not be read at \(AppState.when(now())) ("))
+        let text = try note()
+        XCTAssertTrue(about(t, ago: 26 * 3600) { text.hasPrefix("GitHub issues of me/demo as of \($0): GitHub could not be read at ") } && about(t) { text.contains("could not be read at \($0) (") }, text)
     }
 
     /// An app that is not on GitHub, and one whose owner switched GitHub off on Home, has nothing to say about issues.
