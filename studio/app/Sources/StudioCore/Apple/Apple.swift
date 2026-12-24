@@ -271,7 +271,7 @@ public enum Apple {
     }
 
     static func signingFailed(_ log: String) -> Bool {
-        Rx("command codesign failed|errsecinternalcomponent|no signing certificate|no profiles for|requires a (provisioning profile|development team)", ci: true).test(log)
+        Rx("command codesign failed|errsecinternalcomponent|no signing certificate|no profiles for|conflicting provisioning settings|requires a (provisioning profile|development team)", ci: true).test(log)
     }
 
     /// Build or test one platform. platform: macos | ios-device | ios-build | ios-sim. Returns result, summary, errors, blocker.

@@ -26,6 +26,7 @@ final class MacSigningTests: XCTestCase {
         XCTAssertTrue(Apple.signingFailed("App.app: errSecInternalComponent\nCommand CodeSign failed with a nonzero exit code"))
         XCTAssertTrue(Apple.signingFailed("error: \"App\" requires a provisioning profile. Select a provisioning profile in the editor."))
         XCTAssertTrue(Apple.signingFailed("error: No signing certificate \"Mac Development\" found"))
+        XCTAssertTrue(Apple.signingFailed("error: App has conflicting provisioning settings. App is automatically signed, but provisioning profile Mine has been manually specified."))
         XCTAssertFalse(Apple.signingFailed("Tests/AppTests.swift:4: error: XCTAssertEqual failed\n** TEST FAILED **"))
         XCTAssertFalse(Apple.signingFailed("CodeSign /tmp/App.app (in target 'App')\nApp.swift:3: error: cannot find 'x' in scope"))
     }

@@ -53,18 +53,25 @@ public enum Projects {
     }
 
     /// Give the app another identifier: in the studio, and in one commit wherever the app's own files name the old one or something built on it
-    /// (com.me.tide.tests, group.com.me.tide). Returns the files that changed.
+    /// (com.me.tide.tests, group.com.me.tide). Returns the files that changed; none when no file names an identifier.
     @discardableResult
     public static func setBundle(_ slug: String, _ id: String) throws -> [String] {
         guard let p = try DB.project(slug) else { throw StudioError.value("unknown app \(slug)") }
         try check(bundle: id)
         if let t = AppFolder.trouble(p) { throw StudioError.value("\(t.why) \(t.fix)") }
-        let root = p["workdir"].s, old = p["bundle_id"].s, holder = "bundle:\(ProcessInfo.processInfo.processIdentifier):\(randomHex(4))"
-        if id == old { return [] }
+        let root = p["workdir"].s, stored = p["bundle_id"].s, holder = "bundle:\(ProcessInfo.processInfo.processIdentifier):\(randomHex(4))"
+        // A commit of no work item would hold a pull request back, and one on a branch that has been merged would be lost.
+        let branch = Git.run(root, "rev-parse", "--abbrev-ref", "HEAD")
+        if Factory.used(p), try DB.one("SELECT 1 n FROM deliveries WHERE project=? AND branch=?", slug, branch) != nil {
+            throw StudioError.value("\(slug) is on \(branch), the branch of a pull request; queue the change instead: studio enqueue \(slug) fix \"Change the app identifier to \(id)\"")
+        }
         guard try DB.leaseAcquire("repo:\(slug)", holder) else { throw StudioError.value("work is running on \(slug); pause it or wait until it finishes") }
         defer { _ = try? DB.leaseRelease("repo:\(slug)", holder) }
+        // An adopted app has none in the studio, and what is there may not be what the project builds: the project decides.
+        let old = try builtBundle(root, stored: stored)
+        if id == old, id == stored { return [] }
         var files: [String: String] = [:]
-        if !old.isEmpty {
+        if !old.isEmpty, old != id {
             let hits = Sh.run(["git", "-C", root, "grep", "-lzF", "-e", old, "--", "*.xcconfig", "*.pbxproj", "*.plist", "*.entitlements", "*.storekit", "*.swift", "*.cfg", ".game/state.json"])
             guard hits.code <= 1 else { throw StudioError.runtime("git grep: \(hits.err.trimmed.cut(300))") }      // 1: no file names it
             let whole = Rx("(?<![A-Za-z0-9-])" + NSRegularExpression.escapedPattern(for: old) + "(?![A-Za-z0-9-])")
@@ -89,6 +96,20 @@ public enum Projects {
         try DB.x("UPDATE projects SET bundle_id=?, updated=? WHERE slug=?", id, now(), slug)
         try DB.audit("project.bundle", project: slug, ["bundle_id": J(id), "was": J(old), "files": J(changed)])
         return changed
+    }
+
+    /// The identifier that the project's own files give the app: `stored` when one of them names it, else the one that the others are built on
+    /// (com.me.tide of com.me.tide and com.me.tide.tests). "" when they name none.
+    static func builtBundle(_ root: String, stored: String) throws -> String {
+        let r = Sh.run(["git", "-C", root, "grep", "-hE", "PRODUCT_BUNDLE_IDENTIFIER[^=]*=", "--", "*.xcconfig", "*.pbxproj"])
+        guard r.code <= 1 else { throw StudioError.runtime("git grep: \(r.err.trimmed.cut(300))") }                  // 1: no file names one
+        let named = Set(Rx("PRODUCT_BUNDLE_IDENTIFIER[^=\\n]*=\\s*\"?([A-Za-z0-9.-]+)\"?\\s*(;|\\n|$)").all(r.out).map { $0[1] }.filter(isBundle))
+        if named.isEmpty || named.contains(stored) { return stored }
+        let base = named.filter { b in named.allSatisfy { $0 == b || $0.hasPrefix(b + ".") } }
+        guard let one = base.first else {
+            throw StudioError.value("the project has several identifiers (\(named.sorted().prefix(4).joined(separator: ", "))) and none is known as the app's; nothing was changed. Change it in Xcode")
+        }
+        return one
     }
 
     /// The platforms as they are stored. The owner and the agents call a system "macos"; the toolkit wants to know how the app is given out:

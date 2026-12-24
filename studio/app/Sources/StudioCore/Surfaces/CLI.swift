@@ -264,7 +264,7 @@ public enum CLI {
             }
             if a.pos.count == 2 {
                 let files = try Projects.setBundle(a.pos[0], a.pos[1])
-                return o.set(true, "\(a.pos[0]) is \(a.pos[1])", files.map { "changed \($0)" })
+                return o.set(true, "\(a.pos[0]) is \(a.pos[1])", files.isEmpty ? ["no file of the app was changed"] : files.map { "changed \($0)" })
             }
             let apps = try a.pos.isEmpty ? DB.q("SELECT slug, bundle_id FROM projects WHERE state<>'deleted' ORDER BY slug") : [project(a.pos[0])]
             o.set(true, "new apps are called \(Projects.bundlePrefix ?? "com.example (a placeholder; set yours with --prefix com.yourname)").<name>",

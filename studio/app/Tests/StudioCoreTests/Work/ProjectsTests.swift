@@ -271,4 +271,22 @@ final class IdentifierTests: Base {
         XCTAssertTrue(try DB.leaseAcquire("repo:tide", "work:1"))
         XCTAssertThrowsError(try Projects.setBundle("tide", "com.me.tide2")) { XCTAssertTrue("\($0)".contains("work is running on tide"), "\($0)") }
     }
+
+    /// An adopted app has no identifier in the studio, and one can be stored that the project does not have. Both changed no file and said OK.
+    func testTheProjectSaysWhichIdentifierIsChanged() throws {
+        let repo = try gitRepo()
+        try Files.write(Files.join(repo, "Tide.xcodeproj/project.pbxproj"), "PRODUCT_BUNDLE_IDENTIFIER = org.old.tide;\n\"PRODUCT_BUNDLE_IDENTIFIER[sdk=macosx*]\" = \"org.old.tide.tests\";\n")
+        checkedGit(repo, "add", "-A"); checkedGit(repo, "commit", "-qm", "project")
+        let root = try Projects.adopt(repo, "Tide")["workdir"].s, file = Files.join(root, "Tide.xcodeproj/project.pbxproj")
+        XCTAssertEqual(try Projects.setBundle("tide", "com.me.tide"), ["Tide.xcodeproj/project.pbxproj"])
+        XCTAssertEqual(Files.read(file), "PRODUCT_BUNDLE_IDENTIFIER = com.me.tide;\n\"PRODUCT_BUNDLE_IDENTIFIER[sdk=macosx*]\" = \"com.me.tide.tests\";\n")
+        try DB.x("UPDATE projects SET bundle_id='com.me.other' WHERE slug='tide'")
+        XCTAssertEqual(try Projects.setBundle("tide", "com.me.tide"), [])                // the project has it already
+        XCTAssertEqual(try DB.project("tide")?["bundle_id"].s, "com.me.tide")
+
+        try Files.write(file, "PRODUCT_BUNDLE_IDENTIFIER = org.one;\nPRODUCT_BUNDLE_IDENTIFIER = org.two;\n")
+        checkedGit(root, "commit", "-qam", "two apps")
+        XCTAssertThrowsError(try Projects.setBundle("tide", "com.me.new")) { XCTAssertTrue("\($0)".contains("org.one, org.two"), "\($0)") }
+        XCTAssertEqual(try DB.project("tide")?["bundle_id"].s, "com.me.tide")
+    }
 }

@@ -376,6 +376,11 @@ public enum UIDrive {
         return "typed \(text.count) characters"
     }
 
+    /// Whether a field that looks the same after typing did not get the text. Return can send it off and empty the field again.
+    static func missed(_ text: String, role: String, before: String, after: String) -> Bool {
+        !text.isEmpty && !text.contains(where: \.isNewline) && ["AXTextField", "AXTextArea"].contains(role) && before == after
+    }
+
     /// Type with the keys that carry the text, or paste what has none. A field that stays as it was is an error, not a success.
     private static func typeInSimulator(_ project: String, _ text: String, _ field: El?) throws -> String {
         let before = field.map { str($0.ax, kAXValueAttribute) }
@@ -393,7 +398,7 @@ public enum UIDrive {
             post(9, flags: .maskCommand, held: true)                                                       // cmd+v, from the simulator's own clipboard
         }
         settle()
-        if let field, let before, !text.isEmpty, ["AXTextField", "AXTextArea"].contains(field.role), str(field.ax, kAXValueAttribute) == before {
+        if let field, let before, missed(text, role: field.role, before: before, after: str(field.ax, kAXValueAttribute)) {
             throw StudioError.value("the text did not reach \(field.role) \"\(firstNonEmpty(field.label, before))\": tap it, look with ui_view, then type again")
         }
         return "typed \(text.count) characters"

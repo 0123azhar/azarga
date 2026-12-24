@@ -118,10 +118,10 @@ struct NewAppSheet: View {
         Button(busy ? "Creating…" : "Create") {
             busy = true; error = ""
             let n = name, k = kind, pl = Projects.apple.filter { plats.contains($0) }, g = github == "none" ? nil : github, own = prefix.trimmed
-            let slug = Projects.slugify(n)
+            let slug = Projects.slugify(n), id = Projects.defaultBundle(slug, prefix: own.isEmpty ? nil : own)      // as `identifierFields` shows it
             store.fetch({
                 if !own.isEmpty, own != Projects.bundlePrefix { try Projects.setBundlePrefix(own) }
-                return try Projects.new(n, kind: k, platforms: pl, github: g)
+                return try Projects.new(n, kind: k, platforms: pl, bundleId: id, github: g)
             }) { r in
                 busy = false
                 if let e = r["error"].str {
