@@ -312,6 +312,9 @@ let found = Apple.errorsOf(log), ends = ["cannot find 'x' in scope", "Fatal erro
         XCTAssertTrue(try listed())
         let fact = try Rag.ingestText("shared", "lesson:fact-work-\(w)", "Platform fact: a system alarm rings through silent mode", "lesson", title: "lesson", ttlDays: 30)
         XCTAssertEqual(fact, "added")
+        for (round, proof) in [(1, Lessons.byOwner), (2, "ran 20s on a phone without a crash")] {
+            _ = try Rag.ingestText("project:\(slug)", "lesson:work-\(w)-\(round)", "Symptom (owner): silent \(round)\nCause: no permission\nFix: ask\nProven by: \(proof)", "lesson", title: "lesson", ttlDays: 30)
+        }
 
         let r = AppState.updateWork(w, action: "ask-again")
         XCTAssertTrue(r["ok"].truthy && r["message"].s.contains("asks you again"), r.dump())
@@ -321,7 +324,7 @@ let found = Apple.errorsOf(log), ends = ["cannot find 'x' in scope", "Fatal erro
         XCTAssertEqual(st["verification"]["ids"].strings, ["AC1"], st.dump())
         XCTAssertNil(try steps(w)["debug:1"], "a question, not a fault")
         XCTAssertEqual(try count("SELECT COUNT(*) n FROM evidence WHERE work_id=? AND kind='owner-withdrawn' AND result='withdrawn'", w), 1, "the record stays")
-        XCTAssertFalse(try Lessons.list(slug).contains { $0["source"].s == "lesson:fact-work-\(w)" }, "that answer was its proof")
+        XCTAssertEqual(try Lessons.list(slug).map { $0["source"].s }.filter { $0.contains("work-\(w)") }, ["lesson:work-\(w)-2"], "what only that answer had proven")
         try Workflow.ownerVerification(w, passed: true, actor: "test")
         XCTAssertEqual(try Workflow.run(w)["verification"]["status"].s, "passed")
     }

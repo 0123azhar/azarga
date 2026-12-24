@@ -79,15 +79,17 @@ extension Workflow {
             throw StudioError.value("#\(workId) is no finished work that you have confirmed")
         }
         guard try !Scheduler.hasRun(w) else { throw StudioError.value("#\(workId) is still finishing its step; try again in a moment") }
-        try DB.x("UPDATE evidence SET kind='owner-withdrawn', result='withdrawn' WHERE work_id=? AND kind='owner-observed' AND result='pass'", workId)
-        try Lessons.withdraw(workId)
-        try rerun(workId, from: "acceptance_gate")
-        if let row = try DB.one("SELECT next, state FROM wf WHERE work_id=?", workId), var st = JSON.parse(row["state"].str) {
-            st["owner_proven"] = .null
-            try save(workId, row["next"].s, st)
+        try DB.tx {                                              // all of it or nothing: without its answer the item could not be asked about again
+            try DB.x("UPDATE evidence SET kind='owner-withdrawn', result='withdrawn' WHERE work_id=? AND kind='owner-observed' AND result='pass'", workId)
+            try rerun(workId, from: "acceptance_gate")
+            if let row = try DB.one("SELECT next, state FROM wf WHERE work_id=?", workId), var st = JSON.parse(row["state"].str) {
+                st["owner_proven"] = .null
+                try save(workId, row["next"].s, st)
+            }
+            try DB.workSet(workId, ["state": "queued", "not_before": 0, "blocker": "", "next_action": "", "attempts": 0])
+            try DB.audit("evidence.owner_withdrawn", actor: actor, project: w["project"].str, work: workId)
         }
-        try DB.workSet(workId, ["state": "queued", "not_before": 0, "blocker": "", "next_action": "", "attempts": 0])
-        try DB.audit("evidence.owner_withdrawn", actor: actor, project: w["project"].str, work: workId)
+        do { try Lessons.withdraw(workId) } catch { Activity.append(workId, "a lesson from this answer stays: \(error)") }     // they have a connection of their own
         Activity.append(workId, "the owner took “it works” back: the question comes again")
     }
     /// The app's work that the owner has confirmed.

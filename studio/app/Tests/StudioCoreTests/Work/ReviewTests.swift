@@ -49,6 +49,18 @@ final class ReviewTests: WorkflowBase {
         }
     }
 
+    func testAnEarlierFindingThatAFailedReviewLeavesOutIsStillOpen() {
+        func f(_ title: String, _ kind: String = "defect") -> JSON { ["severity": "P1", "title": J(title), "kind": J(kind)] }
+        let long = String(repeating: "The snooze button hides the time ", count: 8), was = [f(long), f("Never rings")]
+        func open(_ now: [JSON]) -> [String] { Workflow.unanswered(now, was).map { $0["title"].s } }
+        XCTAssertEqual(open([f(long.cut(160), "fixed")]), ["Never rings"], "it copies the title as far as it was shown")
+        XCTAssertEqual(open([f("never  RINGS", "proof-gap")]), [long], "an answer that only a device can confirm is one, too")
+        XCTAssertEqual(open([f(long.cut(160), "fixed"), f("Never rings")]), [])
+        XCTAssertEqual(open([f("Snooze is gone", "fixed"), f("The ringing is back", "fixed")]), [], "two answers in other words")
+        XCTAssertEqual(open([f("Something new")]), []); XCTAssertEqual(open([]), [])
+        XCTAssertEqual(Workflow.unanswered([f("x", "fixed")], []), [])
+    }
+
     /// Findings of the checks and of the proof gate are none of a review: those run again.
     func testOnlyAReviewLeavesDoubts() {
         XCTAssertEqual(Workflow.doubts(["qa": ["passed": false, "findings": [lost], "doubts": [lost]]]).count, 1)

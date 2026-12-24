@@ -23,9 +23,19 @@ extension Workflow {
     private static func lines(_ findings: [JSON]) -> String {
         findings.prefix(20).map { f in
             let marks = [f["kind"].s, f["explains_report"].truthy ? "explains_report" : ""].filter { !$0.isEmpty }
-            return "- \(f["severity"].s) \(f["title"].s.cut(160))" + (f["file"].s.isEmpty ? "" : " (\(f["file"].s))") + (marks.isEmpty ? "" : " [\(marks.joined(separator: ", "))]")
+            return "- \(f["severity"].s) \(f["title"].s.cut(shown))" + (f["file"].s.isEmpty ? "" : " (\(f["file"].s))") + (marks.isEmpty ? "" : " [\(marks.joined(separator: ", "))]")
         }.joined(separator: "\n")
     }
+
+    /// The earlier findings that a review which fails the change leaves out: they are still open. One that answers none of them speaks of
+    /// something else, and one with as many answers as there were findings has only worded a title anew.
+    static func unanswered(_ findings: [JSON], _ earlier: [JSON]) -> [JSON] {
+        func title(_ f: JSON) -> String { Verification.norm(f["title"].s.cut(shown)) }
+        let old = Set(earlier.map(title)), answers = findings.filter { $0["kind"].s == "fixed" || old.contains(title($0)) }, named = Set(answers.map(title))
+        return answers.isEmpty || answers.count >= earlier.count ? [] : earlier.filter { !named.contains(title($0)) }
+    }
+    /// How much of a title the reviewer gets to read, and copies.
+    private static let shown = 160
 
     /// Lines and files changed between two commits (numstat; binary files count as one line).
     static func diffSize(_ cwd: String, _ from: String, _ to: String) -> (lines: Int, files: Int) {

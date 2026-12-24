@@ -58,12 +58,15 @@ public enum Lessons {
         + "\\b(?!Info\\.plist)[\\w+-]+\\.(swift|m|mm|h|json|plist|xcconfig|entitlements|xcprivacy|x?cstrings|strings|storyboard|xib|xcodeproj|pbxproj|storekit|caf|wav|aiff?|m4a|mp3|mov|mp4|"
         + "png|jpe?g|heic|svg|pdf|md|txt|csv|sqlite|db|py|sh|gd|tscn)\\b")
 
-    /// The owner's answer about the work was a mistake. A fact that has no other proof is shared no longer.
+    /// The owner's answer about the work was a mistake: what only that answer had proven is no lesson.
     static func withdraw(_ workId: Int) throws {
-        guard try DB.one("SELECT 1 FROM evidence WHERE work_id=? AND result='pass' AND " + observed + " LIMIT 1", workId) == nil,
-              let d = try DB.one("SELECT id FROM rag_docs WHERE source=? AND kind='lesson'", "lesson:fact-work-\(workId)") else { return }
-        try forget(d["id"].int)
+        for d in try DB.q("SELECT d.id FROM rag_docs d WHERE d.kind='lesson' AND d.source LIKE ? "
+            + "AND EXISTS (SELECT 1 FROM rag_fts f WHERE f.doc_id=d.id AND f.text LIKE ?)", "lesson:work-\(workId)-%", "%\nProven by: \(byOwner)%") { try forget(d["id"].int) }
+        guard try DB.one("SELECT 1 FROM evidence WHERE work_id=? AND result='pass' AND " + observed + " LIMIT 1", workId) == nil else { return }
+        for d in try DB.q("SELECT id FROM rag_docs WHERE kind='lesson' AND source IN (?,?)", "lesson:fact-work-\(workId)", "lesson:repeat-work-\(workId)") { try forget(d["id"].int) }
     }
+    /// How a lesson says that no device run, but the owner's answer has proven it.
+    static let byOwner = "owner check"
 
     /// Whether a text names a part of the app that it comes from: its name, identifier or code, or something that `particular` finds. It would mean
     /// nothing in another app and tells what this one is about, so it stays here. When that cannot be told, it does too.

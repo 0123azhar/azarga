@@ -523,9 +523,7 @@ public enum Workflow {
         // A re-check names the earlier findings that are gone, too: they are no open findings (the second repair of work 29 got one to fix).
         let all = data["findings"].arr.filter { $0["kind"].s != "fixed" }, gone = data["findings"].arr.count - all.count
         if gone > 0 { Activity.append(wid, "QA: \(gone) earlier finding(s) fixed") }
-        // It fails the change and does not say of every earlier finding that it is gone: those it leaves out are still open.
-        let earlier = pick.recheck ? s["qa"]["findings"].arr + s["qa"]["doubts"].arr : open, named = Set(data["findings"].arr.map { Verification.norm($0["title"].s) })
-        let left = data["verdict"].s != "pass" && gone > 0 && gone < earlier.count ? earlier.filter { !named.contains(Verification.norm($0["title"].s)) } : []
+        let left = data["verdict"].s == "pass" ? [] : unanswered(data["findings"].arr, pick.recheck ? s["qa"]["findings"].arr + s["qa"]["doubts"].arr : open)
         let outOfScope = all.filter { $0["scope"].s == "out-of-scope" && $0["kind"].s != "proof-gap" && !(fixing && $0["explains_report"].truthy) }
         if !outOfScope.isEmpty {
             try AppState.addFollowUps(p["slug"].s, wid, outOfScope)
@@ -646,7 +644,7 @@ public enum Workflow {
             for it in ledger["items"].arr where it["why"]["real-device"].s == "QA" {     // QA saw a hardware need the rules missed: weak label
                 Learn.label(it["criterion"].s, device: true, owner: it["why"]["owner"].s == "QA", weight: 0.5, source: "qa")
             }
-            Lessons.confirm(&s, p["slug"].s, "proof", proof: firstNonEmpty(s["device_run"]["summary"].s, "owner check"))
+            Lessons.confirm(&s, p["slug"].s, "proof", proof: firstNonEmpty(s["device_run"]["summary"].s, Lessons.byOwner))
             Lessons.repeatCase(s, w, p["slug"].s)
             s["proof_failure"] = .null
             s["verification"] = ["status": "passed", "commit": J(candidate)]
