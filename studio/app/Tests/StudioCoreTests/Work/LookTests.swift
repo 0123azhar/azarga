@@ -39,6 +39,22 @@ final class LookTests: WorkflowBase {
         XCTAssertTrue(Activity.tail(w).contains("the look was not judged"), Activity.tail(w))
     }
 
+    // Work was called unfinished at "craft 3 of 5", because nobody had seen its editor in dark mode. No repair can settle that.
+    func testWhatWasNotSeenIsSaidAndSavedAndCostsNoPoints() throws {
+        let look = scores(5, 4, 4, 5).arr.map { e in
+            var e = e
+            if e["mark"].s == "craft" { e["missed"] = "the editor in dark mode: the Mac's screen was locked" }
+            return e
+        }
+        let (w, s) = try review("feature", look: .array(look))
+        XCTAssertEqual(s["qa"]["passed"], .bool(true))
+        XCTAssertTrue(Activity.tail(w).contains("What nobody saw: craft: the editor in dark mode"), Activity.tail(w))
+        let saved = try DB.kvGet(AppState.followUpKey(slug)).arr
+        XCTAssertEqual(saved.map { $0["title"].s }, ["Follow-up: Look at what the review of work \(w) did not see"])
+        XCTAssertTrue(saved[0]["detail"].s.contains("craft: the editor in dark mode"), saved[0].dump())
+        XCTAssertTrue(Look.review.contains("`missed`") && Look.review.contains("never lowers a score"))
+    }
+
     func testFixesAndWorkWithoutAScreenAreNotJudged() throws {
         XCTAssertEqual(try review("fix", look: scores(1, 1, 1, 1)).state["qa"]["passed"], .bool(true))
         XCTAssertEqual(try review("feature", look: scores(1, 1, 1, 1), screen: "struct Clock { let now: Date }").state["qa"]["passed"], .bool(true))

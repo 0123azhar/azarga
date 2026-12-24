@@ -8,6 +8,7 @@ public enum DesktopDrive {
     static let needAX = "Accessibility permission missing: allow Game Studio (or the terminal running studio) in System Settings > Privacy & Security > Accessibility"
 
     static func ready() throws {
+        guard !UIDrive.locked() else { throw StudioError.value(UIDrive.lockedScreen) }
         guard Privacy.desktopEnabled() else {
             throw StudioError.value("desktop control is off; the owner can enable it on Studio's Privacy & Security page")
         }
@@ -34,6 +35,7 @@ public enum DesktopDrive {
     /// Whole-desktop screenshot, resized to bound image tokens.
     public static func screenshot(_ project: String, _ workId: Int?) -> (String, String) {
         guard Privacy.desktopEnabled() else { return ("", "desktop control is off") }
+        guard !UIDrive.locked() else { return ("", UIDrive.lockedScreen) }
         do { try Privacy.use("desktop", project) } catch { return ("", "\(error)") }
         let path = Files.join(Config.artifacts(project, workId), "desktop-\(fmtTime(now(), "HHmmss"))-\(Int.random(in: 100...999)).png")
         let r = Sh.run(["/usr/sbin/screencapture", "-x", path], timeout: 30)

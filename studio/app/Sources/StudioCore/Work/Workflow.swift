@@ -526,7 +526,11 @@ public enum Workflow {
             !$0["passed"].truthy && ["owner", "real-device"].contains($0["method"].s)
         }
         let plain = looks ? Look.findings(data) : []
-        if looks { Activity.append(wid, "QA: \(Look.summary(data))") }
+        if looks {
+            Activity.append(wid, "QA: \(Look.summary(data))")
+            let missed = Look.missed(data)
+            if !missed.isEmpty { try AppState.addFollowUps(p["slug"].s, wid, [["title": J("Look at what the review of work \(wid) did not see"), "severity": "P2", "detail": J(missed), "file": ""]]) }
+        }
         let blocking = plain + (gapsOnly ? [] : defects.filter { ["P0", "P1"].contains($0["severity"].s) || (fixing && $0["explains_report"].truthy) }
             + accFindings.filter { f in !accGaps.contains(f) })
         let passed = (data["verdict"].s == "pass" || (defects.isEmpty && (!all.isEmpty || awaitingObservation))) && blocking.isEmpty
@@ -637,7 +641,7 @@ public enum Workflow {
         }
         if gapsOnly, need.isEmpty { need = s["qa"]["proof_gaps"].arr.map { $0["title"].s.cut(120) } }
         s["verification"] = ["status": "human-needed", "commit": J(candidate), "missing": J(need), "checks": J(checks.map { $0["check"].s }),
-                             "ids": J(checks.map { $0["id"].s })]
+                             "ids": J(checks.map { $0["id"].s }), "notes": J(checks.map { $0["how"].s })]
         s["blocked"] = J("verification needed: " + need.joined(separator: "; "))
         try DB.workSet(wid, ["next_action": Proof.ownerAction(checks, candidate: candidate, mac: Proof.onMac(p, w), deviceRun: s["device_run"])])
         return nil
@@ -864,14 +868,14 @@ public enum Workflow {
         guard let w = try DB.work(workId), let row = try DB.one("SELECT state FROM wf WHERE work_id=?", workId),
               let st = JSON.parse(row["state"].s) else { return nil }
         if st["blocked"].s.hasPrefix("verification needed:") {
-            return ["candidate": st["verification"]["commit"], "checks": st["verification"]["checks"], "ids": st["verification"]["ids"], "gate": true]
+            return ["candidate": st["verification"]["commit"], "checks": st["verification"]["checks"], "ids": st["verification"]["ids"], "notes": st["verification"]["notes"], "gate": true]
         }
         let candidate = firstNonEmpty(st["candidate_sha"].s, st["proof"]["commit"].s, st["verification"]["commit"].s)
         guard !candidate.isEmpty else { return nil }              // nothing built yet: there is nothing to test on a device
         let ledger = try Proof.ledger(w, criteria: acceptance(st, w), report: st["qa"], candidate: candidate, extraOwner: Set(st["audit_owner"].strings))
         let checks = Proof.quickChecks(ledger)
         guard !checks.isEmpty else { return nil }
-        return ["candidate": J(candidate), "checks": J(checks.map { $0["check"].s }), "ids": J(checks.map { $0["id"].s }), "gate": false]
+        return ["candidate": J(candidate), "checks": J(checks.map { $0["check"].s }), "ids": J(checks.map { $0["id"].s }), "notes": J(checks.map { $0["how"].s }), "gate": false]
     }
 
     public static func ownerVerification(_ workId: Int, passed: Bool, failed: [String] = [], note: String = "", actor: String) throws {

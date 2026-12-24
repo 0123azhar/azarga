@@ -33,6 +33,11 @@ final class QuestionTests: WorkflowBase {
         XCTAssertTrue(q.text.contains("THE STUDIO ASKS YOU TO CHECK:  On a physical iPhone or iPad, check the points below for commit "), q.text)
         XCTAssertTrue(q.text.contains(", then answer Works, or name the check that fails."), q.text)
         for c in criteria { XCTAssertEqual(q.text.components(separatedBy: c).count, 2, "\(c)\n\(q.text)") }
+        XCTAssertFalse(q.text.contains("The reviewer says"), "it said nothing")
+        try DB.x("UPDATE wf SET state=json_set(state,'$.verification.notes',json('[\"Lock it first.\",\"\",\"\"]')) WHERE work_id=?", w)
+        let noted = try XCTUnwrap(Question.about(work: w, in: try AppState.state()))
+        XCTAssertTrue(noted.text.contains(criteria[0] + "\nThe reviewer says: Lock it first.\n\n[AC2]"), noted.text)
+        XCTAssertEqual(noted.checks.map(\.text), q.checks.map(\.text), "the answers name the check alone")
         let page = try XCTUnwrap(AppState.apps().first { $0["slug"].s == slug })["now"].s, own = try XCTUnwrap(WorkGlance.read(w)).why
         XCTAssertEqual(page, "Now: #\(w) “Wake-up alarm” is built and tested, and needs your check.")
         for text in [q.text, page, own] { XCTAssertFalse(text.contains("verification needed") || text.contains("STUCK"), text) }

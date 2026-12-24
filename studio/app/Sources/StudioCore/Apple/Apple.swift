@@ -46,7 +46,7 @@ public enum Apple {
         (Rx("no account for team|no accounts|sign in with your apple id|unable to log in"), "Sign in again in Xcode > Settings > Accounts."),
         (Rx("isn.t registered in your developer account|must be registered in order to be included in a provisioning profile"),
          "Register this device with your team: keep it connected and unlocked, open Xcode > Window > Devices and Simulators once (Xcode adds it), then resume."),
-        (Rx("no profiles for|no signing certificate|requires a development team|provisioning profile|code ?sign(ing)? (error|is required)"),
+        (Rx("no profiles for|no signing certificate|requires a development team|provisioning profile(?!:)|code ?sign(ing)? (error|is required)"),
          "Signing is not ready for this bundle id. Open the project once in Xcode with your team selected, or set apple.team_id."),
         (Rx("unable to find a (destination|device)|device .{0,40}(unavailable|disconnected|not connected|not found)|timed out waiting for .*device"
             + "|no devices? (found|available)|could not locate device|connection (was )?(invalidated|interrupted|lost)"),
@@ -237,12 +237,19 @@ public enum Apple {
         return out
     }
 
+    /// What only the owner can clear, by the log of a build, an installation or a launch; "" for anything else.
     static func blockerOf(_ log: String, tests: JSON? = nil) -> String {
         // A completed XCTest assertion is actionable even when another line mentions provisioning.
         if let tests, tests["failed"].int > 0, tests["failures"].strings.contains(where: {
             Rx("\\bXCT(?:Assert[A-Za-z]*|Unwrap|Fail) failed\\b").test($0)
         }) { return "" }
-        let low = log.lowercased()
+        // Tests that ran were built, signed and installed. What can have stopped the others comes after the last one that ended.
+        var text = log
+        if let tests, tests["passed"].int + tests["failed"].int > 0 {
+            let lines = log.lines
+            if let last = lines.lastIndex(where: { XcodeWatch.pass.test($0) || XcodeWatch.fail.test($0) }) { text = lines[(last + 1)...].joined(separator: "\n") }
+        }
+        let low = text.lowercased()
         return blockers.first { $0.0.test(low) }?.1 ?? ""
     }
 

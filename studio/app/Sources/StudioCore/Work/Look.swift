@@ -39,8 +39,9 @@ public enum Look {
     }
 
     /// For the reviewer.
-    static let review = "\nTHE LOOK: this work changed a screen. Open the app (ui_launch, ui_view), look at each changed screen in light and dark and at a large text size, and fill `look` with one entry "
-        + "for each mark. Score what you saw, never what the code intends; name the screen and what is there. When you hesitate between two scores, give the lower one.\n- \(list)\n\(examples) "
+    static let review = "\nTHE LOOK: this work changed a screen. Open the app (ui_launch, ui_view), look at each changed screen in light and dark and at the largest text size (ui_view with appearance and text_size), "
+        + "and fill `look` with one entry for each mark. Score what you saw, never what the code intends; name the screen and what is there. What you could not see goes "
+        + "into `missed`, with the reason, and never lowers a score; leave out a mark of which you saw nothing. When you hesitate between two scores, give the lower one.\n- \(list)\n\(examples) "
         + "If the app cannot be opened, leave `look` empty and say why in the summary.\n"
 
     /// The scores below their pass mark, as findings that a code change can settle.
@@ -52,10 +53,16 @@ public enum Look {
         }
     }
 
+    /// What the review could not see. No repair settles that, so it is no finding: it is saved to be looked at later.
+    static func missed(_ report: JSON) -> String {
+        report["look"].arr.compactMap { e in e["missed"].s.trimmed.isEmpty ? nil : "\(e["mark"].s): \(e["missed"].s.trimmed.cut(200))" }.joined(separator: "; ")
+    }
+
     /// One line for the activity: the scores, or that nobody looked.
     static func summary(_ report: JSON) -> String {
         let given = marks.compactMap { m in report["look"].arr.last { $0["mark"].s == m.id }.map { "\(m.id) \($0["score"].s)/\(m.pass)" } }
         return given.isEmpty ? "the look was not judged: \(firstNonEmpty(report["summary"].s.cut(160), "the review gave no scores"))"
             : "the look (score/pass mark): " + given.joined(separator: ", ") + (given.count < marks.count ? "; the other marks were not judged" : "")
+            + (missed(report).isEmpty ? "" : ". What nobody saw: " + missed(report))
     }
 }

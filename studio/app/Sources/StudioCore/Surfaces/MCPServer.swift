@@ -272,6 +272,12 @@ public final class MCPServer {
             guard let sel else { return MCPServer.fmt(false, "iOS Simulator \(st["state"].s): \(st["detail"].s)", ["reason": st["reason"]]) }
             device = sel
         }
+        if plat == "ios-device" {
+            guard act == "test" else { return MCPServer.fmt(false, "to build for a device, use apple_install_launch", nil) }
+            let pick = DeviceRun.pick(try MCPServer.devices(), types: ["iphone", "ipad"])
+            guard let d = pick.device else { return MCPServer.fmt(false, pick.refusal["summary"].s, ["blocker": pick.refusal["blocker"]]) }
+            device = d
+        }
         let r = try MCPServer.xcode(project, workId, plat, act, device)
         return MCPServer.fmt(r["result"].s == "pass", "\(act) \(platform): \(r["result"].s) - \(r["summary"].s)", ["errors": r["errors"], "blocker": r["blocker"]])
     }
@@ -400,7 +406,8 @@ public final class MCPServer {
             },
             Tool(name: "apple_build", desc: "Build. platform: macos; ios-build (iOS/iPadOS compile check, unsigned); or ios-sim (available iOS Simulator). Records evidence.",
                  params: [s("platform")]) { [unowned self] a in try runXcode(a["platform"].s, "build") },
-            Tool(name: "apple_test", desc: "Run the unit tests. platform: macos; ios-build (iOS/iPadOS compile check only); or ios-sim (boots an available Simulator and runs XCTest). Records evidence.",
+            Tool(name: "apple_test", desc: "Run the unit tests. platform: macos; ios-build (iOS/iPadOS compile check only); ios-sim (boots an available Simulator and runs XCTest); "
+                 + "or ios-device (the connected iPhone or iPad, for a failure that only a device shows). Records evidence.",
                  params: [s("platform")]) { [unowned self] a in try runXcode(a["platform"].s, "test") },
             Tool(name: "apple_install_launch", desc: "Build for a connected iPhone/iPad (name, model or UDID; empty = the only available one), install, launch and "
                  + "confirm it keeps running. Once per device and code version: a pass is not repeated and a failure stays final until the code "
@@ -458,8 +465,13 @@ public final class MCPServer {
                 return try uiLook(r["summary"].s, "")
             },
             Tool(name: "ui_view", desc: "Look at the running app: screenshot plus numbered on-screen elements (role, label, value, centre). "
-                 + "query filters elements; screenshot=false skips the image.", params: [s("query", required: false), Param(name: "screenshot", type: "boolean", required: false)]) { [unowned self] a in
-                try uiLook("screen", a["query"].s, image: a["screenshot"].isNull || a["screenshot"].truthy)
+                 + "query filters elements; screenshot=false skips the image. For this one look a simulator can show the screen in another "
+                 + "appearance (light|dark) and text_size (normal|largest).",
+                 params: [s("query", required: false), Param(name: "screenshot", type: "boolean", required: false), s("appearance", required: false), s("text_size", required: false)]) { [unowned self] a in
+                let mode = [a["appearance"].s, a["text_size"].s.isEmpty ? "" : a["text_size"].s + " text"].filter { !$0.isEmpty }.joined(separator: ", ")
+                return try UIDrive.shown(project, appearance: a["appearance"].s, textSize: a["text_size"].s) {
+                    try uiLook(mode.isEmpty ? "screen" : "screen in \(mode), for this look only", a["query"].s, image: a["screenshot"].isNull || a["screenshot"].truthy)
+                }
             },
             Tool(name: "ui_tap", desc: "Tap/click an element by id (from ui_view) or label, or a screen point x,y. Returns the new screen.",
                  params: [i("id", anyInt), s("label", required: false), i("x", coord), i("y", coord)]) { [unowned self] a in

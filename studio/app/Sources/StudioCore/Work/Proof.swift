@@ -54,7 +54,7 @@ public enum Proof {
     /// What each criterion needs and which stage asked for it: [{id, criterion, needs, why, qa}].
     static func requirements(_ w: JSON, _ criteria: [String], _ report: JSON, extraOwner: Set<String> = []) -> [JSON] {
         let ml = Config.get("learn.needs"), tDev = ml["device"].optDbl ?? 0.75, tOwn = ml["owner"].optDbl ?? 0.8
-        var out: [JSON] = [], anyDevice = false, anyOwner = false
+        var out: [JSON] = [], anyDevice = false, anyOwner = false, unseen: JSON?
         for (i, c) in criteria.enumerated() {
             var why: [String: String] = [:]
             let discipline = isDiscipline(c)
@@ -72,7 +72,9 @@ public enum Proof {
                 }
             }
             let q = qaCheck(report, c)
-            if let q, q["method"].s == "real-device" || (q["method"].s == "owner" && !discipline) {
+            if discipline {
+                if let q, q["method"].s == "real-device" { unseen = q }          // the words of the studio's own rule say nothing to a person
+            } else if let q, q["method"].s == "real-device" || q["method"].s == "owner" {
                 if why["real-device"] == nil { why["real-device"] = "QA" }
                 if q["method"].s == "owner", why["owner"] == nil { why["owner"] = "QA" }
             }
@@ -85,12 +87,12 @@ public enum Proof {
         }
         // The report itself needs hardware or a person (rules on the title and instructions) but no criterion carries it.
         let work = Verification.inferredMethods(Verification.report(w))      // the criteria have been asked one by one
-        let dev = work.contains("real-device") && !anyDevice, own = work.contains("owner") && !anyOwner
+        let dev = unseen != nil || (work.contains("real-device") && !anyDevice), own = work.contains("owner") && !anyOwner
         if dev || own {
             let reported = Verification.brief(w)
-            let why: JSON = own ? ["real-device": "rule (reported)", "owner": "rule (reported)"] : ["real-device": "rule (reported)"]
+            let device = unseen == nil ? "rule (reported)" : "QA", why: JSON = own ? ["real-device": J(device), "owner": "rule (reported)"] : ["real-device": J(device)]
             out.insert(["id": J(reportedId), "criterion": J(reported.trimmed.cut(240)), "needs": J(own ? ["real-device", "owner"] : ["real-device"]),
-                        "why": why, "qa": .null], at: 0)
+                        "why": why, "qa": unseen ?? .null], at: 0)
         }
         return out
     }
@@ -168,7 +170,7 @@ public enum Proof {
             it["missing"] = J(missing)
             it["failed"] = J(failed)
             it["status"] = J(!failed.isEmpty ? "failed" : missing.isEmpty ? "proven" : "missing")
-            if q["passed"] == .bool(false), !q["evidence"].s.trimmed.isEmpty { it["qa_note"] = J(q["evidence"].s.cut(160)) }
+            if q["passed"] == .bool(false), !q["evidence"].s.trimmed.isEmpty { it["qa_note"] = J(q["evidence"].s.cut(300)) }
             it["qa"] = nil
             items.append(it)
         }

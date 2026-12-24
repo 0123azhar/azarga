@@ -147,14 +147,32 @@ final class WorkflowCostTests: WorkflowBase {
         let old = try Projects.enqueue(slug, "fix", "Old"), w = try Projects.enqueue(slug, "fix", "New"), row = try XCTUnwrap(DB.work(w))
         try spent(w, "qa:0", 600)
         for (key, n) in [("qa:2", 900), ("qa:3", 150), ("qa:4", 100)] { try spent(old, key, n) }
-        XCTAssertNil(try Experts.usualRecheck(slug), "two say nothing yet: the first review came in round 2")
+        XCTAssertNil(try Experts.usualReview(slug, recheck: true), "two say nothing yet: the first review came in round 2")
         XCTAssertThrowsError(try Experts.checkBudget(row, w, "qa", 1, continuing: false, recheck: true))
         try spent(old, "qa:5", 700)
-        XCTAssertEqual(try Experts.usualRecheck(slug), 150, "one expensive one does not count for more")
+        XCTAssertEqual(try Experts.usualReview(slug, recheck: true), 150, "one expensive one does not count for more")
         XCTAssertNoThrow(try Experts.checkBudget(row, w, "qa", 1, continuing: false, recheck: true))
         XCTAssertThrowsError(try Experts.checkBudget(row, w, "qa", 1, continuing: false), "a full review after the item was reopened")
         try spent(w, "qa:1", 300)
         XCTAssertThrowsError(try Experts.checkBudget(row, w, "qa", 2, continuing: false, recheck: true), "900 of 1,000 are spent")
+    }
+
+    /// The same item, a day later: its criteria read differently, so it had to be reviewed in full again, and stopped at once.
+    func testASecondFullReviewIsForecastAtItsUsualPrice() throws {
+        try Config.set("work_token_budget", 0)
+        try Config.set("node_token_budget.qa", 1000)
+        func reviewed(_ n: Int) throws -> Int {
+            let w = try Projects.enqueue(slug, "fix", "Fix \(randomHex(4))")
+            try DB.x("INSERT INTO steps(work_id,project,node,key,state,tokens) VALUES(?,?,'qa','qa:0','done',?)", w, slug, (["input": .int(n), "output": 0] as JSON).dump())
+            return w
+        }
+        let w = try reviewed(600), row = try XCTUnwrap(DB.work(w))
+        _ = try reviewed(200)
+        XCTAssertThrowsError(try Experts.checkBudget(row, w, "qa", 2, continuing: false), "two say nothing yet")
+        _ = try reviewed(300)
+        XCTAssertEqual(try Experts.usualReview(slug, recheck: false), 300)
+        XCTAssertNil(try Experts.usualReview(slug, recheck: true))
+        XCTAssertNoThrow(try Experts.checkBudget(row, w, "qa", 2, continuing: false))
     }
 
     func testWorkCostByNodeModelAndRound() throws {

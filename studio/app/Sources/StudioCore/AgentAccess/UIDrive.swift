@@ -24,6 +24,10 @@ public enum UIDrive {
     static let needAX = "Accessibility permission missing: the owner must allow Game Studio (or the terminal running studio) in "
         + "System Settings > Privacy & Security > Accessibility"
 
+    /// While the Mac's screen is locked, macOS shows no program the windows of another, and keys go to the login window.
+    static var locked: () -> Bool = { (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false }    // tests set it
+    static let lockedScreen = "the Mac's screen is locked: macOS hides every window, so there are no elements, taps, keys or scrolling until the owner unlocks it"
+
     // ------------------------------------------------------------------ launch
     /// Build if needed, launch, and remember the session. platform: macos | ios-sim. Returns result, summary.
     public static func launch(_ project: String, _ workId: Int?, _ platform: String, simulator: String = "") throws -> JSON {
@@ -268,9 +272,38 @@ public enum UIDrive {
         return (path, "")
     }
 
+    static let textSizes = ["normal": "large", "largest": "accessibility-extra-extra-extra-large"]
+
+    /// One look with another appearance (light, dark) or text size (normal, largest). The simulator has its own settings back when the look
+    /// ends, so that no test runs with the reviewer's.
+    static func shown<T>(_ project: String, appearance: String, textSize: String, wait: Double = 1.5,
+                         _ sh: ([String]) -> (Int32, String) = { Apple.sh($0, timeout: 20) }, _ look: () throws -> T) throws -> T {
+        guard !appearance.isEmpty || !textSize.isEmpty else { return try look() }
+        guard ["", "light", "dark"].contains(appearance) else { throw StudioError.value("appearance must be light or dark") }
+        guard textSize.isEmpty || textSizes[textSize] != nil else { throw StudioError.value("text_size must be normal or largest") }
+        let s = session(project)
+        guard s["platform"].s == "ios-sim" else { throw StudioError.value("appearance and text_size work only for an app that runs in the iOS Simulator") }
+        func ui(_ args: String...) -> (Int32, String) { sh(["xcrun", "simctl", "ui", s["udid"].s] + args) }
+        var own: [(option: String, value: String)] = []
+        defer { for o in own { _ = ui(o.option, o.value) } }
+        for (option, value) in [("appearance", appearance), ("content_size", textSizes[textSize] ?? "")] where !value.isEmpty {
+            let r = ui(option), was = r.1.trimmed
+            guard r.0 == 0, !["", "unsupported", "unknown"].contains(was) else { throw StudioError.value("this simulator cannot change its \(option): \(was.cut(200))") }
+            guard was != value else { continue }
+            own.append((option, was))
+            let set = ui(option, value)
+            guard set.0 == 0 else { throw StudioError.value("the simulator did not change its \(option): \(set.1.trimmed.cut(200))") }
+        }
+        if !own.isEmpty { Thread.sleep(forTimeInterval: wait) }          // the app draws itself again
+        return try look()
+    }
+
     /// Text view of the screen: numbered elements with their centre in screen points. query filters by label/value/role.
     public static func view(_ project: String, query: String = "", max: Int = 60) -> (Bool, String) {
         guard alive(project) else { return (false, "no app running; call ui_launch first") }
+        if locked() {
+            return session(project)["platform"].s == "ios-sim" ? (true, lockedScreen + ". The screenshot, and ui_view with appearance or text_size, still work") : (false, lockedScreen)
+        }
         guard trusted() else { return (false, needAX) }
         let q = query.lowercased()
         let els = elements(project).enumerated().filter { q.isEmpty || "\($0.element.role) \($0.element.label) \($0.element.value)".lowercased().contains(q) }
@@ -304,6 +337,7 @@ public enum UIDrive {
 
     static func ready(_ project: String) throws {
         guard alive(project) else { throw StudioError.value("no app running; call ui_launch first") }
+        guard !locked() else { throw StudioError.value(lockedScreen) }
         guard trusted() else { throw StudioError.value(needAX) }
         try Privacy.use("app", project)                              // shows the "screen in use" frame; refuses after the owner's Stop
     }
