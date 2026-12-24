@@ -282,7 +282,7 @@ public enum Apple {
     }
 
     /// Build or test one platform. platform: macos | ios-device | ios-build | ios-sim. Returns result, summary, errors, blocker.
-    public static func xcode(_ project: String, _ workId: Int?, _ platform: String, _ action: String = "test", device: JSON? = nil) throws -> JSON {
+    public static func xcode(_ project: String, _ workId: Int?, _ platform: String, _ action: String = "test", device: JSON? = nil, agent: Bool = false) throws -> JSON {
         guard let p = try DB.project(project) else { throw StudioError.value("unknown project \(project)") }
         if project == "game-producer" {
             guard platform == "macos" else { return ["result": "fail", "summary": "studio self-QA supports macos only", "errors": []] }
@@ -332,6 +332,7 @@ public enum Apple {
                 + (team.isEmpty ? [] : ["DEVELOPMENT_TEAM=\(team)"])
             (kind, target, os, sdk, devName) = ("real-device", "\(d["type"].s) (\(d["model"].s))", d["os"].s, tc["sdks"]["iphoneos"].s, d["name"].s)
         case "ios-sim":
+            try SimulatorDisplay.restore(d["udid"].s)
             args += ["-destination", "platform=iOS Simulator,id=\(d["udid"].s)"]
             (kind, target, os, sdk, devName) = ("simulator", "Simulator \(d["name"].s)", d["runtime"].s, tc["sdks"]["iphonesimulator"].s, d["name"].s)
         default: throw StudioError.value("unknown platform \(platform)")
@@ -365,7 +366,9 @@ public enum Apple {
         if !plist.isEmpty { summary = "built, but the app's Info.plist is wrong (\(plist.count) problem\(plist.count == 1 ? "" : "s"))" }
         if !ok, !errs.isEmpty { summary += " | " + errs.prefix(6).joined(separator: " | ") }
         let result = ok ? "pass" : (blk.isEmpty ? "fail" : "blocked")
-        let eid = try record(project, workId, kind, action, target, result, summary, logPath: logPath, sdk: sdk, os: os, device: devName,
+        // What an agent runs on a device while it works is no proof of the finished build: `Proof.ledger` reads the studio's own runs.
+        let check = agent && kind == "real-device" && action == "test" ? "agent-test" : action
+        let eid = try record(project, workId, kind, check, target, result, summary, logPath: logPath, sdk: sdk, os: os, device: devName,
                              detail: ["duration_s": .int(Int((now() - t0).rounded())), "xcode": tc["xcode"], "tests": tests ?? .null, "blocker": J(blk),
                                      "info_plist": J(plist)])
         return ["result": J(result), "summary": J(summary), "errors": J(errs), "blocker": J(blk), "evidence_id": .int(eid), "kind": J(kind),

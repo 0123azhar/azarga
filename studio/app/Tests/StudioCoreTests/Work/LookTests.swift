@@ -36,6 +36,7 @@ final class LookTests: WorkflowBase {
     func testAScreenNobodyCouldOpenIsSaidAndNotInvented() throws {
         let (w, s) = try review("feature", look: [])
         XCTAssertEqual(s["qa"]["passed"], .bool(true))
+        XCTAssertTrue(try DB.kvGet(AppState.followUpKey(slug))[0]["detail"].s.contains("design, character, craft, use: no score"), "somebody still has to look")
         XCTAssertTrue(Activity.tail(w).contains("the look was not judged"), Activity.tail(w))
     }
 
@@ -52,7 +53,25 @@ final class LookTests: WorkflowBase {
         let saved = try DB.kvGet(AppState.followUpKey(slug)).arr
         XCTAssertEqual(saved.map { $0["title"].s }, ["Follow-up: Look at what the review of work \(w) did not see"])
         XCTAssertTrue(saved[0]["detail"].s.contains("craft: the editor in dark mode"), saved[0].dump())
-        XCTAssertTrue(Look.review.contains("`missed`") && Look.review.contains("never lowers a score"))
+        let offered = try XCTUnwrap(AppState.suggestions(slug, "").first { $0["title"].s == saved[0]["title"].s })
+        XCTAssertEqual(offered["kind"], "qa", "a fix would find nothing to repair, and nobody judges its look")
+        XCTAssertTrue(Look.review(p).contains("`missed`") && Look.review(p).contains("never lowers a score"))
+    }
+
+    /// A second review that could not open the app left the mark out, and that cleared the finding.
+    func testAMarkThatFailedStaysFailedUntilSomebodySeesTheRepair() {
+        let before = scores(2, 4, 4, 5), left: JSON = ["look": .array(scores(5, 4, 4, 5).arr.filter { $0["mark"].s != "design" })]
+        let now = Look.scores(left, before: before)
+        XCTAssertEqual(now.arr.map { $0["mark"].s + $0["score"].s }, ["design2", "character4", "craft4", "use5"])
+        XCTAssertEqual(Look.findings(["look": now]).map { $0["title"].s }, ["The look: design is below its pass mark"])
+        XCTAssertTrue(Look.findings(["look": now])[0]["detail"].s.contains("Not seen: nobody has seen it since the repair"))
+        XCTAssertEqual(Look.scores(["look": scores(5, 4, 4, 5)], before: before), scores(5, 4, 4, 5), "seen again: the new score counts")
+        XCTAssertEqual(Look.scores(left, before: scores(5, 4, 4, 5)).arr.count, 3, "one that had passed is just not judged")
+    }
+
+    func testAMacAppIsJudgedAsTheMacShowsIt() {
+        XCTAssertFalse(Look.review(["platforms": ["macos-appstore"]]).contains("ui_view with appearance"), "no tool can show that")
+        XCTAssertTrue(Look.review(["platforms": ["ios", "macos-appstore"]]).contains("ui_view with appearance"))
     }
 
     func testFixesAndWorkWithoutAScreenAreNotJudged() throws {
@@ -64,7 +83,7 @@ final class LookTests: WorkflowBase {
         let feature: JSON = ["kind": "feature"]
         for m in Look.marks {
             XCTAssertTrue(Look.brief(feature, p).contains("\(m.id) (pass \(m.pass)): \(m.asks)"))
-            XCTAssertTrue(Look.review.contains("\(m.id) (pass \(m.pass)): \(m.asks)"))
+            XCTAssertTrue(Look.review(p).contains("\(m.id) (pass \(m.pass)): \(m.asks)"))
         }
         XCTAssertEqual(Look.brief(["kind": "fix"], p), "")
     }

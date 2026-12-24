@@ -148,8 +148,8 @@ extension AppState {
         }
         let titled = Set(try DB.q("SELECT title FROM work WHERE project=?", slug).map { $0["title"].s.lowercased() })
         for fu in try DB.kvGet(followUpKey(slug)).arr where !titled.contains(fu["title"].s.lowercased()) {
-            add(["P0": 88, "P1": 78, "P2": 50][fu["severity"].s] ?? 40, "fix", fu["title"].s,
-                fu["detail"].s + (fu["file"].s.isEmpty ? "" : "\nFile: \(fu["file"].s)"), "QA of work #\(fu["work"].int) found this outside that change")
+            add(["P0": 88, "P1": 78, "P2": 50][fu["severity"].s] ?? 40, fu["work_kind"].str ?? "fix", fu["title"].s,
+                fu["detail"].s + (fu["file"].s.isEmpty ? "" : "\nFile: \(fu["file"].s)"), fu["work_kind"].s == "qa" ? "The review of work #\(fu["work"].int) could not see it" : "QA of work #\(fu["work"].int) found this outside that change")
         }
         let github = try issues(p), old = now() - github.at >= issuesFresh ? " (as of \(when(github.at)))" : ""
         for i in github.open {
@@ -173,10 +173,15 @@ extension AppState {
             for f in findings {
                 let title = ("Follow-up: " + f["title"].s).cut(90)
                 list.removeAll { $0["title"].s.lowercased() == title.lowercased() }
-                list.insert(["title": J(title), "severity": f["severity"], "detail": J(f["detail"].s.cut(500)), "file": f["file"], "work": .int(work)], at: 0)
+                list.insert(["title": J(title), "severity": f["severity"], "detail": J(f["detail"].s.cut(500)), "file": f["file"], "work": .int(work), "work_kind": J(f["work_kind"].str ?? "fix")], at: 0)
             }
             stored = .array(Array(list.prefix(20)))
         }
+    }
+
+    /// A follow-up that has been dealt with in the work itself.
+    static func dropFollowUp(_ slug: String, _ title: String) throws {
+        try DB.kvChange(followUpKey(slug)) { $0 = .array($0.arr.filter { $0["title"].s != ("Follow-up: " + title).cut(90) }) }
     }
 
     // ---------------------------------------------------------------- GitHub issues

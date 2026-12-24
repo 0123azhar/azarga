@@ -54,7 +54,7 @@ public enum Proof {
     /// What each criterion needs and which stage asked for it: [{id, criterion, needs, why, qa}].
     static func requirements(_ w: JSON, _ criteria: [String], _ report: JSON, extraOwner: Set<String> = []) -> [JSON] {
         let ml = Config.get("learn.needs"), tDev = ml["device"].optDbl ?? 0.75, tOwn = ml["owner"].optDbl ?? 0.8
-        var out: [JSON] = [], anyDevice = false, anyOwner = false, unseen: JSON?
+        var out: [JSON] = [], anyDevice = false, anyOwner = false, unseen: [JSON] = []
         for (i, c) in criteria.enumerated() {
             var why: [String: String] = [:]
             let discipline = isDiscipline(c)
@@ -73,7 +73,7 @@ public enum Proof {
             }
             let q = qaCheck(report, c)
             if discipline {
-                if let q, q["method"].s == "real-device" { unseen = q }          // the words of the studio's own rule say nothing to a person
+                if let q, q["method"].s == "real-device" { unseen.append(q) }          // the words of the studio's own rule say nothing to a person
             } else if let q, q["method"].s == "real-device" || q["method"].s == "owner" {
                 if why["real-device"] == nil { why["real-device"] = "QA" }
                 if q["method"].s == "owner", why["owner"] == nil { why["owner"] = "QA" }
@@ -87,12 +87,16 @@ public enum Proof {
         }
         // The report itself needs hardware or a person (rules on the title and instructions) but no criterion carries it.
         let work = Verification.inferredMethods(Verification.report(w))      // the criteria have been asked one by one
-        let dev = unseen != nil || (work.contains("real-device") && !anyDevice), own = work.contains("owner") && !anyOwner
+        let audited = extraOwner.contains(reportedId)
+        let dev = !unseen.isEmpty || (work.contains("real-device") && !anyDevice), own = audited || (work.contains("owner") && !anyOwner)
         if dev || own {
             let reported = Verification.brief(w)
-            let device = unseen == nil ? "rule (reported)" : "QA", why: JSON = own ? ["real-device": J(device), "owner": "rule (reported)"] : ["real-device": J(device)]
+            let device = unseen.isEmpty ? "rule (reported)" : "QA", why: JSON = own ? ["real-device": J(device), "owner": audited ? "audit" : "rule (reported)"] : ["real-device": J(device)]
+            let open = unseen.filter { !$0["passed"].truthy }                    // one that nobody has seen counts more than one that passed
+            var qa = open.first ?? unseen.first ?? .null
+            if open.count > 1 { qa["evidence"] = J(open.map { $0["evidence"].s.trimmed }.filter { !$0.isEmpty }.joined(separator: " ")) }
             out.insert(["id": J(reportedId), "criterion": J(reported.trimmed.cut(240)), "needs": J(own ? ["real-device", "owner"] : ["real-device"]),
-                        "why": why, "qa": unseen ?? .null], at: 0)
+                        "why": why, "qa": qa], at: 0)
         }
         return out
     }

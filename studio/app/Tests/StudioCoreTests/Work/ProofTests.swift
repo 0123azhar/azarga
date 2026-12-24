@@ -51,9 +51,32 @@ final class ProofTests: WorkflowBase {
         XCTAssertEqual(asked[0]["needs"], J(["real-device"]))
         XCTAssertEqual(asked[2]["needs"], J(["automated"]), "no person can answer the studio's own rule")
         XCTAssertEqual(needs("automated", true).map { $0["id"].s }, ["AC1", "AC2"])
+
+        // Two rules, one of them seen: the other one still has to be. And the audit can send the question to a person.
+        let other = Verification.fixCriteria(0)[0]
+        func check(_ text: String, _ passed: Bool, _ evidence: String) -> JSON { ["criterion": J(text), "method": "real-device", "passed": .bool(passed), "evidence": J(evidence)] }
+        for seen in [[check(rule, false, "Open it."), check(other, true, "Seen.")], [check(other, true, "Seen."), check(rule, false, "Open it.")]] {
+            XCTAssertEqual(Proof.requirements(w, [rule, other], ["acceptance_checks": .array(seen)])[0]["qa"]["evidence"], "Open it.")
+        }
+        let both = Proof.requirements(w, [rule, other], ["acceptance_checks": [check(rule, false, "Open it."), check(other, false, "Close it.")]])
+        XCTAssertEqual(both[0]["qa"]["evidence"], "Open it. Close it.")
+        XCTAssertEqual(Proof.requirements(w, ["The list is sorted."], [:], extraOwner: ["AC0"])[0]["needs"], J(["real-device", "owner"]))
         let check = Proof.quickChecks(try Proof.ledger(w, criteria: [rule], report: ["gaps_only": true, "acceptance_checks": [["criterion": J(rule), "method": "real-device", "passed": false,
                                                                                     "evidence": "Add two photos, then open the first."]]], candidate: "c"))[0]
         XCTAssertEqual([check["id"].s, check["check"].s, check["how"].s], ["AC0", w["title"].s, "Add two photos, then open the first."])
+    }
+
+    /// A reviewer's draft of a test fails on the phone, or passes there: neither says anything about the finished build.
+    func testWhatAnAgentTriesOnADeviceIsNoProof() throws {
+        let w = try XCTUnwrap(DB.work(try Projects.enqueue(slug, "feature", "Camera preview")))
+        let report: JSON = ["acceptance_checks": [["criterion": "The camera shows a preview.", "method": "real-device", "passed": false, "evidence": "not seen"]]]
+        for result in ["fail", "pass"] {
+            for (kind, check, said) in [("simulator", "test", "pass"), ("real-device", "agent-test", result)] {
+                try DB.x("INSERT INTO evidence(project,work_id,commit_sha,kind,check_name,target,result) VALUES(?,?,'c',?,?,?,?)", slug, w["id"], kind, check, kind, said)
+            }
+            let item = try Proof.ledger(w, criteria: ["The camera shows a preview."], report: report, candidate: "c")["items"][0]
+            XCTAssertEqual([item["status"].s, item["missing"][0].s], ["missing", "real-device"], result)
+        }
     }
 
     func testLaterBuildKeepsCandidateTestEvidence() throws {

@@ -529,9 +529,12 @@
             "openWorldHint": false,
             "readOnlyHint": false
           },
-          "description": "Run the unit tests. platform: macos; ios-build (iOS/iPadOS compile check only); ios-sim (boots an available Simulator and runs XCTest); or ios-device (the connected iPhone or iPad, for a failure that only a device shows). Records evidence.",
+          "description": "Run the unit tests. platform: macos; ios-build (iOS/iPadOS compile check only); ios-sim (boots an available Simulator and runs XCTest); or ios-device (a connected iPhone or iPad, for a failure that only a device shows; device = name or UDID, else the first that is ready). Records evidence.",
           "inputSchema": {
             "properties": {
+              "device": {
+                "type": "string"
+              },
               "platform": {
                 "type": "string"
               }

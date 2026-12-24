@@ -272,30 +272,12 @@ public enum UIDrive {
         return (path, "")
     }
 
-    static let textSizes = ["normal": "large", "largest": "accessibility-extra-extra-extra-large"]
-
-    /// One look with another appearance (light, dark) or text size (normal, largest). The simulator has its own settings back when the look
-    /// ends, so that no test runs with the reviewer's.
-    static func shown<T>(_ project: String, appearance: String, textSize: String, wait: Double = 1.5,
-                         _ sh: ([String]) -> (Int32, String) = { Apple.sh($0, timeout: 20) }, _ look: () throws -> T) throws -> T {
+    /// One look with another appearance (light, dark) or text size (normal, largest).
+    static func shown<T>(_ project: String, appearance: String, textSize: String, wait: Double = 1.5, _ look: () throws -> T) throws -> T {
         guard !appearance.isEmpty || !textSize.isEmpty else { return try look() }
-        guard ["", "light", "dark"].contains(appearance) else { throw StudioError.value("appearance must be light or dark") }
-        guard textSize.isEmpty || textSizes[textSize] != nil else { throw StudioError.value("text_size must be normal or largest") }
         let s = session(project)
         guard s["platform"].s == "ios-sim" else { throw StudioError.value("appearance and text_size work only for an app that runs in the iOS Simulator") }
-        func ui(_ args: String...) -> (Int32, String) { sh(["xcrun", "simctl", "ui", s["udid"].s] + args) }
-        var own: [(option: String, value: String)] = []
-        defer { for o in own { _ = ui(o.option, o.value) } }
-        for (option, value) in [("appearance", appearance), ("content_size", textSizes[textSize] ?? "")] where !value.isEmpty {
-            let r = ui(option), was = r.1.trimmed
-            guard r.0 == 0, !["", "unsupported", "unknown"].contains(was) else { throw StudioError.value("this simulator cannot change its \(option): \(was.cut(200))") }
-            guard was != value else { continue }
-            own.append((option, was))
-            let set = ui(option, value)
-            guard set.0 == 0 else { throw StudioError.value("the simulator did not change its \(option): \(set.1.trimmed.cut(200))") }
-        }
-        if !own.isEmpty { Thread.sleep(forTimeInterval: wait) }          // the app draws itself again
-        return try look()
+        return try SimulatorDisplay.shown(s["udid"].s, appearance: appearance, textSize: textSize, wait: wait, look)
     }
 
     /// Text view of the screen: numbered elements with their centre in screen points. query filters by label/value/role.

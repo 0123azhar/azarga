@@ -185,8 +185,16 @@ final class MCPTests: Base {
         }
         let srv = try server("engineer")
         MCPServer.devices = { [["name": "Phone", "udid": "U2", "type": "iPhone", "paired": true, "available": false, "dev_mode": true, "state": "unavailable"], tablet] }
-        XCTAssertTrue(srv.call("apple_test", ["platform": "ios-device"]).hasPrefix("OK"))
+        XCTAssertTrue(srv.call("apple_test", ["platform": "ios-device"]).hasPrefix("OK: test ios-device on Tablet: pass"))
         XCTAssertEqual(calls, ["ios-device:test:U1"])
+        let phone = srv.call("apple_test", ["platform": "ios-device", "device": "Phone"])
+        XCTAssertTrue(phone.contains("Unlock Phone"), "the one that was asked for, or none: \(phone)")
+        let none = srv.call("apple_test", ["platform": "ios-device", "device": "Watch"])
+        XCTAssertTrue(none.contains("no device matches 'Watch'"), none)
+        XCTAssertEqual(calls.count, 1)
+        try DB.x("UPDATE projects SET platforms='[\"ios\"]' WHERE slug='demo'")
+        XCTAssertTrue(srv.call("apple_test", ["platform": "ios-device"]).hasPrefix("FAIL"), "an app for the iPhone is not tested on an iPad")
+        try DB.x("UPDATE projects SET platforms='[\"ios\",\"ipados\"]' WHERE slug='demo'")
         XCTAssertTrue(srv.call("apple_build", ["platform": "ios-device"]).hasPrefix("FAIL"), "apple_install_launch builds for a device")
         MCPServer.devices = { [] }
         XCTAssertTrue(srv.call("apple_test", ["platform": "ios-device"]).contains("no iPhone or iPad connected"))
