@@ -61,6 +61,58 @@ final class ReviewTests: WorkflowBase {
         XCTAssertEqual(Workflow.unanswered([f("x", "fixed")], []), [])
     }
 
+    static let twice = "A script draws every icon file, and running it again gives the same images.", rings = "A system alarm rings at the set time on an iPhone"
+    private func check(_ c: String, _ passed: Bool, _ method: String = "artifact", _ evidence: String = "e") -> JSON {
+        ["criterion": J(c), "method": J(method), "passed": .bool(passed), "evidence": J(evidence)]
+    }
+
+    /// Pilot app #30: "I did not run the script twice", "I did not open the Home Screen", and the owner was asked to do both.
+    func testWhatAReviewLeavesOpenAndCouldSettleItself() {
+        let acc = [Self.twice, Self.rings], w: JSON = ["kind": "feature", "title": "An app icon"]
+        func open(_ checks: [JSON], _ findings: [JSON] = []) -> [String] { Workflow.undone(["acceptance_checks": .array(checks), "findings": .array(findings)], w, acc).map { $0["id"].s } }
+        let no = [check(Self.twice, false), check(Self.rings, false, "simulator")]
+        XCTAssertEqual(open(no), ["AC1"], "a real iPhone is not for it")
+        XCTAssertEqual(open([check(Self.rings, true, "real-device")]), ["AC1"], "left out altogether")
+        XCTAssertEqual(open([check(Self.twice, true), check(Self.rings, false, "simulator")]), [])
+        XCTAssertEqual(open([check(Self.twice, false, "owner", "only a person can say")]), [], "it says that it cannot")
+        XCTAssertEqual(open(no, [lost]), [], "a repair comes first, and another review after it")
+        XCTAssertEqual(open(no, [["title": "No proof", "kind": "proof-gap"], ["title": "Old", "kind": "fixed"], ["title": "Else", "kind": "defect", "scope": "out-of-scope"]]), ["AC1"])
+        let text = Workflow.finishPrompt(Workflow.undone(["acceptance_checks": .array(no)], w, acc), ["summary": "Looks right."])
+        for part in ["Looks right.", "- AC1: \(Self.twice) [you wrote: e]", "give it the method real-device or owner"] { XCTAssertTrue(text.contains(part), text) }
+
+        let first: JSON = ["verdict": "fail", "acceptance_checks": .array(no), "look": [["mark": "craft"]],
+                           "findings": [["title": "No proof", "kind": "proof-gap"], ["title": "Old", "kind": "fixed"]]]
+        let second: JSON = ["verdict": "pass", "acceptance_checks": [check(Self.twice, true, "automated", "same sums"), check(Self.rings, true, "simulator", "looks fine")], "findings": [], "look": []]
+        let all = Workflow.finished(first, second, Workflow.undone(first, w, acc), acc)
+        XCTAssertEqual(all["acceptance_checks"].arr.map { $0["evidence"].s }, ["same sums", "e"], "only what was open gets a new answer")
+        XCTAssertEqual(all["findings"].arr.map { $0["title"].s }, ["Old"]); XCTAssertEqual(all["verdict"].s, "pass"); XCTAssertEqual(all["look"].arr.count, 1)
+    }
+
+    func testAReviewGoesOnUntilItsOwnChecksAreDone() throws {
+        for settles in [true, false] {
+            func answer(_ done: Bool) throws {
+                let data: JSON = ["qa": ["verdict": done ? "pass" : "fail", "findings": done ? [] : [["severity": "P3", "title": "No proof", "detail": "d", "file": "", "kind": "proof-gap"]],
+                                         "acceptance_checks": [check(Self.twice, done)]]]
+                try DB.kvSet("sim", ["claude": ["used_pct": 10, "delay_s": 0.6, "data": data], "codex": ["used_pct": 30, "delay_s": 0.6, "data": data]])
+            }
+            try answer(false)
+            let w = try Projects.enqueue(slug, "feature", "An app icon \(settles)", payload: ["acceptance": [J(Self.twice)]])
+            let next = Thread { [settles] in
+                for _ in 0..<600 where !Thread.current.isCancelled {
+                    if (try? DB.one("SELECT 1 FROM steps WHERE work_id=? AND key='qa:0' AND state='running'", w)) ?? nil != nil { usleep(200_000); try? answer(settles); return }
+                    usleep(30_000)
+                }
+            }
+            next.start()
+            _ = try? Workflow.run(w)
+            let rows = try DB.q("SELECT key, session_id FROM steps WHERE work_id=? AND node='qa' ORDER BY id", w)
+            XCTAssertEqual(rows.map { $0["key"].s }, ["qa:0", "qa:0+"], "once, and no more"); XCTAssertEqual(Set(rows.map { $0["session_id"].s }).count, 1, "it knows the code already")
+            let st = try XCTUnwrap(JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", w)?["state"].str))
+            XCTAssertEqual(st["verification"]["status"].s, settles ? "passed" : "human-needed", st["blocked"].s)
+            XCTAssertTrue(Activity.tail(w).contains("QA left AC1 open"), Activity.tail(w))
+        }
+    }
+
     /// Findings of the checks and of the proof gate are none of a review: those run again.
     func testOnlyAReviewLeavesDoubts() {
         XCTAssertEqual(Workflow.doubts(["qa": ["passed": false, "findings": [lost], "doubts": [lost]]]).count, 1)

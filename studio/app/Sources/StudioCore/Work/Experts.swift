@@ -359,9 +359,9 @@ public enum Experts {
     public static func dispatch(_ workId: Int, _ node: String, _ kind: String, _ title: String, _ instructions: String, _ model: Model,
                                 risk: String = "low", needs: [String] = [], acceptance: [String] = [], avoidProvider: String? = nil,
                                 secondOf: Int? = nil, tier: String? = nil, attempt: Int = 0, write: [String]? = nil, specialist: String? = nil,
-                                timeoutS: Double = 1800, continueSession: JSON? = nil, recheck: Bool = false) throws -> (JSON, JSON) {
+                                timeoutS: Double = 1800, continueSession: JSON? = nil, recheck: Bool = false, part: String = "") throws -> (JSON, JSON) {
         try control(workId)
-        let key = "\(node):\(attempt)"
+        let key = "\(node):\(attempt)\(part)"                 // `part`: a second turn of the same attempt
         if let done = try DB.one("SELECT * FROM steps WHERE work_id=? AND key=? AND state='done' ORDER BY id DESC", workId, key),
            let prior = JSON.parse(done["result"].str) {                   // finished before a restart: reuse, spend nothing
             return (try model.validate(prior), ["id": nil, "provider": done["provider"], "specialist": done["role"], "reused": true])
