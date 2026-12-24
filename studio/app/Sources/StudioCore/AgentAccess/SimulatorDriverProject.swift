@@ -68,13 +68,14 @@ enum SimulatorDriverProject {
             func at(_ y: String) -> XCUICoordinate { top.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: number("x"), dy: number(y))) }
             func under(_ q: XCUIElementQuery) -> XCUIElement? { q.allElementsBoundByIndex.first { $0.frame.contains(CGPoint(x: number("x"), y: number("y"))) } }
             let text = c["text"] as? String ?? ""
+            var out: [String: Any] = ["done": true]
             switch c["do"] as? String {
             case "tap": at("y").tap()
             case "type": app.typeText(text)
             case "key":
                 let typing = ["return", "enter"].contains(text) && keyboard(app).field
                 press(app, text, c["held"] as? [String] ?? [])
-                if typing, isLeftOver(app) { away(app); app.activate(); pause(1); return ["done": true, "left_over": true] }
+                if typing, isLeftOver(app) { away(app); app.activate(); pause(1); out["left_over"] = true }
             case "home": away(app)
             case "drag": at("y").press(forDuration: 0.05, thenDragTo: at("to"), withVelocity: XCUIGestureVelocity(number("speed")), thenHoldForDuration: 0)
             case "wheel": if let w = under(app.pickerWheels) { w.adjust(toPickerWheelValue: text) } else { return ["error": "the picker wheel is gone"] }
@@ -87,7 +88,7 @@ enum SimulatorDriverProject {
             }
             pause(0.3)                                                                                       // for what the step started
             moved = true
-            return ["done": true]
+            return out
         }
 
         @MainActor private func screen(_ part: XCUIElement, size: CGSize, asked: Bool, front: Bool) -> [String: Any] {
