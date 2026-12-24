@@ -63,6 +63,32 @@ final class ProofTests: WorkflowBase {
         XCTAssertTrue(try ledger()["items"][0]["proof"]["automated"].s.hasPrefix("owner confirms"))
     }
 
+    /// Pilot app #28: a criterion of the studio's own fell away, the ones after it moved up, and QA's pass for the old AC2 proved the new AC2,
+    /// which QA had failed. The owner's answers are kept by number as well.
+    func testAVerdictStaysWithItsCriterionWhenTheNumbersMove() throws {
+        try Config.set("learn.needs.enabled", false)
+        defer { try? Config.set("learn.needs.enabled", true) }
+        let wid = try Projects.enqueue(slug, "fix", "Clear the request"), work = try XCTUnwrap(DB.work(wid))
+        let old = ["The list is sorted.", "The cause is named.", "A test failed before the fix."], new = [old[0], old[2]]
+        func check(_ text: String, _ passed: Bool) -> JSON { ["criterion": J(text), "passed": .bool(passed), "method": "automated", "evidence": "seen"] }
+        let report: JSON = ["acceptance_checks": [check("AC1: sorted, yes", true), check("AC2", true), check("AC3: \(old[2])", false)]]
+        try DB.x("INSERT INTO evidence(project,work_id,commit_sha,kind,check_name,target,result) VALUES(?,?,'c','simulator','test','simulator','pass')", slug, wid)
+        func missing(_ criteria: [String], _ report: JSON) throws -> [String] {
+            try Proof.ledger(work, criteria: criteria, report: report, candidate: "c")["items"].arr.filter { $0["status"].s != "proven" }.map { $0["criterion"].s }
+        }
+        XCTAssertEqual(try missing(old, report), [old[2]], "a number is enough while it is the right one")
+        XCTAssertEqual(try missing(new, report), [old[2]])
+        let kept: JSON = ["acceptance_checks": Proof.kept(report, old), "by_text": true]
+        XCTAssertEqual(kept["acceptance_checks"].arr.map { $0["criterion"].s }, old)
+        XCTAssertEqual(try missing(old, kept), [old[2]])
+        XCTAssertEqual(try missing([old[0], "Something new."], kept), ["Something new."], "QA never saw it")
+
+        _ = try Verification.recordOwner(work, candidate: "c", passed: true, detail: "", checks: [old[1]], checkId: "AC2")
+        XCTAssertEqual(try missing(new, kept), [old[2]], "the owner answered another question")
+        _ = try Verification.recordOwner(work, candidate: "c", passed: true, detail: "", checks: [old[2]], checkId: "AC3")
+        XCTAssertEqual(try missing(new, kept), [])
+    }
+
     func testPassingProbeOnHardwareProvesTheCriterionWithoutTheOwner() throws {
         try DB.kvSet("sim_device_run", [["result": "pass", "probes": [["id": "AC1", "pass": true, "detail": "preview frames at 30 fps"]]]])
         let w = try Projects.enqueue(slug, "feature", "Camera preview", payload: camera)

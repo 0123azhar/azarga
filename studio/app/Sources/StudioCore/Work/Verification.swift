@@ -213,7 +213,7 @@ public enum Verification {
     static func norm(_ s: String) -> String { s.lowercased().split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") }
 
     /// Criteria an independent QA answer omitted or claimed without non-device evidence become real QA findings, not a pass.
-    /// A check matches its criterion by id ("AC2: …") or by the exact text.
+    /// A check matches its criterion as `Proof.qaCheck` says.
     static func qaFindings(_ criteria: [String], _ report: JSON) -> [JSON] {
         criteria.enumerated().compactMap { i, criterion in
             guard let c = Proof.qaCheck(report, i, criterion) else {

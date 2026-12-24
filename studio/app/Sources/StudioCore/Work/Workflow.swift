@@ -532,7 +532,7 @@ public enum Workflow {
         let repeated = !passed && s["qa"]["passed"] == .bool(false) && s["qa"]["commit"].s != candidate && !blocking.isEmpty
             && titles(blocking) == titles(s["qa"]["findings"].arr)
         try Experts.outcome(r["id"].optInt, "verified", passed ? "pass" : "fail")
-        s["qa"] = ["passed": .bool(passed), "provider": r["provider"], "findings": .array(blocking), "acceptance_checks": data["acceptance_checks"],
+        s["qa"] = ["passed": .bool(passed), "provider": r["provider"], "findings": .array(blocking), "acceptance_checks": Proof.kept(data, acc), "by_text": true,
                    "proof_gaps": .array(inScope.filter { $0["kind"].s == "proof-gap" } + accGaps), "follow_ups": .array(outOfScope),
                    "look": looks ? data["look"] : s["qa"]["look"],
                    "gaps_only": .bool(gapsOnly), "commit": J(candidate), "head": J(qaHead), "cause": J(cause), "recheck": .bool(pick.recheck),
@@ -839,6 +839,7 @@ public enum Workflow {
         if !["verify", "debug"].contains(key) { st["qa"]["commit"] = .null }      // the same code after those two: its verdict stands
         if ["qa", "acceptance_gate", "device", "audit"].contains(key) { st["reopened"] = true }
         if st["device_run"]["result"].s != "pass" { st["device_run"] = .null }
+        if asked, st["repeat_of"].arr.count > 0 { st["repeat_of"] = .array(Verification.repeats(workId, files: st["build"]["files"].strings)) }      // by today's rule
         if asked { st["answered"] = true; st["qa_fix_round"] = .null; st["debug_round"] = .int(st["debug_round"].int + 1) }
         try save(workId, key, st)
     }

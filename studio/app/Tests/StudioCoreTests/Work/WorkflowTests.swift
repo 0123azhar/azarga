@@ -534,6 +534,17 @@ final class WorkflowTests: WorkflowBase {
         XCTAssertFalse(AppState.runStep(w, "nonsense")["ok"].truthy)
     }
 
+    /// Pilot app #28 was linked to five items by an earlier rule, and kept their criteria for good.
+    func testAStepThatRunsAgainAsksAnewWhatTheWorkRepeats() throws {
+        let w = try Projects.enqueue(slug, "fix", "Recorded note is lost")
+        try Workflow.save(w, "acceptance_gate", ["work_id": .int(w), "project": J(slug), "repeat_of": [["id": 1, "title": "Dark colours"]]])
+        func linked() throws -> JSON? { JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", w)?["state"].str)?["repeat_of"] }
+        try Workflow.rerun(w, from: "verify", asked: false)
+        XCTAssertEqual(try linked()?.arr.count, 1, "the studio's own way back changes nothing")
+        XCTAssertTrue(AppState.runStep(w, "verify")["ok"].truthy)
+        XCTAssertEqual(try linked()?.arr.count, 0)
+    }
+
     // The request was about the earlier result. An owner who approved it afterwards released a build that nobody had asked them about.
     func testAStepThatRunsAgainWithdrawsTheRequestForTheEarlierResult() throws {
         for (step, state) in [("build", "expired"), ("release", "approved")] {
