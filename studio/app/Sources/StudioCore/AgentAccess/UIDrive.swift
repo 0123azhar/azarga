@@ -519,8 +519,8 @@ public enum UIDrive {
                 try d.home()
                 return "on the Home Screen"
             }
-            try d.key(c.name, held: c.held)
-            return "pressed \(combo)"
+            let more = try d.key(c.name, held: c.held)
+            return "pressed \(combo)" + more
         }
         activate(project)
         post(k.code, text: k.text, flags: k.flags, held: session(project)["platform"].s == "ios-sim")

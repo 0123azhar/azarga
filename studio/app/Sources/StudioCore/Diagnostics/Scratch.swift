@@ -26,6 +26,7 @@ enum Scratch {
                 "\($0["name"].s)  \($0["app"].s)  since \(CLI.when($0["at"]))\($0["simulator"].s.isEmpty ? "" : "  simulator \($0["simulator"].s)")"
             })
         case "settle": o.set(true, try settle())                    // the second half of `new`, run in the new home
+        case "end": o.set(true, try end())                          // the first half of `remove`, run in the home that goes
         default: throw StudioError.value("scratch takes new, list or remove")
         }
     }
@@ -64,9 +65,20 @@ enum Scratch {
 
     static func remove(_ name: String) throws -> String {
         guard let meta = list().first(where: { $0["name"].s == name }) else { throw StudioError.value("no scratch studio \(name); studio scratch list shows them") }
-        if !meta["simulator"].s.isEmpty { try TrialSimulator.delete(meta["simulator"].s) }
-        try FileManager.default.removeItem(atPath: Files.join(dir(), name))
+        let home = Files.join(dir(), name)
+        if !meta["simulator"].s.isEmpty {
+            _ = studio(home, ["scratch", "end"])                    // a driver that still runs would make its folder again
+            try TrialSimulator.delete(meta["simulator"].s)
+        }
+        try FileManager.default.removeItem(atPath: home)
         return "scratch studio \(name) removed" + (meta["simulator"].s.isEmpty ? "" : ", with its simulator")
+    }
+
+    /// Ends the driver of this scratch studio's simulator, whose record is in this home.
+    static func end() throws -> String {
+        guard let meta = JSON.parse(Files.read(Files.join(Config.gsHome(), mark))) else { throw StudioError.value("this is not a scratch studio") }
+        SimulatorDriver.stop(meta["simulator"].s)
+        return "nothing of this scratch studio runs"
     }
 
     /// Makes this home, which `new` has just filled, safe to play with. Refuses any home without the mark.
@@ -131,8 +143,6 @@ enum Scratch {
                     Text("Volume is \(Int((volume * 100).rounded()))")
                     Picker("Hour", selection: $hour) { ForEach(0..<24) { Text("\($0) h").tag($0) } }.pickerStyle(.wheel).frame(height: 110)
                     Text("Hour is \(hour)")
-                    Menu { Button("Bell") { note = "bell" }; Button("Voice") { note = "voice" } } label: { HStack { Text("Sound"); Spacer(); Text("Built-in tone") } }
-                        .accessibilityLabel("Sound").accessibilityValue("Built-in tone")
                     Button("Open sheet") { sheet = true }
                     Button("Ask me") { alert = true }
                     Button("Allow notifications") {
@@ -140,6 +150,8 @@ enum Scratch {
                     }
                     Button("Endless") { withAnimation(.linear(duration: 1).repeatForever(autoreverses: true)) { spins.toggle() } }
                     if spins { Circle().frame(width: 40, height: 40).scaleEffect(spins ? 1 : 0.2) }
+                    Menu { Button("Bell") { note = "bell" }; Button("Voice") { note = "voice" } } label: { HStack { Text("Sound"); Spacer(); Text("Built-in tone") } }
+                        .accessibilityLabel("Sound").accessibilityValue("Built-in tone")
                     Picker("Tone", selection: $hour) { Text("Low").tag(1); Text("Seven").tag(7) }.pickerStyle(.menu)
                     ForEach(1..<30) { n in Button("Row \(n)") { note = "row \(n)" } }
                 }

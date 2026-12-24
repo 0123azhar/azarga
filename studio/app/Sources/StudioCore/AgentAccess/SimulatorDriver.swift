@@ -86,6 +86,13 @@ struct SimulatorDriver {
     /// The running test, started if there is none; tests replace it.
     static var begin: (SimulatorDriver) throws -> JSON = { try $0.started() }
 
+    /// At its first key press a new simulator asks whether to set up the Mac's keyboard. The question covers the app, and when it went away by
+    /// itself, iOS left its own keyboard open over the lower half of the screen. It does not ask about a kind of keyboard that it has seen
+    /// (the country code that a keyboard reports), so it has seen all.
+    static func knowsKeyboards(_ udid: String) -> [String] {
+        ["xcrun", "simctl", "spawn", udid, "defaults", "write", "com.apple.keyboard.preferences", "KeyboardHardwareKeyboardsSeen", "-array"] + (0...40).flatMap { ["-int", "\($0)"] }
+    }
+
     private func started() throws -> JSON {
         try Self.alone(udid) {
             let tests = try Self.built(udid)
@@ -106,6 +113,7 @@ struct SimulatorDriver {
             p.standardOutput = FileHandle(forWritingAtPath: log)
             p.standardError = p.standardOutput
             guard Self.free(udid, wait: 0) else { throw StudioError.value(Self.busy) }                             // since `start` waited
+            _ = Sh.run(Self.knowsKeyboards(udid), timeout: 30)
             try p.run()
             var r: JSON = ["dir": J(dir), "tests": J(tests)]
             StoredProcess.remember(p.processIdentifier, in: &r)
@@ -135,6 +143,7 @@ struct SimulatorDriver {
 
     /// The path of the command without its ending. The test must not read half a command: it looks only for names that end in ".cmd".
     private static func put(_ command: JSON, in dir: String) throws -> String {
+        guard dir.hasPrefix("/") else { throw StudioError.value("the record of the simulator driver names no folder") }          // else the command lands in the current one
         let name = Files.join(dir, randomHex(6))
         try Files.write(name + ".tmp", command.dump())
         try FileManager.default.moveItem(atPath: name + ".tmp", toPath: name + ".cmd")
@@ -167,12 +176,14 @@ struct SimulatorDriver {
         throw StudioError.value("the simulator driver did not answer: \(why(Files.read(Files.join(r["dir"].s, "xcodebuild.log")) ?? ""))")
     }
 
+    private static let noField = "no field has the keyboard: tap one first, or name it by id or label"
+
     @discardableResult
     private func send(_ step: JSON) throws -> JSON {
         var command = step
         command["app"] = J(bundle)
         let r = try Self.ask(self, command), e = r["error"].s
-        if e.contains("keyboard focus") { throw StudioError.value("no field has the keyboard: tap one first, or name it by id or label") }
+        if e.contains("keyboard focus") { throw StudioError.value(Self.noField) }
         if !e.isEmpty { throw StudioError.value(e.cut(300)) }
         return r
     }
@@ -284,7 +295,10 @@ struct SimulatorDriver {
             try at(e.spot, "slide", ["to": .double(percent / 100)])
         default:
             try at(e.spot, "tap")
-            try send(["do": "type", "text": J(text)])
+            do { try send(["do": "type", "text": J(text)]) } catch StudioError.value(Self.noField) {      // on a busy Mac the first tap opens the keyboard, but the field does not get it
+                try at(e.spot, "tap")
+                try send(["do": "type", "text": J(text)])
+            }
             func values(_ s: Screen) -> String { J((s.els + s.hidden).filter { $0.role == e.role && $0.label == e.label }.map(\.value)).dump() }        // the keyboard may have moved them
             if UIDrive.missed(text, role: e.role, before: values(s), after: values(try look())) {
                 throw StudioError.value("the text did not reach \(e.role) \"\(firstNonEmpty(e.label, e.value))\": tap it, look with ui_view, then type again")
@@ -294,8 +308,10 @@ struct SimulatorDriver {
         return "set \(e.role) \"\(e.label)\" to \(text.cut(60))"
     }
 
-    func key(_ name: String, held: [String]) throws {
-        try send(held.isEmpty && name.count == 1 ? ["do": "type", "text": J(name)] : ["do": "key", "text": J(name), "held": J(held)])
+    /// Returns what an agent has to know beyond "pressed", mostly nothing.
+    func key(_ name: String, held: [String]) throws -> String {
+        let r = try send(held.isEmpty && name.count == 1 ? ["do": "type", "text": J(name)] : ["do": "key", "text": J(name), "held": J(held)])
+        return r["left_over"].truthy ? "; iOS had left its keyboard open, so the app went to the Home Screen and back for a moment" : ""
     }
 
     func home() throws { try send(["do": "home"]) }

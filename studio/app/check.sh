@@ -77,7 +77,7 @@ case "$MODE" in
       "$STUDIO" scratch new --name "check-$1" --simulator "$1" > "$HOME_DIR/$1.log" 2>&1 || return 1
       GAME_STUDIO_HOME="$GAME_STUDIO_HOME/scratch/check-$1" "$STUDIO" call --steps "Tests/Live/driver-$1.json" >> "$HOME_DIR/$1.log" 2>&1
     }
-    # One after the other: when two simulators start at once, iOS often shows its own keyboard in one of them and leaves it open after Return.
+    # One after the other: two simulators that start at once slow each other down, and iOS then goes wrong in ways that say nothing about the driver.
     OK=1; drive iphone || OK=0; drive ipad || OK=0
     cat "$HOME_DIR/iphone.log" "$HOME_DIR/ipad.log" > "$LOG" 2> /dev/null || true
     [ $OK = 1 ] || { grep -A 3 BAD "$LOG" | head -20 || true; fail "the driver on a simulator"; }

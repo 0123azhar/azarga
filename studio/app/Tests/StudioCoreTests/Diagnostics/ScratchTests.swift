@@ -96,6 +96,28 @@ final class ScratchTests: Base {
         XCTAssertEqual(ctl.suffix(2).map { $0 }, [["shutdown", "A0B1C2D3-E4F5-6789-ABCD-000000000009"], ["delete", "A0B1C2D3-E4F5-6789-ABCD-000000000009"]])
     }
 
+    /// A driver that outlived its studio made the folder again, and the name could not be used any more.
+    func testRemovingEndsTheDriverFirst() throws {
+        simulators()
+        XCTAssertEqual(CLI.main(["scratch", "new", "--name", "ui", "--simulator", "iphone"]).code, 0)
+        let p = Process()                                           // like the driver: runs until it is told to quit, and then writes its result
+        try inHome(Files.join(Scratch.dir(), "ui")) {
+            let dir = Files.join(SimulatorDriver.home, "io")
+            try Files.mkdir(dir)
+            p.executableURL = URL(fileURLWithPath: "/bin/sh")
+            p.arguments = ["-c", "until ls \"$0\"/*.cmd; do sleep 0.1; done >/dev/null 2>&1; mkdir -p \"$0/run.xcresult\"", dir]
+            try p.run()
+            var r: JSON = ["dir": J(dir), "tests": "x"]
+            StoredProcess.remember(p.processIdentifier, in: &r)
+            try Files.write(Files.join(SimulatorDriver.home, "run-A0B1C2D3-E4F5-6789-ABCD-000000000009.json"), r.dump())
+        }
+        defer { p.terminate() }
+        XCTAssertEqual(CLI.main(["scratch", "remove", "ui"]).out, "OK: scratch studio ui removed, with its simulator\n")
+        XCTAssertFalse(p.isRunning)
+        XCTAssertFalse(Files.exists(Files.join(Scratch.dir(), "ui")))
+        XCTAssertEqual(CLI.main(["scratch", "end"]).code, 1, "only a scratch studio has something to end")
+    }
+
     func testAFailedStartLeavesNothing() throws {
         simulators()
         Scratch.studio = { _, _ in ShResult(code: 1, out: "FAIL: no room\n", err: "") }
