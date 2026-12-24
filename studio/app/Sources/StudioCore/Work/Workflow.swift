@@ -208,7 +208,7 @@ public enum Workflow {
         let task = Verification.repeatPrompt(s["repeat_of"].arr) + (fixing
             ? "FIX DISCIPLINE: reproduce the symptom or establish its cause from concrete evidence before editing. Restore the requested behavior; never make an error disappear by ignoring it, swallowing it, or silently substituting weaker behavior. Keep failures observable. "
                 + staleState + "\n\n" + ask
-            : ask)
+            : ask + Look.brief(w, p))
         let (data, r) = try Experts.dispatch(wid, "build", fixing ? "fix" : "build", w["title"].s.components(separatedBy: "\n")[0].cut(150), task,
                                              fixing ? Schemas.fixResult : Schemas.buildResult, risk: Verification.risk(wid, kind: w["kind"].s, linked: s["repeat_of"].arr), acceptance: acc)
         if data["status"].s == "blocked" {
@@ -476,10 +476,12 @@ public enum Workflow {
             : "Run the configured checks once. "
         let scope = "SCOPE: judge this change and \(fixing ? "the reported problem" : "its acceptance criteria") only. Set scope out-of-scope on "
             + "anything else you notice (pre-existing or unrelated code, improvements): it becomes follow-up work and does not fail this item. "
+        // A re-check looks again only when the look failed before.
+        let looks = Look.applies(w, p, files: s["build"]["files"].strings) && (!pick.recheck || !Look.findings(s["qa"]).isEmpty)
         s["qa_runs"] = .int(s["qa_runs"].int + 1)
         let (data, r) = try Experts.dispatch(wid, "qa", "qa", "Independent QA: \(w["title"].s)",
                                              pick.recheck ? recheckPrompt(s["qa"], since: since, acc: acc)
-                                                + (fixing ? "\nREPORTED PROBLEM: \(problem.cut(300))\n" : "\n") + scope : scope + whatToReview(s, open) + checkAdvice + "If a check hangs or "
+                                                + (fixing ? "\nREPORTED PROBLEM: \(problem.cut(300))\n" : "\n") + scope + (looks ? Look.review : "") : scope + whatToReview(s, open) + checkAdvice + "If a check hangs or "
                                              + "times out, report it as a P1 finding with its last output instead of rerunning or working around it. "
                                              + (Checks.commands(p).isEmpty ? "" : "This project is verified by project_check only (it has no Xcode project): "
                                                 + "the apple_* and ui_* tools do not apply here, so do not call them and do not fail the verdict for their absence. ")
@@ -489,7 +491,7 @@ public enum Workflow {
                                              + "Mark each finding: kind defect (a code change would fix it) or proof-gap (only device/owner evidence is missing), and "
                                              + "explains_report when it alone could cause the reported problem. " + report
                                              + "Add regression tests for behavior the existing tests miss; never a test that only searches the source text.\nBuilder's root cause: \(s["build"]["root_cause"].s)\nBuilder's summary: \(s["build"]["summary"].s)\n"
-                                             + "Files changed: \(s["build"]["files"].strings.joined(separator: ", "))", Schemas.qaReport,
+                                             + "Files changed: \(s["build"]["files"].strings.joined(separator: ", "))" + (looks ? Look.review : ""), Schemas.qaReport,
                                              risk: Verification.risk(wid, kind: w["kind"].s), acceptance: acc, avoidProvider: s["build"]["provider"].str,
                                              tier: pick.tier, attempt: s["debug_round"].int)
         s["reopened"] = .null
@@ -519,8 +521,10 @@ public enum Workflow {
         let awaitingObservation = !accGaps.isEmpty || data["acceptance_checks"].arr.contains {
             !$0["passed"].truthy && ["owner", "real-device"].contains($0["method"].s)
         }
-        let blocking = gapsOnly ? [] : defects.filter { ["P0", "P1"].contains($0["severity"].s) || (fixing && $0["explains_report"].truthy) }
-            + accFindings.filter { f in !accGaps.contains(f) }
+        let plain = looks ? Look.findings(data) : []
+        if looks { Activity.append(wid, "QA: \(Look.summary(data))") }
+        let blocking = plain + (gapsOnly ? [] : defects.filter { ["P0", "P1"].contains($0["severity"].s) || (fixing && $0["explains_report"].truthy) }
+            + accFindings.filter { f in !accGaps.contains(f) })
         let passed = (data["verdict"].s == "pass" || (defects.isEmpty && (!all.isEmpty || awaitingObservation))) && blocking.isEmpty
         let titles = { (f: [JSON]) in Set(f.map { Verification.norm($0["title"].s) }) }
         let repeated = !passed && s["qa"]["passed"] == .bool(false) && s["qa"]["commit"].s != candidate && !blocking.isEmpty
@@ -528,6 +532,7 @@ public enum Workflow {
         try Experts.outcome(r["id"].optInt, "verified", passed ? "pass" : "fail")
         s["qa"] = ["passed": .bool(passed), "provider": r["provider"], "findings": .array(blocking), "acceptance_checks": data["acceptance_checks"],
                    "proof_gaps": .array(inScope.filter { $0["kind"].s == "proof-gap" } + accGaps), "follow_ups": .array(outOfScope),
+                   "look": looks ? data["look"] : s["qa"]["look"],
                    "gaps_only": .bool(gapsOnly), "commit": J(candidate), "head": J(qaHead), "cause": J(cause), "recheck": .bool(pick.recheck),
                    "doubts": .array(changed ? [] : open)]        // the same code again: the owner has the last word on what an earlier review found in it
         s["verify"] = ["ok": .bool(passed), "results": .array(blocking)]

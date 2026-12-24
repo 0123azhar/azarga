@@ -53,9 +53,12 @@ public enum Schemas {
     public static let acceptanceCheck = Model("AcceptanceCheck", [Field("criterion", .str, "copy the acceptance criterion exactly"),
         Field("method", .lit(["automated", "artifact", "simulator", "real-device", "owner"])), Field("passed", .bool),
         Field("evidence", .str, "fresh result and provenance; say what remains when not passed")])
+    public static let lookScore = Model("LookScore", [Field("mark", .lit(Look.marks.map(\.id))), Field("score", .lit(["1", "2", "3", "4", "5"])),
+        Field("seen", .str, "the screen, and what on it earns this score")])
     public static let qaReport = Model("QAReport", [Field("verdict", .lit(["pass", "fail"])), Field("summary", .str),
         Field("findings", .list(.model(finding))), Field("tests_added", strs), Field("gates_checked", strs),
-        Field("acceptance_checks", .list(.model(acceptanceCheck))), notes])
+        Field("acceptance_checks", .list(.model(acceptanceCheck))),
+        Field("look", .list(.model(lookScore)), "only when you were asked to judge the look, else []", fallback: []), notes])
     public static let debugResult = Model("DebugResult", [Field("root_cause", .str), Field("fix_summary", .str), Field("files_changed", strs),
         Field("confidence", .lit(["low", "medium", "high"])), notes, platformFact])
     public static let proofItem = Model("ProofItem", [Field("id", .str, "criterion id, e.g. AC2"), Field("proven", .bool),
@@ -72,5 +75,5 @@ public enum Schemas {
 
     /// Every model, for tests and listings.
     public static let all: [Model] = [proofItem, proofAudit, source, claim, competitor, reviewTheme, marketReport, opinion, decisionRecord, qualityGate, productPlan,
-        note, buildResult, fixResult, finding, acceptanceCheck, qaReport, debugResult, listing, releasePackage, answer]
+        note, buildResult, fixResult, finding, acceptanceCheck, lookScore, qaReport, debugResult, listing, releasePackage, answer]
 }

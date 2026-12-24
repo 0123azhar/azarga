@@ -157,7 +157,7 @@ final class ProvidersTests: Base {
 /// strictSchema keeps every model field and is accepted by both CLIs' strict modes.
 final class SchemaTests: XCTestCase {
     func testEveryFieldSurvivesAndIsRequired() {
-        XCTAssertEqual(Schemas.all.count, 21)
+        XCTAssertEqual(Schemas.all.count, 22)
         for m in Schemas.all {
             let s = m.strictSchema(), names = Set(m.fields.map { $0.name })
             XCTAssertEqual(Set(s["properties"].obj.keys), names, m.name)
