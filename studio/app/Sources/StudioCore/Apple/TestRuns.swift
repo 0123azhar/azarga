@@ -18,7 +18,10 @@ enum TestRuns {
 
     /// The arguments for some tests: "TimerTests, ListTests/testAdd", with or without the target in front.
     static func only(_ names: String, _ root: String, _ project: String, _ scheme: String) -> [String] {
-        let wanted = names.components(separatedBy: ",").map(\.trimmed).filter { !$0.isEmpty }
+        // Xcode finds a function of Swift Testing only with its parentheses, and a method of XCTest also with them. A type begins with a capital.
+        let wanted = names.components(separatedBy: ",").map(\.trimmed).filter { !$0.isEmpty }.map { name in
+            name.contains("/") && !name.contains("(") && name.components(separatedBy: "/").last?.first?.isLowercase == true ? name + "()" : name
+        }
         if wanted.isEmpty { return [] }
         let tested = schemeTargets(root, project, scheme), targets = tested.isEmpty ? testTargets(Files.read(Files.join(root, project, "project.pbxproj")) ?? "") : tested
         return wanted.flatMap { name in

@@ -279,6 +279,17 @@ final class DeviceDataTests: GitEnvBase {
         XCTAssertEqual(aside("Library/Preferences/app.plist"), ["alarm 08:00"]); XCTAssertTrue(try notes().contains("aside-"))
     }
 
+    /// The only copy is not thrown away because the studio cannot read what it had written about it.
+    func testACopyThatNobodyCanReadIsKept() throws {
+        let kept = try DeviceData.keep(ipad, "com.example.app", "demo")
+        device.runTests()
+        try Files.write(Files.join(kept.folder, "kept.json"), "{\"udid\": \"00")
+        kept.hold = nil
+        XCTAssertNil(DeviceData.resume())
+        XCTAssertEqual(aside("Library/Preferences/app.plist"), ["alarm 07:00"]); XCTAssertEqual(device.seen, "test alarm")
+        XCTAssertTrue(try notes().contains("aside-") && notes().contains("com.example.app"), "it is named by its folder")
+    }
+
     /// The data is back, and only the app could not be installed again. From then on it is its owner's, and nothing is written over it.
     func testDataThatIsBackIsNotPutBackAgain() throws {
         for used in [false, true] {

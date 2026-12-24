@@ -35,9 +35,11 @@ final class TestRunsTests: GitEnvBase {
         };
         """)
         XCTAssertEqual(TestRuns.only(" TimerTests, ListTests/testAdd,App Tests/EditTests ", root, "App.xcodeproj", "App"),
-                       ["-only-testing:App Tests/TimerTests", "-only-testing:App Tests/ListTests/testAdd", "-only-testing:App Tests/EditTests", "-only-testing:App Tests/App Tests/EditTests"],
+                       ["-only-testing:App Tests/TimerTests", "-only-testing:App Tests/ListTests/testAdd()", "-only-testing:App Tests/EditTests", "-only-testing:App Tests/App Tests/EditTests"],
                        "a class can have the name of its target")
         XCTAssertEqual(TestRuns.only("", root, "App.xcodeproj", "App"), [])
+        XCTAssertEqual(TestRuns.only("ListTests/Sorting,ListTests/adds(n:)", root, "App.xcodeproj", "App"),
+                       ["-only-testing:App Tests/ListTests/Sorting", "-only-testing:App Tests/ListTests/adds(n:)"], "Xcode finds a function of Swift Testing only with its parentheses")
     }
 
     /// The agent has run all tests, and the studio commits its work: the code is the same, so the studio does not run them again.

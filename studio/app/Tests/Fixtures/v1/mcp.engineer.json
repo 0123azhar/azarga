@@ -553,7 +553,7 @@
             "openWorldHint": false,
             "readOnlyHint": false
           },
-          "description": "Run the unit tests. platform: macos; ios-build (iOS/iPadOS compile check only); ios-sim (boots an available Simulator and runs XCTest); or ios-device (a connected iPhone or iPad, for a failure that only a device shows; device = name or UDID, else the first that is ready). only = the test classes or methods at hand, e.g. \"TimerTests, ListTests/testAdd\": takes seconds; use it while you work. Without it all tests run and it records evidence: once per platform, when you are done. The studio takes that run over if you change nothing after it.",
+          "description": "Run the unit tests. platform: macos; ios-build (iOS/iPadOS compile check only); ios-sim (boots an available Simulator and runs XCTest); or ios-device (a connected iPhone or iPad, for a failure that only a device shows; device = name or UDID, else the first that is ready). only = the test classes or methods at hand, e.g. \"TimerTests, ListTests/testAdd\" (a Swift Testing function with arguments: \"ListTests/adds(n:)\"): takes seconds; use it while you work. Without it all tests run and it records evidence: once per platform, when you are done. The studio takes that run over if you change nothing after it.",
           "inputSchema": {
             "properties": {
               "device": {

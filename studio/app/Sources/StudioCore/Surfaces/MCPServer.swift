@@ -428,7 +428,7 @@ public final class MCPServer {
                  params: [s("platform")]) { [unowned self] a in try runXcode(a["platform"].s, "build") },
             Tool(name: "apple_test", desc: "Run the unit tests. platform: macos; ios-build (iOS/iPadOS compile check only); ios-sim (boots an available Simulator and runs XCTest); "
                  + "or ios-device (a connected iPhone or iPad, for a failure that only a device shows; device = name or UDID, else the first that is ready). "
-                 + "only = the test classes or methods at hand, e.g. \"TimerTests, ListTests/testAdd\": takes seconds; use it while you work. Without it all tests run and it records evidence: "
+                 + "only = the test classes or methods at hand, e.g. \"TimerTests, ListTests/testAdd\" (a Swift Testing function with arguments: \"ListTests/adds(n:)\"): takes seconds; use it while you work. Without it all tests run and it records evidence: "
                  + "once per platform, when you are done. The studio takes that run over if you change nothing after it.",
                  params: [s("platform"), s("device", required: false), s("only", required: false)]) { [unowned self] a in try runXcode(a["platform"].s, "test", on: a["device"].s, only: a["only"].s) },
             Tool(name: "apple_install_launch", desc: "Build for a connected iPhone/iPad (name, model or UDID; empty = the only available one), install, launch and "

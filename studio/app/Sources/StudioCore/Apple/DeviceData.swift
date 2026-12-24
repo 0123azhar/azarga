@@ -222,8 +222,14 @@ enum DeviceData {
     private static func goBack(_ entry: String, _ hold: Hold) -> String? {
         let folder = Files.join(home(), entry)
         guard Files.exists(folder) else { return nil }
-        guard let k = Kept(folder, hold) else {                          // the copy was cut off: its tests had not begun
-            try? FileManager.default.removeItem(atPath: folder)
+        guard let k = Kept(folder, hold) else {
+            if !Files.exists(Files.join(folder, "kept.json")) {          // the copy was cut off: its tests had not begun
+                try? FileManager.default.removeItem(atPath: folder)
+                return nil
+            }
+            let to = aside(entry)                                        // it can be all that is left of the data
+            guard (try? FileManager.default.moveItem(atPath: folder, toPath: to)) != nil else { return "The studio cannot read \(folder), a copy of the app's data. Move that folder away" }
+            _ = try? Notify.send(nil, "Test data may be left on a device", "The studio cannot read what it had noted about a copy of an app's data, so it has put nothing back. The copy is in \(to)")
             return nil
         }
         // xcodebuild outlives a studio that was killed, and starts the app again for its next test.
@@ -264,7 +270,8 @@ enum DeviceData {
         return there.last > (k.ended.map { $0 + 5 } ?? line.map { $0 + 60 } ?? 0)
     }
 
-    private static func aside(_ k: Kept) -> String { Files.join(home(), "aside-\(fmtTime(now(), "yyyyMMdd-HHmmss"))-\(randomHex(3))-\(k.udid)-\(k.bundle)") }
+    private static func aside(_ entry: String) -> String { Files.join(home(), "aside-\(fmtTime(now(), "yyyyMMdd-HHmmss"))-\(randomHex(3))-\(entry)") }
+    private static func aside(_ k: Kept) -> String { aside("\(k.udid)-\(k.bundle)") }
 
     /// The app keeps what it has now, and the copy stays on the Mac.
     private static func setAside(_ k: Kept) -> String? {
