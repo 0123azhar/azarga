@@ -125,6 +125,12 @@ final class SimulatorDriverTests: Base {
         try session(shown(form + [part(33, "Volume", "50%", 1, [20, 420, 360, 30])]))
         XCTAssertEqual(try UIDrive.type("demo", "11 h", id: nil, label: "Hour"), "set AXPickerWheel \"Hour\" to 11 h")
         XCTAssertEqual(try UIDrive.type("demo", "80%", id: nil, label: "Volume"), "set AXSlider \"Volume\" to 80%")
+        let usual = SimulatorDriver.ask                          // it said "set to 80%", and the slider stood at 88
+        for (at, said) in [(0.804, "set AXSlider \"Volume\" to 80%"), (0.88, "moved AXSlider \"Volume\" towards 80%: it is at 88% now")] {
+            SimulatorDriver.ask = { d, c in c["do"].s == "slide" ? ["done": true, "at": .double(at)] : try usual(d, c) }
+            XCTAssertEqual(try UIDrive.type("demo", "80%", id: nil, label: "Volume"), said)
+        }
+        SimulatorDriver.ask = usual
         XCTAssertThrowsError(try UIDrive.type("demo", "loud", id: nil, label: "Volume")) { XCTAssertTrue("\($0)".contains("0 to 100"), "\($0)") }
         XCTAssertEqual(steps.map { $0["do"].s }, ["wheel", "slide"])
         XCTAssertEqual(steps[1]["to"].dbl, 0.8)
@@ -223,6 +229,15 @@ final class SimulatorDriverTests: Base {
         XCTAssertTrue(SimulatorDriver.free("U", wait: 0))
     }
 
+    // A new simulator asked about the Mac's keyboard at the first key press, over the app. It must have seen every kind, not only this Mac's.
+    func testASimulatorKnowsEveryKeyboard() {
+        let c = SimulatorDriver.knowsKeyboards("U")
+        XCTAssertEqual(c.prefix(4), ["xcrun", "simctl", "spawn", "U"])
+        XCTAssertEqual(c.filter { Int($0) != nil }.count, 41)
+        XCTAssertTrue(c.contains("13") && c.contains("33"), "ISO and US keyboards")
+        XCTAssertEqual(Array(c.suffix(2)), ["-int", "40"])
+    }
+
     func testKeys() throws {
         try session(shown(form))
         for k in ["Return", "command+Shift+z", "é"] { XCTAssertEqual(try UIDrive.key("demo", k), "pressed \(k)") }
@@ -234,6 +249,33 @@ final class SimulatorDriverTests: Base {
         XCTAssertThrowsError(try UIDrive.key("demo", "cmd+é"))
         SimulatorDriver.ask = { _, _ in ["error": "Failed to synthesize event: Neither element nor any descendant has keyboard focus. Event dispatch snapshot: …"] }
         XCTAssertThrowsError(try UIDrive.type("demo", "x", id: nil, label: "")) { XCTAssertTrue("\($0)".contains("tap one first"), "\($0)") }
+    }
+
+    /// iOS left its keyboard open after Return, over half of the app. The driver leaves the app for a moment, and the agent has to know.
+    func testAKeyboardThatIOSLeftOpenIsReported() throws {
+        try session(shown(form))
+        let usual = SimulatorDriver.ask
+        SimulatorDriver.ask = { d, c in c["do"].s == "key" ? ["done": true, "left_over": true] : try usual(d, c) }
+        XCTAssertEqual(try UIDrive.key("demo", "return"), "pressed return; iOS had left its keyboard open, so the app went to the Home Screen and back for a moment")
+    }
+
+    /// On a busy Mac the first tap opened the keyboard, but the field did not get it.
+    func testAFieldThatDidNotGetTheKeyboardIsTappedOnceMore() throws {
+        try session(shown(form))
+        let usual = SimulatorDriver.ask
+        var refusals = 1
+        SimulatorDriver.ask = { d, c in
+            let r = try usual(d, c)
+            guard c["do"].s == "type", refusals > 0 else { return r }
+            refusals -= 1
+            return ["error": "Neither element nor any descendant has keyboard focus."]
+        }
+        shows = [shown(form), shown([part(49, "", "Milk", 1, [20, 300, 360, 20], placeholder: "Name")] + form.dropFirst())]
+        _ = try UIDrive.type("demo", "Milk", id: nil, label: "Name")
+        XCTAssertEqual(steps.map { $0["do"].s }.filter { $0 != "look" }, ["tap", "type", "tap", "type"])
+        (steps, refusals) = ([], 9)
+        XCTAssertThrowsError(try UIDrive.type("demo", "Milk", id: nil, label: "Name")) { XCTAssertTrue("\($0)".contains("tap one first"), "\($0)") }
+        XCTAssertEqual(steps.filter { $0["do"].s == "type" }.count, 2, "once more, not for ever")
     }
 
     /// The first version began in the middle of the screen, on a wheel: it set another hour and did not scroll.

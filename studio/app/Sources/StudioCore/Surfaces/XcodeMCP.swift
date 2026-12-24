@@ -72,7 +72,7 @@ public enum XcodeBridge {
     private static var refusedLately: Bool { ((try? DB.kvGet("xcode_refused")) ?? .null).dbl > now() - 300 }
     private static func remember(refusal at: Double) { try? DB.kvSet("xcode_refused", .double(at)) }
     static let forAgents = "Xcode's own tools are not available: the owner has not approved the studio in Xcode. Do not try them again in this run; "
-        + "build and test with apple_build and apple_test, and read files with file_read"
+        + "build and test with apple_build and apple_test, and find and read code with file_outline and file_read"
 
     static func unapproved(_ text: String) -> Bool { text.contains("waiting for the user to approve") || text.contains("isn't approved") }
 

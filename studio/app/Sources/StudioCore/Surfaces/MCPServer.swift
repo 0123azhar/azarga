@@ -14,7 +14,7 @@ public final class MCPServer {
     static let roleSpecialist = ["research": "market_research", "planning": "product_planning", "engineer": "apple_engineering",
                                  "qa": "qa_debug", "release": "app_store_release"]
     /// Studio's own file, terminal and web tools (AgentTools.swift): agents develop with these instead of provider built-ins.
-    public static let files: Set<String> = ["file_read", "file_list", "file_search", "file_write", "file_edit"]
+    public static let files: Set<String> = ["file_outline", "file_read", "file_list", "file_search", "file_write", "file_edit"]
     public static let term: Set<String> = ["term_run", "term_read", "term_write", "term_stop"]
     public static let web: Set<String> = ["web_search", "web_fetch"]
     static let read: Set<String> = Set(["studio_status", "usage_status", "rag_search", "repo_status", "repo_diff", "repo_log"]).union(files)
@@ -51,6 +51,7 @@ public final class MCPServer {
         "ui_tap": "Tap or click a control in the running app.", "ui_type": "Type into the running app.",
         "ui_key": "Press a key or shortcut in the running app.", "ui_scroll": "Scroll the running app.",
         "ui_quit": "Quit the app launched for testing.", "release_manifest": "Read the latest release manifest.",
+        "file_outline": "Find code without reading it: a file's declarations with their lines, a folder's files with their types, or one declaration's source.",
         "file_read": "Read a range of lines of a file in the app's folder.", "file_list": "List files, optionally by glob.",
         "file_search": "Search file contents with a regular expression.", "file_write": "Create or replace a file inside the write scope.",
         "file_edit": "Replace exact text in a file inside the write scope.", "image_view": "Look at an image file in the app's folder.",
@@ -605,7 +606,7 @@ public final class MCPServer {
         "xcode_DocumentationSearch", "xcode_GetBuildLog", "xcode_XcodeRefreshCodeIssuesInFile", "xcode_GetTestList", "xcode_XcodeListSchemes",
         "xcode_XcodeListRunDestinations", "xcode_GetTargetBuildSettings", "xcode_GetConsoleOutput", "xcode_GetTopCrashIssues",
         "xcode_GetCrashIssueLogs", "xcode_GetTopFieldPerformanceIssues", "xcode_GetFieldPerformanceIssueLogs", "ui_view", "computer_view",
-        "file_read", "file_list", "file_search", "image_view", "term_read", "web_search", "web_fetch", "app_files", "studio_diagnostics", "diagnose_work"]
+        "file_outline", "file_read", "file_list", "file_search", "image_view", "term_read", "web_search", "web_fetch", "app_files", "studio_diagnostics", "diagnose_work"]
     static let destructive: Set<String> = ["repo_delete", "decide", "pause_all"]
     /// Tool result content: the text, plus the screenshot as an image when a ui_* call took one.
     static func content(_ text: String, _ image: String) -> [JSON] { MCPToolServer.content(text, image, onImage: Privacy.used) }

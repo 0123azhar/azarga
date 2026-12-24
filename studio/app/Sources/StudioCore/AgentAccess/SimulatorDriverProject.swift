@@ -68,19 +68,38 @@ enum SimulatorDriverProject {
             func at(_ y: String) -> XCUICoordinate { top.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: number("x"), dy: number(y))) }
             func under(_ q: XCUIElementQuery) -> XCUIElement? { q.allElementsBoundByIndex.first { $0.frame.contains(CGPoint(x: number("x"), y: number("y"))) } }
             let text = c["text"] as? String ?? ""
+            var out: [String: Any] = ["done": true]
             switch c["do"] as? String {
             case "tap": at("y").tap()
             case "type": app.typeText(text)
-            case "key": press(app, text, c["held"] as? [String] ?? [])
-            case "home": XCUIDevice.shared.press(.home); pause(1)
+            case "key":
+                let typing = ["return", "enter"].contains(text) && keyboard(app).field
+                press(app, text, c["held"] as? [String] ?? [])
+                if typing, isLeftOver(app) { away(app); app.activate(); pause(1); out["left_over"] = true }
+            case "home": away(app)
             case "drag": at("y").press(forDuration: 0.05, thenDragTo: at("to"), withVelocity: XCUIGestureVelocity(number("speed")), thenHoldForDuration: 0)
             case "wheel": if let w = under(app.pickerWheels) { w.adjust(toPickerWheelValue: text) } else { return ["error": "the picker wheel is gone"] }
-            case "slide": if let s = under(app.sliders) { s.adjust(toNormalizedSliderPosition: number("to")) } else { return ["error": "the slider is gone"] }
-            default: return screen(asked ? alert : top, size: top.frame.size, asked: asked, front: front)
+            case "slide":
+                guard let s = under(app.sliders) else { return ["error": "the slider is gone"] }
+                let goal = number("to")
+                s.adjust(toNormalizedSliderPosition: goal)                                                    // ends up to a tenth beside it, and does not move for less
+                for n in 0..<4 {
+                    pause(0.3)
+                    let at = Double(s.normalizedSliderPosition), way = Double(s.frame.width) - 36             // the thumb is about 36 points wide, and iOS takes the first 10 for a tap
+                    out["at"] = at
+                    if abs(goal - at) < 0.01 || n == 3 { break }
+                    let thumb = s.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 18 + at * way, dy: Double(s.frame.height) / 2))
+                    thumb.press(forDuration: 0.1, thenDragTo: thumb.withOffset(CGVector(dx: (goal - at) * way + (goal > at ? 10 : -10), dy: 0)), withVelocity: 60, thenHoldForDuration: 0.2)
+                }
+            default:
+                let seen = screen(asked ? alert : top, size: top.frame.size, asked: asked, front: front)
+                guard asked, seen["error"] != nil, !alert.exists else { return seen }                        // the question went away meanwhile
+                let now = app.state == .runningForeground
+                return screen(now ? app : home, size: home.frame.size, asked: false, front: now)
             }
             pause(0.3)                                                                                       // for what the step started
             moved = true
-            return ["done": true]
+            return out
         }
 
         @MainActor private func screen(_ part: XCUIElement, size: CGSize, asked: Bool, front: Bool) -> [String: Any] {
@@ -105,6 +124,39 @@ enum SimulatorDriverProject {
                 moved = false
             } catch { return ["error": "\(error)"] }
             return ["asked": asked, "front": front, "w": size.width, "h": size.height, "elements": elements]
+        }
+
+        /// To the Home Screen. A look at an app that is just leaving searches for it for 90 seconds.
+        @MainActor private func away(_ app: XCUIApplication) {
+            XCUIDevice.shared.press(.home)
+            let end = Date().addingTimeInterval(8)
+            repeat { pause(0.5) } while app.state == .runningForeground && Date() < end
+            pause(0.5)
+        }
+
+        /// Whether the keyboard is on the screen, and whether a field has it. XCTest knows the second, but has no name for it in public.
+        @MainActor private func keyboard(_ app: XCUIApplication) -> (shown: Bool, field: Bool) {
+            var found = (shown: false, field: false)
+            func walk(_ s: XCUIElementSnapshot) {
+                if s.elementType == .keyboard { found.shown = true; return }
+                if let o = s as? NSObject, o.responds(to: NSSelectorFromString("hasKeyboardFocus")), o.value(forKey: "hasKeyboardFocus") as? Bool == true { found.field = true }
+                s.children.forEach(walk)
+            }
+            if let s = try? app.snapshot() { walk(s) }
+            return found
+        }
+
+        /// In the first minutes of a new simulator on a busy Mac, iOS sometimes leaves its keyboard on the screen when the field has let it go.
+        /// Nothing that a person could tap closes it, and it covers half of the app. It is gone when the app comes back from the Home Screen.
+        @MainActor private func isLeftOver(_ app: XCUIApplication) -> Bool {
+            let end = Date().addingTimeInterval(2)
+            while Date() < end {
+                pause(0.3)
+                guard app.state == .runningForeground else { return false }                                  // Return opened a link: see `away`
+                let now = keyboard(app)
+                if !now.shown || now.field { return false }
+            }
+            return true
         }
 
         @MainActor private func press(_ app: XCUIApplication, _ name: String, _ held: [String]) {

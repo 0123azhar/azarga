@@ -99,6 +99,46 @@ final class LockedScreenTests: Base {
     }
 }
 
+/// macOS did not let the tested app come to the front, and Return went to the editor that the owner had open.
+final class FrontAppTests: Base {
+    private var sent: [(event: CGEvent, pid: pid_t?)] = []
+
+    private func session(_ platform: String, inFront: Bool) throws {
+        if try DB.project("demo") == nil { _ = try Projects.new("Demo", parent: tmp, scaffold: false) }
+        addTeardownBlock { [was = (UIDrive.emit, UIDrive.inFront, UIDrive.frontPause)] in (UIDrive.emit, UIDrive.inFront, UIDrive.frontPause) = was }
+        UIDrive.frontPause = 0
+        UIDrive.emit = { [unowned self] in sent.append(($0, $1)) }                       // nothing leaves this test, whatever it does
+        UIDrive.inFront = { XCTAssertEqual($0, getpid()); return inFront }
+        var s: JSON = ["platform": J(platform)]
+        StoredProcess.remember(getpid(), in: &s)
+        try Files.write(UIDrive.sessionPath("demo"), s.dump())
+    }
+
+    func testNothingIsSentWhileAnotherAppIsInFront() throws {
+        for platform in ["macos", "ios-sim"] {
+            try session(platform, inFront: false)
+            for act in [{ try UIDrive.press("demo", try UIDrive.chord("return")) }, { try UIDrive.write("demo", "Hello") }, { try UIDrive.click("demo", CGPoint(x: 5, y: 5)) },
+                        { try UIDrive.wheel("demo", 300, at: CGPoint(x: 5, y: 5)) }] {
+                XCTAssertThrowsError(try act()) { XCTAssertTrue("\($0)".contains("did not come to the front"), "\($0)") }
+            }
+        }
+        XCTAssertEqual(sent.count, 0)
+    }
+
+    /// The owner can click elsewhere in the middle of a long text.
+    func testKeysGoToTheMacAppItself() throws {
+        try session("macos", inFront: true)
+        try UIDrive.press("demo", try UIDrive.chord("cmd+s"))
+        try UIDrive.write("demo", "Hi")
+        XCTAssertEqual(sent.count, 6)
+        XCTAssertEqual(Set(sent.map(\.pid)), [getpid()])
+        sent = []
+        try session("ios-sim", inFront: true)
+        try UIDrive.press("demo", try UIDrive.chord("return"))
+        XCTAssertEqual(sent.map(\.pid), [nil, nil], "the window of the simulator takes keys only from the keyboard")
+    }
+}
+
 /// Dark mode and the largest text size, which every screen is judged in, could not be shown at all.
 final class ShownAsTests: Base {
     private var set: [String: String] = [:], calls: [[String]] = [], written: [String] = [], broken = false
@@ -193,6 +233,15 @@ final class KeyTests: XCTestCase {
 final class BugHuntScrollReplyTests: XCTestCase {
     // ui_scroll/computer_scroll replied "scrolled <dy>" with the distance asked for, not the 40-point steps actually sent
     // (capped at ±10 000): 300 scrolled 280, 50 000 scrolled 10 000 and 0 scrolled -40.
+    /// An empty field of a Mac window has only the grey text in it: `studio window … type --in Name` did not find it.
+    func testAMacFieldIsNamedByItsGreyText() {
+        func name(_ a: [String: String]) -> String { UIDrive.name { a[$0] ?? "" } }
+        XCTAssertEqual(name(["AXPlaceholderValue": "Name", "AXHelp": "Your first name"]), "Name")
+        XCTAssertEqual(name(["AXTitle": "First name", "AXPlaceholderValue": "Name"]), "First name")
+        XCTAssertEqual(name(["AXHelp": "Your first name"]), "Your first name")
+        XCTAssertEqual(name([:]), "")
+    }
+
     func testScrollReplySaysTheDistanceActuallyScrolled() {
         XCTAssertEqual(UIDrive.scrolled(300), "scrolled 280")
         XCTAssertEqual(UIDrive.scrolled(-300), "scrolled -280")

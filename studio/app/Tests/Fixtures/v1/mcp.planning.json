@@ -148,6 +148,28 @@
             "openWorldHint": false,
             "readOnlyHint": true
           },
+          "description": "Where things are in the code, for far less than reading it. path = a file: its declarations with their lines (Markdown: its headings); a folder (default all): each file's types. symbol = a name such as Shop.sell: only that declaration's source, with its comment. Swift, JavaScript, TypeScript, Python, GDScript, Markdown.",
+          "inputSchema": {
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "symbol": {
+                "type": "string"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "name": "file_outline"
+        },
+        {
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
           "description": "Read a text file as numbered lines. offset = first line (default 1), limit = lines (default 150, max 400). Read only the range you need.",
           "inputSchema": {
             "properties": {
@@ -252,7 +274,7 @@
             "openWorldHint": false,
             "readOnlyHint": false
           },
-          "description": "Replace exact text in a file (inside your write scope). old must match once, including whitespace; all=true replaces every occurrence. Several changes to one file: pass edits=[{old,new,all?},…] instead; they apply in order, all or none.",
+          "description": "Replace exact text in a file (inside your write scope). old must match once, including whitespace; all=true replaces every occurrence. Several changes to one file: pass edits=[{old,new,all?},\u2026] instead; they apply in order, all or none.",
           "inputSchema": {
             "properties": {
               "all": {

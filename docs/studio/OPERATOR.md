@@ -32,7 +32,10 @@ What each kind runs:
 
 ```
 studio status [--project P]          # work, stages, blockers, pending approvals
-studio usage [--refresh]             # Claude and Codex usage by window, labelled provider-reported / estimated / manual / stale / unavailable
+studio usage [--refresh] [--pool P]  # Claude and Codex usage by window, labelled provider-reported / estimated / manual / stale / unavailable
+studio usage --stop-at 97            # FAIL once a window has that much used, for an assistant that must stop in time
+studio show 29                       # one work item on one page; `studio watch 29` waits until it needs somebody
+studio handoff                       # the note of the last assistant for the next one; --write leaves a new one
 studio quota-set codex_sub seven_day 84   # enter a number you read in an app yourself
 studio workspace P                   # writes the VS Code workspace and prints `code -n …`
 studio folder P --moved PATH         # you moved the app's folder; `studio doctor` says when a folder is missing and where it may be now

@@ -21,30 +21,15 @@ public enum Replay {
 
         // the owner's settings with everything that reaches outside simulated
         if let c = Files.read(Files.join(bundle, "config", "overrides.json")) { try Files.write(Files.join(Config.home(), "config.json"), c) }
-        for p in Config.get("providers").obj.keys { try Config.set("providers.\(p).sim", true) }
+        try simulate(home)
         try Config.set("workflow.checks", "sim")
-        try Config.set("workflow.release_service", "sim")
-        try Config.set("notify.channels", ["sim"])
-        try Config.set("notify.popup", false)
-        try Config.set("vscode.auto_update", false)
-        try Config.set("products_dir", J(Files.join(home, "apps")))
 
         guard let w = try DB.work(id) else { throw StudioError.value("work #\(id) is not in this bundle") }
         let slug = w["project"].s
         guard let p = try DB.project(slug) else { throw StudioError.value("app \(slug) is not in this bundle") }
 
         // the folder the studio worked in, cloned at its last commit, with no remote to push to
-        let clone = Files.join(home, "apps", slug), from = firstNonEmpty(p["workdir"].s, p["repo"].s)
-        var note = "repo: a clone of \(from) at its last commit (uncommitted changes are not in it)"
-        if Files.isDir(from), Sh.run(["git", "clone", "-q", "--shared", from, clone], timeout: 600).ok {
-            _ = Sh.run(["git", "-C", clone, "remote", "remove", "origin"], timeout: 30)
-        } else {
-            try? FileManager.default.removeItem(atPath: clone)
-            try Files.mkdir(clone)
-            try Git.check(clone, "init", "-q")
-            try Git.check(clone, "-c", "user.name=studio", "-c", "user.email=studio@localhost", "commit", "-q", "--allow-empty", "-m", "replay: empty stand-in")
-            note = "repo: \(from) is not on this Mac; an empty stand-in repo is used"
-        }
+        let (clone, note) = try clone(p, into: home)
 
         // only this item runs, from its checkpoint (or from the start), with fresh simulated quota and no stale waits
         try DB.tx {
@@ -60,13 +45,7 @@ public enum Replay {
             try DB.x("DELETE FROM leases")
             try DB.x("DELETE FROM kv WHERE key IN ('paused_all','throttle','approval_hmac_key','popup_seen')")
         }
-        var sim: JSON = [:]
-        for prov in Providers.names() {
-            sim[prov] = ["used_pct": 10]
-            let pool = Config.get("providers.\(prov).pool").str ?? prov
-            for win in ["five_hour", "seven_day"] { try Quota.record(pool, win, 10, now() + 3600, "provider-reported", "replay") }
-        }
-        try DB.kvSet("sim", sim)
+        try freshQuota()
 
         let spanMark = try DB.one("SELECT COALESCE(MAX(id),0) m FROM spans")?["m"].int ?? 0
         let auditMark = try DB.one("SELECT COALESCE(MAX(seq),0) m FROM audit")?["m"].int ?? 0
@@ -88,6 +67,42 @@ public enum Replay {
         }
         lines.append("inspect: \(env) studio trace \(id)   (also studio diag …; database \(Config.dbPath()))")
         return (["done", "waiting_approval"].contains(st), "work #\(id) replayed on the Sim provider: \(st)", lines)
+    }
+
+    /// Settings of this studio home under which no model runs, nothing is uploaded and nobody gets a message; new apps go into it.
+    static func simulate(_ home: String) throws {
+        for p in Config.get("providers").obj.keys { try Config.set("providers.\(p).sim", true) }
+        try Config.set("workflow.release_service", "sim")
+        try Config.set("notify.channels", ["sim"])
+        try Config.set("notify.popup", false)
+        try Config.set("vscode.auto_update", false)
+        try Config.set("products_dir", J(Files.join(home, "apps")))
+    }
+
+    /// Usage under which every simulated model may work. The copied readings are the owner's, and work waited for the owner's real reset.
+    static func freshQuota() throws {
+        var sim: JSON = [:]
+        try DB.x("DELETE FROM quota")
+        for prov in Providers.names() {
+            sim[prov] = ["used_pct": 10]
+            let pool = Config.get("providers.\(prov).pool").str ?? prov
+            for win in ["five_hour", "seven_day"] { try Quota.record(pool, win, 10, now() + 3600, "provider-reported", "replay") }
+        }
+        try DB.kvSet("sim", sim)
+    }
+
+    /// The app's folder at its last commit, in `home`/apps, with no remote to push to.
+    static func clone(_ p: JSON, into home: String) throws -> (path: String, note: String) {
+        let clone = Files.join(home, "apps", p["slug"].s), from = firstNonEmpty(p["workdir"].s, p["repo"].s)
+        if Files.isDir(from), Sh.run(["git", "clone", "-q", "--shared", from, clone], timeout: 600).ok {
+            _ = Sh.run(["git", "-C", clone, "remote", "remove", "origin"], timeout: 30)
+            return (clone, "repo: a clone of \(from) at its last commit (uncommitted changes are not in it)")
+        }
+        try? FileManager.default.removeItem(atPath: clone)
+        try Files.mkdir(clone)
+        try Git.check(clone, "init", "-q")
+        try Git.check(clone, "-c", "user.name=studio", "-c", "user.email=studio@localhost", "commit", "-q", "--allow-empty", "-m", "replay: empty stand-in")
+        return (clone, "repo: \(from) is not on this Mac; an empty stand-in repo is used")
     }
 
     /// The bundle's replay.sh for one item, as its own process with this build (the app's Replay button): the scratch home it

@@ -32,10 +32,14 @@ Run these from the repository root.
 ```sh
 studio/app/check.sh pinned    # Studio's Swift tests against the pinned SwilChain release
 studio/app/check.sh toolkit   # plugin scripts, Python tests, scaffolding and the Codex install, in a disposable home
+studio/app/check.sh simulator # the hands-on driver on a trial iPhone and iPad; after a change of a driver
+studio/app/check.sh private   # before you publish: no home folders, and none of the words in ~/.game-studio/private-names
 studio/app/check.sh local     # SwilChain's tests, then Studio against ../swilchain-public (when you change both)
 ```
 
-The first and last also fail on a compiler warning in Studio's own code. Each check prints a single `OK:` or `FAIL:` line. On failure the full log is in `$TMPDIR/gs-check-<mode>.log`. In VS Code the same checks are tasks (**Terminal > Run Task**), and the **Testing** view runs single tests. To try a change in the running app, see the [quickstart](README.md#quickstart).
+`pinned` and `local` also fail on a compiler warning in Studio's own code. Each check prints a single `OK:` or `FAIL:` line. On failure the full log is in `$TMPDIR/gs-check-<mode>.log`. In VS Code the same checks are tasks (**Terminal > Run Task**), and the **Testing** view runs single tests. To try a change in the running app, see the [quickstart](README.md#quickstart).
+
+Working with an AI agent? [AGENTS.md](AGENTS.md) names the commands that spare it from reading the whole source.
 
 ## Making a change
 

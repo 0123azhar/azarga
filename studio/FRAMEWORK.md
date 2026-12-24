@@ -556,6 +556,8 @@ update the next-step pointer at the top and commit on its branch. Preserve the g
     `0.4.4` (2026-12-24): fixes only, no API change. Studio gets commands that end when 64 or more run at once, output kept when a
     command leaves a program running, Codex turns that recover a lost connection counted as done instead of run again, finished turns
     no longer reported as timeouts, and hung MCP servers that are ended. Built with Xcode 27.3 only. Studio pins `exact: "0.4.4"`.
+    `0.4.5` (2026-12-25): adds `file_outline`, no other API change. Studio's agents and `studio outline` find code without reading files. Built
+    with Xcode 27.3 only. Studio pins `exact: "0.4.5"`.
 
 ### Historical implementation notes
 
