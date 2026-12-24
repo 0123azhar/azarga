@@ -316,4 +316,16 @@ final class ProofTests: WorkflowBase {
         Proof.learned = { _ in (device: 0.5, owner: 0.5, basis: "test") }
         XCTAssertEqual(Proof.requirements([:], ["The alarm rings at the set time"], .null)[0]["needs"], J(["automated", "real-device", "owner"]), "unsure model keeps the rule")
     }
+
+    /// A plan numbered the owner's criteria, and the pilot app's item #26 had each of them twice: nine more checks for every review. The
+    /// number also hid "A unit test shows" from the rule that a test is enough, so a real iPhone was asked for.
+    func testAPlansNumberedCriteriaAreTheOwnersCriteria() {
+        let asked = ["A unit test shows that the alarm sound is kept.", "The list shows  every alarm."]
+        let w: JSON = ["id": 1, "kind": "feature", "title": "Many alarms", "payload": ["acceptance": J(asked)]]
+        let s: JSON = ["plan": ["acceptance": ["AC1: A unit test shows that the alarm sound is kept.", "[AC2] the list shows every alarm.", "AC3: Volume is remembered."]]]
+        let all = Workflow.acceptance(s, w)
+        XCTAssertEqual(all, ["A unit test shows that the alarm sound is kept.", "the list shows every alarm.", "Volume is remembered."])
+        XCTAssertEqual(Proof.requirements(w, all, [:]).first { $0["id"].s == "AC1" }?["needs"].strings, ["automated"])
+        XCTAssertEqual(Workflow.acceptance([:], ["id": 1, "kind": "feature", "payload": ["acceptance": ["AC7: Only this."]]]), ["Only this."])
+    }
 }

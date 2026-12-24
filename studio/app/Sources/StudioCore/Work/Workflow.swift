@@ -96,8 +96,10 @@ public enum Workflow {
     // ---------------------------------------------------------------- steps
     /// Acceptance criteria from the plan, else from the payload (a list or one text).
     static func acceptance(_ s: JSON, _ w: JSON) -> [String] {
-        var out = s["plan"]["acceptance"].strings
-        for c in requestedCriteria(w) where !out.contains(c) { out.append(c) }
+        // A plan numbers what the owner asked for ("AC1: …"). The number is the place in this list (`Proof.id`), not part of the text.
+        var out: [String] = []
+        for c in (s["plan"]["acceptance"].strings + requestedCriteria(w)).map({ Proof.split($0).1.trimmed })
+        where !c.isEmpty && !out.contains(where: { Verification.norm($0) == Verification.norm(c) }) { out.append(c) }
         if out.isEmpty, !s["feature_brief"].s.isEmpty { out = [s["feature_brief"].s] }
         if w["kind"].s == "fix" {
             for c in Verification.fixCriteria(w["id"].int) where !out.contains(c) { out.append(c) }
