@@ -6,7 +6,7 @@ description: Apple release pipeline for iOS, iPadOS and macOS (App Store and Dev
 
 ## One-time (user, in browser; agent writes the checklist)
 1. Apple Developer Program ($99/yr). For paid apps / IAP: accept Paid Apps agreement + tax/bank in App Store Connect (ASC).
-2. Register bundle id (Certificates, IDs & Profiles > Identifiers) = `.game/gs get bundle_id`. Enable Game Center capability if used.
+2. Register bundle id (Certificates, IDs & Profiles > Identifiers) = `.game/gs get bundle_id`. It cannot change after the first upload: replace a `com.example.…` placeholder first (an app of the studio: `studio bundle <app> <id>`). Enable Game Center capability if used.
 3. ASC > Apps > "+" New App: platforms iOS (covers iPadOS) and/or macOS, same bundle id → universal purchase. Record: `.game/gs set release.ios.asc_app_id <id>`.
 4. ASC API key (Users and Access > Integrations > App Store Connect API, team key, role Admin so Xcode can create certificates/profiles; App Manager if certs already exist); download the .p8 once. Then connect once: `gs run apple_auth <issuer-id>` (finds `~/Downloads/AuthKey_*.p8`, verifies it with Apple, stores it owner-only; every release script and the Studio app then use it). Check any time: `gs run apple_auth status`. Env `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_PATH`, `APPLE_TEAM_ID` still override.
 5. Certificates: Apple Distribution, Mac Installer Distribution (MAS), Developer ID Application (direct/Steam).

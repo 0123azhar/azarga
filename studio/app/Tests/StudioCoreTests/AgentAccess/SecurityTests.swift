@@ -7,7 +7,7 @@ import XCTest
 
 final class SecurityTests: Base {
     let base = "https://demo.trycloudflare.com", redirect = "https://chatgpt.com/cb", verifier = "v-0123456789-abcdefghij-0123456789-abcdefghij"
-    let mcp = OwnerMCP(actor: "remote")
+    lazy var mcp = OwnerMCP(actor: "remote")
     var shown: [String] = []
 
     override func setUpWithError() throws {

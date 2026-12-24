@@ -12,6 +12,7 @@
 @_exported @_spi(Internal) import SwilChainMemory
 @_exported @_spi(Internal) import SwilChainAgents
 @_exported @_spi(Internal) import SwilChainA2A
+import Foundation
 
 public typealias StudioError = SwilError
 public typealias Provider = SyncAgentBackend
@@ -22,7 +23,11 @@ public typealias Model = OutputModel
 public final class StdioMCP: Sendable {
     private let client: MCPClient
     public init(_ label: String, client name: String, launch: @escaping MCPClient.Launch) {
-        client = MCPClient(label, client: name, launch: launch)
+        client = MCPClient(label, client: name) {
+            // A stub is not enough: test code also runs before the first `setUp` and on threads that outlive their test.
+            guard NSClassFromString("XCTestCase") == nil else { throw StudioError.value("tests start no real \(label) server: set its `transport`") }
+            return try launch()
+        }
     }
     public var label: String { client.label }
     public var clientName: String { client.clientName }

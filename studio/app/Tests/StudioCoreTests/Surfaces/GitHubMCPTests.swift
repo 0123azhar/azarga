@@ -67,6 +67,111 @@ final class RepoInfoTests: Base {
         XCTAssertEqual([r["path"].s, r["branch"].s, r["remotes"][0]["github"].s, r["remotes"][0]["web"].s],
                        [w, "main", "me/repo", "https://github.com/me/repo"])
     }
+
+    /// A clone of `origin` that is one commit ahead of it and one behind, with three changes: an edit, a rename and a new folder.
+    private func clone(_ name: String) throws -> String {
+        let origin = try gitRepo(name + "-origin"), w = Files.join(tmp, name)
+        for f in ["a.txt", "b.txt"] { try Files.write(Files.join(origin, f), String(repeating: "\(f)\n", count: 20)) }
+        checkedGit(origin, "add", "-A"); checkedGit(origin, "commit", "-qm", "files")
+        XCTAssertTrue(Sh.run(["git", "clone", "-q", origin, w]).ok)
+        checkedGit(origin, "commit", "-q", "--allow-empty", "-m", "theirs")
+        checkedGit(w, "commit", "-q", "--allow-empty", "-m", "mine: ü"); checkedGit(w, "fetch", "-q")
+        try Files.write(Files.join(w, "a.txt"), "edited")
+        checkedGit(w, "mv", "b.txt", "c.txt")
+        try Files.write(Files.join(w, "new folder/d.txt"), "d"); try Files.write(Files.join(w, "new folder/e.txt"), "e")
+        return w
+    }
+
+    /// Puts a git before the real one on PATH that first runs `script` (its arguments are "$@").
+    private func git(first script: String) throws {
+        let real = try XCTUnwrap(Sh.which("git")), dir = Files.join(tmp, "bin"), old = env("PATH") ?? ""
+        try Files.write(Files.join(dir, "git"), "#!/bin/bash\n\(script)\nexec '\(real)' \"$@\"\n")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: Files.join(dir, "git"))
+        addTeardownBlock { setenv("PATH", old, 1) }
+        setenv("PATH", dir + ":" + old, 1)
+    }
+
+    /// The state of the studio started git eight times for each folder, one after the other. On a disk that has to spin up, or while builds
+    /// run on it, each took up to a second, and the window's clicks waited behind them.
+    func testAFolderIsReadWithThreeCommands() throws {
+        let w = try clone("one"), log = Files.join(tmp, "git.log")
+        checkedGit(w, "remote", "add", "hub", "git@github.com:me/one.git")
+        try git(first: "echo \"$3\" >> '\(log)'")
+        let r = AppState.repoInfo(w, label: "App folder")
+        XCTAssertEqual(Files.read(log)?.lines.filter { !$0.isEmpty }.count, 3, Files.read(log) ?? "")
+        XCTAssertEqual([r["git"], r["exists"], r["branch"], r["upstream"], r["ahead"], r["behind"], r["changes"]], [true, true, "main", "origin/main", 1, 1, 3])
+        XCTAssertTrue(r["head"].s.contains(" mine: ü · "), r["head"].s)
+        XCTAssertEqual(r["remotes"].arr.map { [$0["name"].s, $0["github"].s, $0["web"].s] }, [["hub", "me/one", "https://github.com/me/one"], ["origin", "", ""]])
+        XCTAssertEqual(r["remotes"][0]["url"].s, "git@github.com:me/one.git")
+    }
+
+    func testFoldersWithoutABranchACommitOrARepository() throws {
+        let w = try clone("two"), empty = Files.join(tmp, "empty"), plain = Files.join(tmp, "plain")
+        checkedGit(w, "checkout", "-q", "--detach")
+        XCTAssertEqual(AppState.repoInfo(w, label: "")["branch"].s, "detached")
+        XCTAssertTrue(AppState.repoInfo(w, label: "")["ahead"].isNull)
+        XCTAssertTrue(Sh.run(["git", "init", "-q", "-b", "start", empty]).ok)
+        let e = AppState.repoInfo(empty, label: "")
+        XCTAssertEqual([e["git"], e["branch"], e["head"], e["changes"], e["remotes"]], [true, "start", "", 0, []])
+        try Files.mkdir(plain)
+        XCTAssertEqual([AppState.repoInfo(plain, label: "")["git"], AppState.repoInfo(plain, label: "")["exists"]], [.null, true])
+        XCTAssertEqual(AppState.repoInfo(Files.join(tmp, "gone"), label: "")["exists"], false)
+    }
+
+    /// Git that fails under load is not "no uncommitted changes" and "No remote": what was known before stays.
+    func testWhatGitCouldNotSayIsNotAnswered() throws {
+        let w = try clone("three"), broken = Files.join(tmp, "broken")
+        let before = AppState.repoInfo(w, label: "")
+        _ = AppState.refreshGit()
+        try git(first: "[ -e '\(broken)' ] && case \" $* \" in *\" $(cat '\(broken)') \"*) exit 1;; esac")
+        try Files.write(broken, "status")
+        XCTAssertTrue(AppState.repoInfo(w, label: "")["changes"].isNull)
+        XCTAssertEqual(AppState.repoInfo(w, label: "")["remotes"], before["remotes"])
+    }
+
+    /// Each command waits for one of the other folder, for as long as 20 seconds.
+    func testFoldersAreReadAtTheSameTime() throws {
+        let p = try Projects.new("Both", parent: tmp, scaffold: false), own = try clone("own"), alone = Files.join(tmp, "alone"), here = Files.join(tmp, "here")
+        checkedGit(own, "worktree", "add", "-q", "-b", "studio/both", Files.join(tmp, "copy"))
+        try DB.x("UPDATE projects SET repo=?, workdir=? WHERE slug=?", own, Files.join(tmp, "copy"), p["slug"])
+        try Files.mkdir(here)
+        try git(first: """
+            if [ "$3" = status ] && [ "$4" != --porcelain ]; then
+                touch '\(here)/'$(basename "$2")
+                for i in $(seq 400); do [ $(ls '\(here)' | wc -l) -ge 2 ] && break; sleep 0.05; done
+                [ $(ls '\(here)' | wc -l) -ge 2 ] || echo "$2" >> '\(alone)'
+            fi
+            """)
+        let r = AppState.repos(try XCTUnwrap(DB.project("both"))).arr
+        XCTAssertEqual(r.map { $0["branch"].s }, ["main", "studio/both"])
+        XCTAssertEqual(Files.ls(here).count, 2)
+        XCTAssertNil(Files.read(alone))
+    }
+}
+
+final class GitHubSignInTests: Base {
+    /// Home asked `gh` for the token twice in each round, once for the checklist and once for the connections. That is a fifth of a second.
+    func testOneRoundAsksOnceWhetherTheOwnerIsSignedIn() throws {
+        let dir = Files.join(tmp, "bin"), log = Files.join(tmp, "gh.log"), old = env("PATH") ?? "", token = env("GITHUB_PERSONAL_ACCESS_TOKEN")
+        try Files.write(Files.join(dir, "gh"), "#!/bin/bash\necho \"$*\" >> '\(log)'\n[ -e '\(dir)/in' ] && echo gho_test\n")
+        try Files.write(Files.join(dir, "github-mcp-server"), "#!/bin/bash\n")
+        for f in Files.ls(dir) { try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: Files.join(dir, f)) }
+        addTeardownBlock { setenv("PATH", old, 1); if let token { setenv("GITHUB_PERSONAL_ACCESS_TOKEN", token, 1) }; GitHubBridge.forget(); Setup.invalidate() }
+        setenv("PATH", dir + ":" + old, 1)
+        unsetenv("GITHUB_PERSONAL_ACCESS_TOKEN")
+        GitHubBridge.transport = nil
+        Setup.ghSignedIn = GitHubBridge.signedIn                                 // asks the `gh` above; `setUp` stubs it again for the next test
+        func round() -> (setup: Bool, connection: String) {
+            Setup.invalidate(); GitHubBridge.forget()
+            let gh = Setup.report()["items"].arr.first { $0["id"].s == "gh" } ?? [:]
+            return (gh["ok"].truthy, GitHubBridge.probe())
+        }
+        XCTAssertTrue(round() == (false, "off"))
+        try Files.write(Files.join(dir, "in"), "")
+        try Files.write(log, "")
+        XCTAssertTrue(round() == (true, "on"))
+        XCTAssertEqual(Files.read(log)?.lines.filter { !$0.isEmpty }, ["auth token"])
+    }
 }
 
 final class NewAppGitHubTests: Base {

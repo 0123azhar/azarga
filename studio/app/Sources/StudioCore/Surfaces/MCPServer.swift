@@ -268,7 +268,7 @@ public final class MCPServer {
         let act = plat == "ios-build" ? "build" : action            // iOS device builds remain unsigned compile checks
         var device: JSON?
         if plat == "ios-sim" {
-            let (sel, st) = Apple.readySimulator()
+            let (sel, st) = Apple.readySimulator(Simulator.wanted(try DB.project(project) ?? [:]))
             guard let sel else { return MCPServer.fmt(false, "iOS Simulator \(st["state"].s): \(st["detail"].s)", ["reason": st["reason"]]) }
             device = sel
         }

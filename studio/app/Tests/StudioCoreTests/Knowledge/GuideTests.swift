@@ -37,6 +37,39 @@ final class GuideTests: Base {
         XCTAssertTrue(CLI.main(["guide", "restore", "points"]).out.hasPrefix("OK"))
     }
 
+    /// `studio guide` started Xcode's bridge, the GitHub server and `gh` to read the names of tools that the studio knows itself, and the
+    /// window's first refresh waited for them too.
+    func testReadingTheGuideAsksNoOutsideServer() throws {
+        let asked = try outsideServers()
+        XCTAssertEqual(Guide.drift().missing, [])
+        XCTAssertTrue(CLI.main(["guide"]).out.hasPrefix("OK: capabilities"))
+        XCTAssertTrue(CLI.main(["guide", "restore", "points"]).out.hasPrefix("OK"))
+        XCTAssertGreaterThan(Guide.state()["capabilities"].arr.count, 0)
+        XCTAssertEqual(asked.v, [])
+    }
+
+    /// What was indexed followed the servers that happened to answer. The window without Xcode's bridge and a command with it then indexed
+    /// the guide again after each other, with an embedding of every passage.
+    func testTheIndexIsTheSameWhicheverServersRun() throws {
+        _ = try outsideServers()
+        try Guide.sync()
+        XcodeBridge.transport = { _ in throw StudioError.transport("not running") }
+        GitHubBridge.transport = { _ in throw StudioError.transport("not running") }
+        VSCodeBridge.transport = nil
+        for s in [XcodeBridge.shared, GitHubBridge.shared] { s.reset() }
+        XCTAssertFalse(try Guide.sync()["changed"].truthy)
+        // The names are those that the studio lets through. One that the owner switched off on Home has none.
+        func offered() throws -> [String: [String]] {
+            let c = try XCTUnwrap(Guide.capabilities().first { $0["id"].s == "connections" })
+            return Dictionary(uniqueKeysWithValues: c["bridges"].arr.map { ($0["name"].s, $0["tools"].strings) })
+        }
+        XCTAssertEqual(try offered().mapValues(\.isEmpty), ["GitHub": false, "Xcode": false, "VS Code": false])
+        XCTAssertTrue(try XCTUnwrap(offered()["GitHub"]).contains("github_list_issues"))
+        XCTAssertFalse(try XCTUnwrap(offered()["GitHub"]).contains("github_create_pull_request"), "engineers have it, the owner does not")
+        XCTAssertTrue(Connections.setActive("xcode-tools", false).hasPrefix("OK"))
+        XCTAssertNil(try offered()["Xcode"])
+    }
+
     func testKnowledgeSettings() throws {
         try Knowledge.setSemantic(false)
         XCTAssertFalse(Knowledge.state()["enabled"].truthy)

@@ -68,7 +68,7 @@ struct FolderModeCard: View {
                   systemImage: separate ? "square.on.square" : "folder").font(.caption).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
                 Button { confirm = true } label: { Label(separate ? "Switch to shared folder…" : "Switch to separate copy…", systemImage: "arrow.left.arrow.right") }
-                    .buttonStyle(Pill()).disabled(blocked)
+                    .buttonStyle(Pill()).disabled(blocked || store.busy.contains("sync:\(slug)"))
                 if blocked { Text(ahead > 0 ? "First add the studio's \(ahead) commits to \(base) (or throw them away)." : "Available when no work is running and the studio's copy is clean.")
                     .font(.caption).foregroundStyle(Theme.warn) }
                 Spacer()
@@ -87,7 +87,7 @@ struct FolderModeCard: View {
             }.font(.caption)
         }
         .confirmationDialog(separate ? "Let the studio work in your own folder?" : "Give the studio its own copy?", isPresented: $confirm) {
-            Button("Switch") { store.act { AppState.setShared(slug, separate) } }
+            Button("Switch") { store.act(key: "sync:\(slug)") { AppState.setShared(slug, separate) } }
         } message: {
             Text(separate ? "The studio's worktree and \(s["branch"].s) are removed (a backup ref is kept; nothing of yours changes). From then on its agents edit and commit in your folder, so don't edit there while work runs. You can switch back any time."
                           : "A worktree on studio/\(slug) is created from the last commit on \(base). Your folder is no longer touched by the studio; you bring its work in with Combine."
@@ -104,10 +104,10 @@ struct SyncCard: View {
     @EnvironmentObject var store: Store
     @State private var confirm: Sync.Mode?
     @State private var confirmCombine = false
-    @State private var combining = false
+    private var key: String { "sync:\(slug)" }                  // one change of the branches at a time, also after a look at another page
     var body: some View {
         let ahead = s["ahead"].int, behind = s["behind"].int, base = s["base"].s, mine = s["mine"].int
-        let blocked = s["busy"].truthy || s["dirty"].truthy
+        let working = store.busy.contains(key), blocked = working || s["busy"].truthy || s["dirty"].truthy
         Card(title: "Combine your work with the studio's") {
             Label("You commit on \(base); the studio commits on \(s["branch"].s). Combining gives both sides everything.", systemImage: "arrow.triangle.branch")
                 .font(.caption).foregroundStyle(Theme.muted)
@@ -130,8 +130,8 @@ struct SyncCard: View {
                     Label("Blocked: the studio's copy has uncommitted files", systemImage: "pause.circle.fill").font(.caption.weight(.semibold)).foregroundStyle(Theme.warn)
                     Text("Keep commits them to \(s["branch"].s). Discard removes them after making a backup.").font(.caption).foregroundStyle(Theme.muted)
                     HStack(spacing: 8) {
-                        Button { run(.save) } label: { Label("Keep changes", systemImage: "checkmark.circle") }.buttonStyle(Pill(primary: true)).disabled(s["busy"].truthy)
-                        Button { confirm = .discard } label: { Label("Discard changes…", systemImage: "trash") }.buttonStyle(Pill()).disabled(s["busy"].truthy)
+                        Button { run(.save) } label: { Label("Keep changes", systemImage: "checkmark.circle") }.buttonStyle(Pill(primary: true)).disabled(working || s["busy"].truthy)
+                        Button { confirm = .discard } label: { Label("Discard changes…", systemImage: "trash") }.buttonStyle(Pill()).disabled(working || s["busy"].truthy)
                     }
                 }
             }
@@ -146,9 +146,9 @@ struct SyncCard: View {
             }
             if behind > 0 && ahead > 0 { Text("Send my commits to studio merges \(base) in and keeps the studio's commits; if they conflict, nothing changes.").font(.caption).foregroundStyle(Theme.muted) }
             HStack(spacing: 8) {
-                let rebuilding = store.rebuilding.contains(slug), atWork = combining || rebuilding
+                let rebuilding = store.rebuilding.contains(slug), atWork = working || rebuilding
                 Button { confirmCombine = true } label: {
-                    Label(combining ? "Combining…" : rebuilding ? "Rebuilding…" : "Combine & relaunch…", systemImage: atWork ? "hourglass" : "wand.and.stars")
+                    Label(working ? "Working…" : rebuilding ? "Rebuilding…" : "Combine & relaunch…", systemImage: atWork ? "hourglass" : "wand.and.stars")
                 }
                     .buttonStyle(Pill(primary: true)).disabled(atWork || s["busy"].truthy || (mine == 0 && ahead == 0 && behind == 0 && !s["dirty"].truthy))
                     .help("One click: commit your uncommitted files, merge both branches, then rebuild and relaunch.")
@@ -207,14 +207,10 @@ struct SyncCard: View {
         }.frame(maxWidth: .infinity).padding(8).background(Theme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
     }
 
-    func run(_ m: Sync.Mode) { let slug = slug; store.act { AppState.sync(slug, m) } }
+    func run(_ m: Sync.Mode) { let slug = slug; store.act(key: key) { AppState.sync(slug, m) } }
 
     func combine() {
-        let slug = slug
-        combining = true
-        store.act({ AppState.combine(slug) }, done: { r in
-            combining = false
-            if r["ok"].truthy { store.rebuild(slug) }
-        })
+        let slug = slug, store = store
+        store.act(key: key) { AppState.combine(slug) } done: { if $0["ok"].truthy { store.rebuild(slug) } }
     }
 }

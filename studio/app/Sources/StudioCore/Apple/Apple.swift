@@ -54,14 +54,6 @@ public enum Apple {
     ]
     static let errorRx = Rx("error:|\\*\\* .* FAILED \\*\\*|Testing failed|failed -|XCTAssert|Expectation failed|Fatal error|Assertion failure|xcodebuild: error")
 
-    /// Simulator.app by path: `open -a Simulator` asks LaunchServices for the name, which fails ("Unable to find application named
-    /// 'Simulator'") when Xcode's nested app was never registered; the path from xcode-select always works. Falls back to the name.
-    static func simulatorApp() -> String {
-        let dev = sh(["xcode-select", "-p"], timeout: 10).1.trimmed
-        let app = Files.join(dev.isEmpty ? "/Applications/Xcode.app/Contents/Developer" : dev, "Applications", "Simulator.app")
-        return Files.exists(app) ? app : "Simulator"
-    }
-
     static func sh(_ args: [String], timeout: Double = 1800, cwd: String? = nil) -> (Int32, String) {
         let r = Sh.run(args, cwd: cwd, timeout: timeout)
         return (r.code, r.text)
@@ -177,8 +169,11 @@ public enum Apple {
     /// The app's device light, covering every connected iPhone/iPad (green when any one can take a signed run): can it take a signed test run? xcodebuild without `-destination` picks a
     /// paired device, and that run then fails on signing/provisioning unless all of this holds. state: ready | blocked | none.
     public static func deviceSignal() -> JSON {
-        let ids = sh(["security", "find-identity", "-v", "-p", "codesigning"], timeout: 20).1
-        return deviceSignal((try? devices()) ?? [], team: teamId(), devIdentity: ids.contains("\"Apple Development"))
+        deviceSignal((try? devices()) ?? [], team: teamId(), devIdentity: hasDevIdentity())
+    }
+
+    static func hasDevIdentity() -> Bool {
+        sh(["security", "find-identity", "-v", "-p", "codesigning"], timeout: 20).1.contains("\"Apple Development")
     }
 
     static func deviceSignal(_ devices: [JSON], team: String, devIdentity: Bool) -> JSON {
@@ -268,6 +263,17 @@ public enum Apple {
         return nil
     }
 
+    /// Signs a Mac build with the owner's development certificate. macOS stores the owner's "Allow" for a signing identity, and an ad hoc
+    /// signature is a new one with every build, so the same question came back at each test run. Empty: the project signs as it says itself.
+    static func macSigning(own: [String], team: String, devIdentity: Bool) -> [String] {
+        guard !team.isEmpty, devIdentity, !own.contains(where: { $0.hasPrefix("CODE_SIGN") || $0.hasPrefix("DEVELOPMENT_TEAM") }) else { return [] }
+        return ["CODE_SIGN_STYLE=Automatic", "CODE_SIGN_IDENTITY=Apple Development", "DEVELOPMENT_TEAM=\(team)"]
+    }
+
+    static func signingFailed(_ log: String) -> Bool {
+        Rx("command codesign failed|errsecinternalcomponent|no signing certificate|no profiles for|conflicting provisioning settings|requires a (provisioning profile|development team)", ci: true).test(log)
+    }
+
     /// Build or test one platform. platform: macos | ios-device | ios-build | ios-sim. Returns result, summary, errors, blocker.
     public static func xcode(_ project: String, _ workId: Int?, _ platform: String, _ action: String = "test", device: JSON? = nil) throws -> JSON {
         guard let p = try DB.project(project) else { throw StudioError.value("unknown project \(project)") }
@@ -290,7 +296,7 @@ public enum Apple {
         if proj.isEmpty { return ["result": "fail", "summary": "no .xcodeproj in the repository", "errors": [], "blocker": ""] }
         var d = device ?? .null
         if platform == "ios-sim", !d["booted"].truthy {            // callers that already booted one skip a second simctl round
-            let (sel, st) = readySimulator(d["udid"].s)
+            let (sel, st) = readySimulator(Simulator.wanted(p, d["udid"].s))
             guard let sel else {                                   // `simulator` marks a host/runtime state, not a code failure
                 return ["result": "blocked", "summary": st["detail"], "errors": [], "blocker": st["detail"], "simulator": st]
             }
@@ -301,10 +307,12 @@ public enum Apple {
         let logPath = Files.join(art, "\(action)-\(platform)-\(stamp).log"), bundle = Files.join(art, "\(action)-\(platform)-\(stamp).xcresult")
         let pol = p["policy"]["apple"]
         var args = ["xcodebuild", action, "-project", proj, "-scheme", scheme, "-derivedDataPath", dd]
-        var kind = "", target = "", os = "", sdk = "", devName = ""
+        var kind = "", target = "", os = "", sdk = "", devName = "", signing: [String] = []
         switch platform {
         case "macos":
-            args += ["-destination", "platform=macOS"] + pol["mac_settings"].strings
+            let own = pol["mac_settings"].strings
+            signing = macSigning(own: own, team: teamId(), devIdentity: hasDevIdentity())
+            args += ["-destination", "platform=macOS"] + own
             (kind, target, os, sdk, devName) = ("mac", "macOS", tc["macos"].s, tc["sdks"]["macosx"].s, "this Mac")
         case "ios-build":
             args += ["-destination", "generic/platform=iOS", "CODE_SIGNING_ALLOWED=NO"]
@@ -323,7 +331,12 @@ public enum Apple {
         }
         if action == "test" { args += ["-resultBundlePath", bundle] }
         let t0 = now()
-        let (run, hung) = XcodeWatch.run(args, cwd: p["workdir"].s, workId: workId, label: "Xcode \(action) \(platform)", log: logPath)
+        let label = "Xcode \(action) \(platform)"
+        var (run, hung) = XcodeWatch.run(args + signing, cwd: p["workdir"].s, workId: workId, label: label, log: logPath)
+        if !signing.isEmpty, hung == nil, run.code != 0, signingFailed(run.text) {      // a locked keychain, or a capability that needs a profile
+            try? FileManager.default.removeItem(atPath: bundle)
+            (run, hung) = XcodeWatch.run(args, cwd: p["workdir"].s, workId: workId, label: label + " (the project's own signing)", log: logPath)
+        }
         let (code, log) = (run.code, run.text)
         var errs = errorsOf(log)
         let tests = action == "test" ? testSummary(bundle, log) : nil
@@ -357,15 +370,20 @@ public enum Apple {
         return Files.ls(dir).first { $0.hasSuffix(".app") && !$0.hasSuffix("-Runner.app") }.map { Files.join(dir, $0) } ?? ""
     }
 
+    /// The bundle id to launch a built app by: the build's own, since the studio may know none (an adopted app) or an earlier one.
+    static func bundleId(_ app: String, _ p: JSON) -> String {
+        firstNonEmpty(DeviceRun.plistValue(Files.join(app, "Info.plist"), "CFBundleIdentifier"), p["bundle_id"].s)
+    }
+
     /// Install the last device build, launch it and confirm the process is still alive. Evidence kind real-device.
     public static func installLaunch(_ project: String, _ workId: Int?, _ device: JSON, seconds: Double = 8) throws -> JSON {
         guard let p = try DB.project(project) else { throw StudioError.value("unknown project \(project)") }
         let app = appPath(project, "ios-device"), tc = try toolchain(), art = Config.artifacts(project, workId)
         if app.isEmpty { return ["result": "fail", "summary": "no device build to install", "blocker": ""] }
-        let udid = device["udid"].s, name = (app as NSString).lastPathComponent
+        let udid = device["udid"].s, name = (app as NSString).lastPathComponent, bundle = bundleId(app, p)
         var (code, log) = sh(["xcrun", "devicectl", "device", "install", "app", "--device", udid, app], timeout: 600)
         if code == 0 {
-            let r = sh(["xcrun", "devicectl", "device", "process", "launch", "--device", udid, "--terminate-existing", p["bundle_id"].s], timeout: 120)
+            let r = sh(["xcrun", "devicectl", "device", "process", "launch", "--device", udid, "--terminate-existing", bundle], timeout: 120)
             code = r.0
             log += r.1
         }
@@ -380,7 +398,7 @@ public enum Apple {
         try Files.write(logPath, log)
         let ok = code == 0 && alive, blk = ok ? "" : blockerOf(log)
         let errs = errorsOf(log).prefix(4)
-        let summary = ok ? "installed and launched \(p["bundle_id"].s); still running after \(Int(seconds))s"
+        let summary = ok ? "installed and launched \(bundle); still running after \(Int(seconds))s"
             : (code == 0 ? "launched but the process exited within \(Int(seconds))s (crash on launch?)"
                 : "install or launch failed | " + (errs.isEmpty ? log.trimmed.tail(300) : errs.joined(separator: " | ")))
         let result = ok ? "pass" : (blk.isEmpty ? "fail" : "blocked")

@@ -330,4 +330,14 @@ final class FactorySafetyTests: FactoryCase {
         try round()
         XCTAssertEqual(try titles(), ["First"]); XCTAssertEqual(try DB.q("SELECT 1 FROM deliveries").count, 1)
     }
+
+    /// The commit belonged to no work item, so the pull request was held back, and work from the base branch never saw the new identifier.
+    func testAnIdentifierIsNotChangedOnTheBranchOfAPullRequest() throws {
+        _ = try opened(.trial)
+        let head = Git.head(wt)
+        checkedGit(wt, "checkout", "-q", try row(1)["branch"].s)
+        XCTAssertThrowsError(try Projects.setBundle("demo", "com.me.demo")) { XCTAssertTrue("\($0)".contains("the branch of a pull request"), "\($0)") }
+        XCTAssertEqual(Git.head(wt), head)
+        XCTAssertNotEqual(try DB.project("demo")?["bundle_id"].s, "com.me.demo")
+    }
 }

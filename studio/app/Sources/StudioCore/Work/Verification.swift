@@ -52,11 +52,19 @@ public enum Verification {
         return Set(rows.flatMap { (JSON.parse($0["result"].s) ?? [:])["files_changed"].strings })
     }
 
+    /// Whether an item says that something is wrong: every fix, and a feature whose title does (pilot app #21 "… could not schedule … Fix it
+    /// permanently"). A new feature of an app shares the app's everyday words with its earlier fixes and repeats none of them.
+    static func reportsProblem(_ w: JSON) -> Bool {
+        w["kind"].s == "fix" || (w["kind"].s == "feature" && complaint.test(w["title"].s.replacingOccurrences(of: "’", with: "'")))
+    }
+    private static let complaint = Rx("\\b(fix|bugs?|again|broken|wrong|stuck|crash(es|ed|ing)?|fail(s|ed|ing)?|cannot|no longer|still|is back|came back"
+        + "|(does|did|is|are|was|could|can|will) not)\\b|n't\\b", ci: true)
+
     /// Earlier items closed as done that this one repeats: the same symptom (`similar`), or an earlier fix that changed at least half of
     /// the files this fix changed. A repeat means the earlier fix did not hold: pilot app #15–#22 closed the same alarm symptom six
     /// times on simulator proof while a repeating notification left by the first build kept firing. [{id, title, root_cause, files}]
     public static func repeats(_ workId: Int, files: [String] = []) -> [JSON] {
-        guard let cur = try? DB.work(workId), ["fix", "feature"].contains(cur["kind"].s), cur["payload"]["delivery"].isNull else { return [] }
+        guard let cur = try? DB.work(workId), reportsProblem(cur), cur["payload"]["delivery"].isNull else { return [] }
         var rows = similar(workId, limit: 8).filter { $0["state"].s == "done" }
         let mine = Set(files)
         if cur["kind"].s == "fix", !mine.isEmpty {

@@ -45,6 +45,32 @@ final class SimulatorTests: Base {
         XCTAssertEqual(result["state"].s, "unavailable")
         XCTAssertEqual(result["reason"].s, "no-ios-runtime")
         XCTAssertTrue(result["detail"].s.contains("Xcode > Settings > Components"))
+        XCTAssertTrue(result["detail"].s.contains("xcodebuild -downloadPlatform iOS"))
+    }
+
+    /// Read as text, iOS 9 comes after iOS 27 and iOS 26 before it: an app was tested on the oldest system that is installed.
+    func testNewestRuntimeComesFirst() {
+        func device(_ name: String, _ n: Int) -> JSON { ["name": J(name), "udid": J("A0B1C2D3-E4F5-6789-ABCD-0123456789A\(n)"), "isAvailable": true] }
+        let payload: JSON = ["devices": ["com.apple.CoreSimulator.SimRuntime.iOS-9-3": [device("iPhone 6", 1)],
+                                         "com.apple.CoreSimulator.SimRuntime.iOS-26-0": [device("iPhone 16", 2)],
+                                         "com.apple.CoreSimulator.SimRuntime.iOS-27-10": [device("iPhone 18", 3), device("iPhone 17", 4)],
+                                         "com.apple.CoreSimulator.SimRuntime.iOS-27-2": [device("iPhone 15", 5)]]]
+        Simulator.runner = { _, _ in ShResult(code: 0, out: payload.dump(), err: "") }
+        XCTAssertEqual(Simulator.readiness()["devices"].arr.map { $0["name"].s }, ["iPhone 17", "iPhone 18", "iPhone 15", "iPhone 16", "iPhone 6"])
+    }
+
+    func testAnIPadAppIsTestedOnAnIPad() throws {
+        let payload = #"{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-2":[{"name":"iPad Air","udid":"D0B1C2D3-E4F5-6789-ABCD-0123456789AB","isAvailable":true},{"name":"iPhone 16","udid":"A0B1C2D3-E4F5-6789-ABCD-0123456789AB","isAvailable":true}]}}"#
+        Simulator.runner = { args, _ in ShResult(code: 0, out: args[2] == "list" ? payload : "", err: "") }
+        func device(_ platforms: [String], _ named: String = "") -> String {
+            Apple.readySimulator(Simulator.wanted(["platforms": J(platforms)], named)).device?["name"].s ?? "none"
+        }
+        XCTAssertEqual(device(["ipados"]), "iPad Air")
+        XCTAssertEqual(device(["ipados", "macos-appstore"]), "iPad Air")
+        XCTAssertEqual(device(["ios", "ipados"]), "iPhone 16")
+        XCTAssertEqual(device(["ipados"], "iphone 16"), "iPhone 16")                  // the caller asked for that one
+        try Config.set("apple.simulator", "iPhone 16")
+        XCTAssertEqual(device(["ipados"]), "iPhone 16")                              // the owner's choice for all apps
     }
 
     func testCoreSimulatorServiceFailureIsBlocked() {

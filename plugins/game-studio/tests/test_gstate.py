@@ -35,6 +35,14 @@ class GstateTest(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
         self.assertNotIn("Traceback", res.stderr)
 
+    def test_an_app_that_is_no_game_gets_only_the_release_tasks(self):
+        app = pathlib.Path(self.tmp.name) / "app"
+        ok(self, "gstate.py", "init", "--name", "Tide", "--kind", "app", str(app), env=self.env)
+        self.assertIn("seeded 0 tasks", ok(self, "gstate.py", "phase", "next", "--force", cwd=app, env=self.env).stdout)
+        self.assertIn("seeded 5 tasks", ok(self, "gstate.py", "phase", "set", "release-prep", "--force", cwd=app, env=self.env).stdout)
+        self.assertIn("seeded 4 tasks", self.gs_ok("phase", "next", "--force").stdout)     # a game, and every project made before there was a kind
+        self.assertIn("--kind must be one of", run("gstate.py", "init", "--name", "T", "--kind", "gmae", str(app / "x"), env=self.env).stderr)
+
     def test_dropping_the_resume_task_clears_the_resume_note(self):
         self.gs_ok("resume", "T1", "halfway through the pitch")
         self.assertIn("halfway through the pitch", self.gs_ok("brief").stdout)

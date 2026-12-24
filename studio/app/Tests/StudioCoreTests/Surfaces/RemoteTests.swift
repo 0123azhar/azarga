@@ -8,7 +8,7 @@ import XCTest
 final class RemoteTests: Base {
     let base = "https://demo.trycloudflare.com", redirect = "https://chatgpt.com/connector_platform_oauth_redirect"
     var shown: [String] = []
-    let mcp = OwnerMCP(actor: "remote")
+    lazy var mcp = OwnerMCP(actor: "remote")
 
     override func setUpWithError() throws {
         try super.setUpWithError()

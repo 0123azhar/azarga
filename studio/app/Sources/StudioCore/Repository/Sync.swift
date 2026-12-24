@@ -91,6 +91,14 @@ public enum Sync {
         return Git.run(p["repo"].s, "branch", "--show-current")
     }
 
+    /// The app with that branch filled in, for an operation that needs it many times: each look is a git process, and the answer must not change
+    /// in the middle.
+    static func settled(_ p: JSON) -> JSON {
+        var p = p
+        p["policy"]["base"] = J(base(p))
+        return p
+    }
+
     static func count(_ cwd: String, _ range: String) -> Int { Int(Git.run(cwd, "rev-list", "--count", range)) ?? 0 }
 
     /// Ahead/behind of the studio branch against the base, for status views.

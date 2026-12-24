@@ -32,6 +32,16 @@ class ShellScriptsTest(unittest.TestCase):
         self.assertNotIn("bundle_id", res.stdout)  # set
         self.assertTrue(res.stdout.rstrip().endswith("missing for: steam-linux"), res.stdout)
 
+    def test_preflight_of_a_swift_app_asks_for_no_godot_and_names_a_placeholder_identifier(self):
+        app = self.root.parent / "tide"
+        self.gs("init", "--name", "Tide", "--engine", "swift", "--kind", "app", "--platforms", "ios", "--bundle", "com.example.tide", str(app), cwd=app.parent)
+        out = self.gs("run", "preflight", cwd=app).stdout
+        self.assertIn("MISSING: your own app identifier instead of the placeholder com.example.tide", out)
+        for text in ("odot", "export_presets", "make_icons"):
+            self.assertNotIn(text, out)
+        self.gs("set", "bundle_id", "com.me.tide", cwd=app)
+        self.assertNotIn("identifier", self.gs("run", "preflight", cwd=app).stdout)
+
     @unittest.skipUnless(sys.platform == "darwin", "needs sips")
     def test_no_icons_from_a_file_that_is_no_image(self):
         (self.root / "notes.png").write_text("not a picture")

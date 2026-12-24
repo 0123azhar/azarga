@@ -219,6 +219,23 @@ final class AppStateTests: Base {
         XCTAssertTrue(try AppState.apps()[0]["now"].s.hasPrefix("Now: #\(later) "))
     }
 
+    /// Reading the state trained a model of the words that criteria use, anew in each command, to say whether a fix is a short one: two thirds
+    /// of the time. And the chart of a short fix said that it had planned.
+    func testTheChartOfAFixAsksNoModel() throws {
+        Learn.needsCache = nil
+        let fix = try Projects.enqueue("demo", "fix", "The title of the list is cut off", payload: ["pipeline": "small", "acceptance": ["The list shows the whole title"]])
+        func chart() throws -> [String] {
+            let item = try XCTUnwrap(try AppState.state()["apps"][0]["work"].arr.first { $0["id"].int == fix })
+            return item["pipeline"].arr.prefix(5).map { $0["state"].s }
+        }
+        XCTAssertEqual(try chart(), ["skip", "skip", "skip", "todo", "todo"])
+        try DB.workSet(fix, ["state": "running", "stage": "verify"])
+        XCTAssertEqual(try chart(), ["skip", "skip", "skip", "done", "cur"])
+        XCTAssertNil(Learn.needsCache)
+        try DB.workSet(fix, ["payload": "{\"start\": \"qa\"}", "state": "queued", "stage": ""])
+        XCTAssertEqual(try chart(), ["skip", "skip", "skip", "skip", "skip"], "the owner chose where it starts")
+    }
+
     func testChooseWhichOsToBuildFor() throws {
         XCTAssertEqual(try AppState.apps()[0]["choices"].arr.map { "\($0["family"].s):\($0["on"].truthy)" }, ["ios:true", "ipados:false", "macos:false"])
         XCTAssertFalse(AppState.setPlatform("demo", "ios", false)["ok"].truthy)    // the last OS cannot be removed

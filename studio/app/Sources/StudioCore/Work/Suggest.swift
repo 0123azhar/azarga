@@ -2,7 +2,8 @@
 import Foundation
 
 /// Lifecycle-aware work suggestions. Everything here is computed from the studio database and the app's repo (no agent run, no
-/// tokens): where the app stands on one OS, and the work that moves it to the next phase.
+/// tokens): where the app stands on one OS, and the work that moves it to the next phase. The app's GitHub issues are part of it as they were
+/// last read (`issues`).
 extension AppState {
     static let phaseLabels = ["idea": "Idea", "building": "Building the first version", "stabilizing": "Stabilizing", "testing": "Testing",
                               "release": "Ready to release", "live": "Released", "updating": "Preparing an update"]
@@ -88,7 +89,7 @@ extension AppState {
     /// The work that moves one app on one OS forward, best first, from its lifecycle phase: failing checks and unresolved failures
     /// → fix; nothing built → first version; checks never run → verify; changes since the last QA → QA; QA'd and clean → release;
     /// released → an update when changes piled up, features the plan deferred, a health check after a long quiet time; open GitHub
-    /// issues (via the GitHub MCP bridge); always a blank own idea last. Never repeats work that is already open.
+    /// issues, as last read; always a blank own idea last. Never repeats work that is already open.
     /// Each is {kind, title, details, why, score, phase, start?}; queue one with enqueue (the queue_work MCP tool).
     public static func suggestions(_ slug: String, _ family: String) throws -> [JSON] {
         let f = try lifecycleFacts(slug, family)
@@ -150,11 +151,12 @@ extension AppState {
             add(["P0": 88, "P1": 78, "P2": 50][fu["severity"].s] ?? 40, "fix", fu["title"].s,
                 fu["detail"].s + (fu["file"].s.isEmpty ? "" : "\nFile: \(fu["file"].s)"), "QA of work #\(fu["work"].int) found this outside that change")
         }
-        for i in githubIssues(p) {
+        let github = try issues(p), old = now() - github.at >= issuesFresh ? " (as of \(when(github.at)))" : ""
+        for i in github.open {
             let bug = i["labels"].arr.contains { firstNonEmpty($0["name"].s, $0.s).lowercased().contains("bug") }
             let enhancement = i["labels"].arr.contains { ["enhancement", "feature"].contains(firstNonEmpty($0["name"].s, $0.s).lowercased()) }
             add(bug ? 85 : 55, enhancement && !bug ? "feature" : "fix", i["title"].s.cut(90), "GitHub issue #\(i["number"].int): \(i["body"].s.cut(600))",
-                "Open GitHub issue #\(i["number"].int)")
+                "Open GitHub issue #\(i["number"].int)\(old)")
         }
         out.sort { $0["score"].int > $1["score"].int }           // stable enough: equal scores keep no promised order
         out.append(["kind": "feature", "title": "", "details": "", "why": "Your own idea", "score": 0, "phase": J(f.phase)])
@@ -177,6 +179,81 @@ extension AppState {
         }
     }
 
+    // ---------------------------------------------------------------- GitHub issues
+
+    /// For so many seconds the issues that were read count as those of now.
+    static let issuesFresh = 300.0
+    private static func issuesKey(_ slug: String) -> String { "github_issues.\(slug)" }
+
+    /// Reads an app's issues beside the answer that needs them: in a process of its own, because the command that gives the answer ends with it.
+    static var issueReader: (String) -> Void = { slug in
+        var e = environment()
+        e["GAME_STUDIO_HOME"] = Config.gsHome()
+        Sh.detach([Config.studioBin(), "suggest", slug, "--refresh"], env: e)
+    }
+
+    /// The app's open GitHub issues as they were last read, when that was, and a sentence that says so. `due`: they should be read again. GitHub is
+    /// not asked here: its server takes half a second to start and can take 30 to answer.
+    static func issues(_ p: JSON) throws -> (open: [JSON], at: Double, note: String, due: Bool) {
+        let slug = p["slug"].s, s = try DB.kvGet(issuesKey(slug))
+        guard GitHubBridge.offered, !s.isNull || (try? GitHubBridge.repo(p)) != nil else { return ([], 0, "", false) }
+        let at = s["at"].dbl, failed = s["failed"].dbl, tried = s["tried"].dbl, t = now()
+        let due = t - at >= issuesFresh && t - tried >= 60, reading = due || tried > max(at, failed)
+        let trouble = failed > at ? "GitHub could not be read at \(when(failed)) (\(s["why"].s))." : ""
+        var note = "GitHub issues of \(s["repo"].s) as of \(when(at))" + (trouble.isEmpty ? "." : ": \(trouble)")
+        if at == 0 { note = trouble.isEmpty ? "GitHub issues have not been read yet." : "GitHub issues are missing: \(trouble)" }
+        if reading { note += !trouble.isEmpty ? " Trying again now." : at == 0 ? " They are being read now: ask again in a moment." : " They are being read again now." }
+        return (s["issues"].arr, at, note, due)
+    }
+
+    /// Ask GitHub for the app's open issues (at most 3) and keep them for `suggestions`. Without an answer the last ones stay, with the reason.
+    /// Says whether there was one, and what is known now.
+    @discardableResult
+    public static func readIssues(_ slug: String) throws -> (ok: Bool, what: String) {
+        guard let p = try DB.project(slug) else { throw StudioError.value("unknown app \(slug)") }
+        guard GitHubBridge.offered else { return (false, "GitHub is not connected (see Connections on Home)") }
+        let key = issuesKey(slug)
+        guard let (owner, repo) = try? GitHubBridge.repo(p) else {
+            try DB.kvSet(key, .null)                                                                       // it may have been there before
+            return (false, "\(slug) has no GitHub remote (origin)")
+        }
+        try DB.kvChange(key) { $0["tried"] = .double(now()) }
+        do {
+            let (text, err) = try GitHubBridge.shared.call("list_issues", ["owner": J(owner), "repo": J(repo), "state": "OPEN", "perPage": 3], timeout: 30)
+            // Older servers give the list itself.
+            guard !err, let j = JSON.parse(text), j.obj.keys.contains("issues") || j == .array(j.arr) else { throw StudioError.transport(text.trimmed.cut(200)) }
+            let open = (j.arr.isEmpty ? j["issues"].arr : j.arr).filter { $0["pull_request"].isNull }.prefix(3)
+            try DB.kvSet(key, ["repo": J("\(owner)/\(repo)"), "at": .double(now()), "issues": .array(open.map {
+                ["number": $0["number"], "title": J($0["title"].s.cut(200)), "body": J($0["body"].s.cut(600)), "labels": $0["labels"]]
+            })])
+        } catch {
+            try DB.kvChange(key) { $0["failed"] = .double(now()); $0["why"] = J(DB.redact("\(error)").trimmed.cut(200)) }
+        }
+        let known = try issues(p)
+        return (now() - known.at < issuesFresh, known.note)
+    }
+
+    /// What the "Next task" of an app's window shows. When `due`, the window reads the issues beside it and shows this again.
+    public static func nextTask(_ slug: String, _ family: String) throws -> JSON {
+        guard let p = try DB.project(slug) else { throw StudioError.value("unknown app \(slug)") }
+        let github = try issues(p)
+        return ["life": try lifecycle(slug, family), "options": .array(try suggestions(slug, family)), "github": J(github.note), "due": .bool(github.due)]
+    }
+
+    // ---------------------------------------------------------------- the list that was shown
+
+    /// `suggest --queue N` means the N of the list that the owner saw, and issues that were read since then move the numbers.
+    static func remember(shown: [JSON], _ slug: String, _ os: String) throws { try DB.kvSet("suggested.\(slug).\(os)", J(shown.map { $0["title"].s })) }
+
+    static func suggestion(_ n: String, of now: [JSON], _ slug: String, _ os: String) throws -> JSON {
+        let shown = try DB.kvGet("suggested.\(slug).\(os)").strings, titles = shown.isEmpty ? now.map { $0["title"].s } : shown
+        guard let i = Int(n), i >= 1, i <= titles.count else { throw StudioError.value("--queue takes 1...\(titles.count)") }
+        guard let s = now.first(where: { $0["title"].s == titles[i - 1] }) else {
+            throw StudioError.value("\(i) was “\(titles[i - 1])”, which is not suggested any more: run `studio suggest \(slug)` again")
+        }
+        return s
+    }
+
     /// Features the newest product plan (docs/plan/work-N.json in the app's folder) left out of the first version.
     static func deferredScope(_ p: JSON) -> [String] {
         let fm = FileManager.default
@@ -197,6 +274,7 @@ extension AppState {
     }
 
     /// Lifecycle and suggestions for an app: one OS, or every OS it builds for when `family` is empty (each suggestion then says its os).
+    /// `github` says how old the GitHub issues among them are; when they are due, a read of them starts beside this.
     public static func advise(_ slug: String, _ family: String = "") throws -> JSON {
         guard let p = try DB.project(slug) else { throw StudioError.value("unknown app \(slug)") }
         if !family.isEmpty { try Projects.check(os: Projects.family(family), p) }
@@ -211,6 +289,8 @@ extension AppState {
             }
         }
         all.sort { $0["score"].int > $1["score"].int }
-        return ["app": J(slug), "lifecycle": .array(life), "suggestions": .array(all)]
+        let github = try issues(p)
+        if github.due { issueReader(slug) }
+        return ["app": J(slug), "lifecycle": .array(life), "suggestions": .array(all), "github": J(github.note)]
     }
 }

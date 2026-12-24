@@ -16,24 +16,7 @@ struct DecisionsView: View {
             }
         } else {
             VStack(alignment: .leading, spacing: 10) {
-                ForEach(Array(store.decisions.enumerated()), id: \.offset) { _, d in
-                    Card {
-                        HStack(alignment: .top, spacing: 10) {
-                            Image(systemName: "sparkles").foregroundStyle(Theme.accent)
-                            Text(d["text"].s).foregroundStyle(Theme.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                        }
-                        let id = d["work"].int, key = "decide-\(id)"
-                        let choices = ForEach(Array(d["options"].strings.enumerated()), id: \.offset) { i, opt in
-                            Button { store.act(key: key) { try AppState.act(id, opt) } } label: { Text(opt).multilineTextAlignment(.leading) }
-                                .buttonStyle(Pill(primary: i == 0))
-                        }
-                        ViewThatFits(in: .horizontal) {              // beside each other only when every choice can be read
-                            HStack { choices }.fixedSize()
-                            VStack(alignment: .leading) { choices }
-                        }
-                        .disabled(store.busy.contains(key))
-                    }
-                }
+                ForEach(store.decisions.map(Question.init)) { QuestionCard(q: $0) }
                 ForEach(Array(waits.enumerated()), id: \.offset) { _, w in
                     Label(w.s, systemImage: "hourglass").font(.callout).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                 }
@@ -65,6 +48,7 @@ struct NextTaskCard: View {
     @State private var details = ""
     @State private var picked = -1
     @State private var life: JSON = [:]
+    @State private var github = ""
     @State private var loaded = false
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -84,6 +68,7 @@ struct NextTaskCard: View {
                 let o = options[i]
                 picked = i; kind = o["kind"].s; title = o["title"].s; details = o["details"].s
             }
+            if !github.isEmpty { Text(verbatim: github).font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true) }
             TextField("What should the studio do next?", text: $title).textFieldStyle(.roundedBorder)
             TextField("Details for the agents (optional)", text: $details, axis: .vertical).lineLimit(2...4).textFieldStyle(.roundedBorder)
             HStack {
@@ -103,11 +88,21 @@ struct NextTaskCard: View {
         .background(RoundedRectangle(cornerRadius: 14).fill(Theme.surface))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.accent.opacity(0.7), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])))
         .onAppear {
-            store.fetch({ ["life": try AppState.lifecycle(slug, family), "options": .array(try AppState.suggestions(slug, family))] }) { res in
-                let r = res["options"]
-                options = r.arr; life = res["life"]; loaded = true
-                if let first = r.arr.first, !first["title"].s.isEmpty { picked = 0; kind = first["kind"].s; title = first["title"].s; details = first["details"].s }
+            show { due in
+                guard due else { return }
+                store.background({ try AppState.readIssues(slug); return [:] }) { _ in show { _ in } }       // GitHub can take half a minute
             }
+        }
+    }
+
+    /// What the owner has picked or written stays when the suggestions are shown again.
+    private func show(_ then: @escaping (_ due: Bool) -> Void) {
+        store.fetch({ try AppState.nextTask(slug, family) }) { res in
+            let chosen = picked >= 0 && picked < options.count ? options[picked]["title"].s : nil, first = !loaded
+            options = res["options"].arr; life = res["life"]; github = res["github"].s; loaded = true
+            picked = chosen.flatMap { t in options.firstIndex { $0["title"].s == t } } ?? -1
+            if first, let o = options.first, !o["title"].s.isEmpty { picked = 0; kind = o["kind"].s; title = o["title"].s; details = o["details"].s }
+            then(res["due"].truthy)
         }
     }
 }

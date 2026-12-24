@@ -14,8 +14,11 @@ public enum Guide {
     public static let pages = ["home": "Home", "app": "an app's page", "agent": "Studio agent", "specialists": "Specialists", "restore": "Restore points",
                                "chat": "Phone chat", "remote": "Remote access", "usage": "Usage", "security": "Privacy & Security", "knowledge": "Knowledge", "diagnostics": "Diagnostics", "guide": "Guide",
                                "components": "Components"]
-    /// Owner tools that come from a bridge (documented as a group, not one by one).
-    static let bridges = ["github_": "GitHub", "vscode_": "VS Code", "xcode_": "Xcode"]
+    /// Owner tools of other servers, by prefix: the server, its switch on Home and the tools that the studio lets through. The guide names
+    /// them as a group. Which of them a server has only the server can say, and to ask it takes as long as to start it.
+    static let bridges: [String: (name: String, connection: String, tools: [String])] = [
+        "github_": ("GitHub", "github", GitHubBridge.roleTools["owner"] ?? []), "vscode_": ("VS Code", "vscode-tools", VSCodeBridge.roleTools["owner"] ?? []),
+        "xcode_": ("Xcode", "xcode-tools", XcodeBridge.roleTools["owner"] ?? [])]
 
     struct Capability {
         let id: String, area: String, title: String, page: String, what: String
@@ -25,13 +28,13 @@ public enum Guide {
     static let catalogue: [Capability] = [
         .init(id: "apps", area: "Apps and work", title: "Create or adopt an app", page: "home",
               what: "Start a new app, game or tool, or bring in an existing repo, and choose the OSes it builds for and its project policy.",
-              commands: ["new", "adopt", "platforms", "policy"], tools: ["create_app", "set_platform", "set_app_state"]),
+              commands: ["new", "adopt", "bundle", "platforms", "policy"], tools: ["create_app", "set_platform", "set_app_state"]),
         .init(id: "work", area: "Apps and work", title: "Queue and steer work", page: "app",
               what: "Describe work in plain words; the studio plans, builds, tests and reports it. Pause, resume, cancel or run a step yourself.",
               commands: ["enqueue", "suggest", "status", "state", "pause", "resume", "cancel", "run", "serve", "trace"],
               tools: ["studio_overview", "queue_work", "suggest_work", "list_work", "update_work", "run_work_step", "start_studio", "pause_all"]),
         .init(id: "decisions", area: "Apps and work", title: "Decisions and approvals", page: "home",
-              what: "What the studio is waiting on you for, why, and one button or one-time code per choice. Works / Still fails / Fails ACn "
+              what: "What the studio is waiting on you for, why, and one button or one-time code per choice; an app's page asks its own questions too. Works / Still fails / Fails ACn "
                   + "appear whenever a criterion lacks owner or device evidence, whatever blocked the item; answers that complete the proof finish it.",
               commands: ["decide", "waiting", "approve", "approvals", "ui"], tools: ["decide"]),
         .init(id: "proof", area: "Apps and work", title: "Proof of completion", page: "app",
@@ -125,12 +128,11 @@ public enum Guide {
     /// Every capability with the live usage and description of its commands and tools.
     public static func capabilities() -> [JSON] {
         let cmds = Dictionary(CLI.commands.map { ($0.name, $0) }) { a, _ in a }
-        let all = OwnerMCP().tools, tools = Dictionary(all.map { ($0.name, $0) }) { a, _ in a }
+        let tools = Dictionary(OwnerMCP().own.map { ($0.name, $0) }) { a, _ in a }
         return catalogue.map { c in
-            var groups: [JSON] = []
-            for p in c.bridges {
-                let names = all.map(\.name).filter { $0.hasPrefix(p) }
-                if !names.isEmpty { groups.append(["name": J(bridges[p] ?? p), "tools": J(names)]) }
+            let groups: [JSON] = c.bridges.compactMap { p in
+                guard let b = bridges[p], Connections.isActive(b.connection) else { return nil }
+                return ["name": J(b.name), "tools": J(b.tools.map { p + $0 })]
             }
             return ["id": J(c.id), "area": J(c.area), "title": J(c.title), "what": J(c.what), "page": J(c.page), "status": J(status(c.id)),
                     "commands": .array(c.commands.compactMap { cmds[$0] }.map {
@@ -157,10 +159,9 @@ public enum Guide {
 
     /// Commands and owner tools missing from the catalogue, and catalogue names that no longer exist. Both empty = in sync.
     static func drift() -> (missing: [String], unknown: [String]) {
-        let cmds = Set(CLI.commands.map(\.name)), tools = Set(OwnerMCP().tools.map(\.name))
+        let cmds = Set(CLI.commands.map(\.name)), tools = Set(OwnerMCP().own.map(\.name))
         let listedC = Set(catalogue.flatMap(\.commands)), listedT = Set(catalogue.flatMap(\.tools))
-        let own = tools.filter { n in !bridges.keys.contains { n.hasPrefix($0) } }          // bridge tools are documented as a group
-        return ((cmds.subtracting(listedC).map { "command " + $0 } + own.subtracting(listedT).map { "tool " + $0 }).sorted(),
+        return ((cmds.subtracting(listedC).map { "command " + $0 } + tools.subtracting(listedT).map { "tool " + $0 }).sorted(),
                 (listedC.subtracting(cmds).map { "command " + $0 } + listedT.subtracting(tools).map { "tool " + $0 }
                     + catalogue.filter { pages[$0.page] == nil }.map { "page " + $0.page }).sorted())
     }
@@ -180,7 +181,7 @@ public enum Guide {
             var t = "# \(c["title"].s)\n\n\(c["what"].s)\n\nArea: \(c["area"].s). In the Mac app: \(pages[c["page"].s] ?? "Home")."
             if !c["commands"].arr.isEmpty { t += "\n\nCommands:\n" + c["commands"].arr.map { "- `\($0["line"].s)`: \($0["help"].s)" }.joined(separator: "\n") }
             if !c["tools"].arr.isEmpty { t += "\n\nOwner tools:\n" + c["tools"].arr.map { "- \($0["name"].s)(\($0["params"].s)): \($0["help"].s)" }.joined(separator: "\n") }
-            for g in c["bridges"].arr { t += "\n\n\(g["name"].s) tools: " + g["tools"].strings.joined(separator: ", ") }
+            for g in c["bridges"].arr { t += "\n\n\(g["name"].s) tools, as far as its server has them: " + g["tools"].strings.joined(separator: ", ") }
             out.append(("guide:" + c["id"].s, "Guide", "guide", t))
         }
         return out + manuals().map { ("manual:" + $0.0, $0.0, "manual", $0.1) }

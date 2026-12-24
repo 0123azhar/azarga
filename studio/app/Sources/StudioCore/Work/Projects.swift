@@ -7,10 +7,116 @@ import Foundation
 
 public enum Projects {
     static let states = ["active", "paused", "cancelled", "deleted"]
-    public static let apple = ["ios", "ipados", "macos"]
+    public static let apple = ["ios", "ipados", "macos"], kinds = ["app", "game", "tool"]
 
+    /// The name in plain letters, for the app's folder, branch and identifier, whatever script it is written in: "Café Погода" → "cafe-pogoda".
     public static func slugify(_ name: String) -> String {
-        Rx("[^a-z0-9]+").sub(name.lowercased(), "-").trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        let latin = name.applyingTransform(StringTransform("Any-Latin; Latin-ASCII"), reverse: false) ?? name
+        return Rx("[^a-z0-9]+").sub(latin.lowercased(), "-").trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+    }
+
+    /// The toolkit's own settings (`gs config`), next to the studio's folder.
+    private static var toolkitSettings: String { Files.join(Config.gsHome(), "config.json") }
+
+    /// What the identifiers of the owner's new apps start with, like com.yourname; nil until it is set. `gs config bundle_prefix` is the same setting.
+    public static var bundlePrefix: String? {
+        let prefix = JSON.parse(Files.read(toolkitSettings))?["bundle_prefix"].s.trimmed ?? ""
+        return prefix.isEmpty ? nil : prefix
+    }
+
+    public static func setBundlePrefix(_ prefix: String) throws {
+        try check(bundle: prefix)
+        var settings: JSON = [:]
+        if let text = Files.read(toolkitSettings), !text.trimmed.isEmpty {
+            guard let stored = JSON.parse(text), case .object = stored else { throw StudioError.value("\(toolkitSettings) is not valid JSON. Correct the file by hand.") }
+            settings = stored
+        }
+        settings["bundle_prefix"] = J(prefix)
+        try Files.write(toolkitSettings, settings.dump(indent: 1))
+        try DB.audit("owner.bundle_prefix", ["prefix": J(prefix)])
+    }
+
+    /// The identifier a new app gets unless its owner names one.
+    public static func defaultBundle(_ slug: String, prefix: String? = bundlePrefix) -> String {
+        "\(prefix ?? "com.example").\(slug.replacingOccurrences(of: "-", with: ""))"
+    }
+
+    /// com.example is what stands in for the owner's own prefix. Apple knows it from many other developers' first projects, so it may already
+    /// refuse such an identifier for a first run on an iPhone; and none can be changed after the first upload.
+    public static func isPlaceholder(_ bundle: String) -> Bool { bundle.lowercased().hasPrefix("com.example.") }
+
+    /// Whether Apple takes this as an identifier (CFBundleIdentifier): letters, digits, hyphens and periods.
+    public static func isBundle(_ id: String) -> Bool { Rx("^[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+\\z").test(id) }
+
+    private static func check(bundle id: String) throws {
+        guard isBundle(id) else { throw StudioError.value("“\(id)” is no app identifier: use letters, digits, hyphens and periods, like com.yourname.app") }
+    }
+
+    /// Give the app another identifier: in the studio, and in one commit wherever the app's own files name the old one or something built on it
+    /// (com.me.tide.tests, group.com.me.tide). Returns the files that changed; none when no file names an identifier.
+    @discardableResult
+    public static func setBundle(_ slug: String, _ id: String) throws -> [String] {
+        guard let p = try DB.project(slug) else { throw StudioError.value("unknown app \(slug)") }
+        try check(bundle: id)
+        if let t = AppFolder.trouble(p) { throw StudioError.value("\(t.why) \(t.fix)") }
+        let root = p["workdir"].s, stored = p["bundle_id"].s, holder = "bundle:\(ProcessInfo.processInfo.processIdentifier):\(randomHex(4))"
+        // A commit of no work item would hold a pull request back, and one on a branch that has been merged would be lost.
+        let branch = Git.run(root, "rev-parse", "--abbrev-ref", "HEAD")
+        if Factory.used(p), try DB.one("SELECT 1 n FROM deliveries WHERE project=? AND branch=?", slug, branch) != nil {
+            throw StudioError.value("\(slug) is on \(branch), the branch of a pull request; queue the change instead: studio enqueue \(slug) fix \"Change the app identifier to \(id)\"")
+        }
+        guard try DB.leaseAcquire("repo:\(slug)", holder) else { throw StudioError.value("work is running on \(slug); pause it or wait until it finishes") }
+        defer { _ = try? DB.leaseRelease("repo:\(slug)", holder) }
+        // An adopted app has none in the studio, and what is there may not be what the project builds: the project decides.
+        let old = try builtBundle(root, stored: stored)
+        if id == old, id == stored { return [] }
+        var files: [String: String] = [:]
+        if !old.isEmpty, old != id {
+            let hits = Sh.run(["git", "-C", root, "grep", "-lzF", "-e", old, "--", "*.xcconfig", "*.pbxproj", "*.plist", "*.entitlements", "*.storekit", "*.swift", "*.cfg", ".game/state.json"])
+            guard hits.code <= 1 else { throw StudioError.runtime("git grep: \(hits.err.trimmed.cut(300))") }      // 1: no file names it
+            let whole = Rx("(?<![A-Za-z0-9-])" + NSRegularExpression.escapedPattern(for: old) + "(?![A-Za-z0-9-])")
+            for f in hits.out.components(separatedBy: "\0") where !f.isEmpty {
+                guard let text = Files.read(Files.join(root, f)) else { throw StudioError.runtime("cannot read \(f)") }
+                let new = whole.sub(text, id)
+                if new != text { files[f] = new }
+            }
+        }
+        let changed = files.keys.sorted(), open = Set(Git.changed(root)).intersection(changed)
+        guard open.isEmpty else { throw StudioError.value("commit or undo the changes in \(open.sorted().joined(separator: ", ")) first") }
+        if !changed.isEmpty {
+            do {
+                for f in changed { try Files.write(Files.join(root, f), files[f]!) }
+                let r = Sh.run(["git", "-C", root, "-c", "user.name=studio", "-c", "user.email=studio@localhost", "commit", "-q", "-m", "chore: app identifier \(id)", "--"] + changed)
+                guard r.ok else { throw StudioError.runtime("git commit: \(firstNonEmpty(r.err, r.out).trimmed.cut(300))") }
+            } catch {
+                Git.revert(root, changed)
+                throw error
+            }
+        }
+        try DB.x("UPDATE projects SET bundle_id=?, updated=? WHERE slug=?", id, now(), slug)
+        try DB.audit("project.bundle", project: slug, ["bundle_id": J(id), "was": J(old), "files": J(changed)])
+        return changed
+    }
+
+    /// The identifier that the project's own files give the app: `stored` when one of them names it, else the one that the others are built on
+    /// (com.me.tide of com.me.tide and com.me.tide.tests). "" when they name none.
+    static func builtBundle(_ root: String, stored: String) throws -> String {
+        let r = Sh.run(["git", "-C", root, "grep", "-hE", "PRODUCT_BUNDLE_IDENTIFIER[^=]*=", "--", "*.xcconfig", "*.pbxproj"])
+        guard r.code <= 1 else { throw StudioError.runtime("git grep: \(r.err.trimmed.cut(300))") }                  // 1: no file names one
+        let named = Set(Rx("PRODUCT_BUNDLE_IDENTIFIER[^=\\n]*=\\s*\"?([A-Za-z0-9.-]+)\"?\\s*(;|\\n|$)").all(r.out).map { $0[1] }.filter(isBundle))
+        if named.isEmpty || named.contains(stored) { return stored }
+        let base = named.filter { b in named.allSatisfy { $0 == b || $0.hasPrefix(b + ".") } }
+        guard let one = base.first else {
+            throw StudioError.value("the project has several identifiers (\(named.sorted().prefix(4).joined(separator: ", "))) and none is known as the app's; nothing was changed. Change it in Xcode")
+        }
+        return one
+    }
+
+    /// The platforms as they are stored. The owner and the agents call a system "macos"; the toolkit wants to know how the app is given out:
+    /// through the App Store, or for a tool directly (Developer ID).
+    static func normalized(_ platforms: [String], kind: String) -> [String] {
+        var seen = Set<String>()
+        return platforms.map { $0.trimmed.lowercased() }.map { $0 == "macos" ? (kind == "tool" ? "macos-direct" : "macos-appstore") : $0 }.filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 
     static func insert(_ slug: String, _ name: String, _ repo: String, _ kind: String, _ platforms: [String], _ bundleId: String,
@@ -28,21 +134,24 @@ public enum Projects {
     public static func new(_ name: String, kind: String = "app", platforms: [String] = ["ios", "ipados"], bundleId: String? = nil,
                            engine: String = "swift", parent: String? = nil, scaffold: Bool = true, github: String? = nil) throws -> JSON {
         if let g = github, !["private", "public"].contains(g) { throw StudioError.value("github must be private or public") }
+        guard kinds.contains(kind) else { throw StudioError.value("kind must be app, game or tool, not \(kind)") }
+        let name = name.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
         let slug = slugify(name)
         // Checked before anything is written: an empty slug would scaffold into the products folder itself, a taken one would
         // leave a scaffolded folder behind that no app owns.
-        if slug.isEmpty { throw StudioError.value("the name needs at least one letter a-z or digit") }
+        if slug.isEmpty { throw StudioError.value("the name needs at least one letter or digit") }
         if try DB.project(slug) != nil { throw StudioError.value("project \(slug) exists") }
         let root = Files.join(parent ?? Config.get("products_dir").s, slug)
         if Files.exists(root), !Files.ls(root).isEmpty { throw StudioError.value("\(root) exists and is not empty") }
-        let bundle = bundleId ?? "com.example.\(slug.replacingOccurrences(of: "-", with: ""))"
+        let bundle = bundleId ?? defaultBundle(slug), platforms = normalized(platforms, kind: kind)
+        try check(bundle: bundle)
         if scaffold {
             let script = Files.join(Config.toolkit(), "scripts", "new_project.py")
             guard Files.exists(script) else { throw StudioError.runtime("toolkit not found (set GAME_STUDIO_TOOLKIT); cannot scaffold") }
             var e = environment()
             e["GAME_STUDIO_HOME"] = Config.gsHome()
-            let r = Sh.run(["python3", script, root, "--name", name, "--engine", engine, "--platforms", platforms.joined(separator: ","),
-                            "--bundle", bundle], env: e)
+            let r = Sh.run(["python3", script, root, "--name", name, "--slug", slug, "--kind", kind, "--engine", engine,
+                            "--platforms", platforms.joined(separator: ","), "--bundle", bundle], env: e)
             if !r.ok { throw StudioError.runtime("scaffold failed: \(firstNonEmpty(r.err, r.out).trimmed.cut(300))") }
         } else {
             try Files.mkdir(root)
@@ -150,7 +259,7 @@ public enum Projects {
                              base: String = "HEAD") throws -> JSON {
         let c = adoptCheck(repo, name, base: base)
         if let b = c["blockers"].strings.first { throw StudioError.value(b) }
-        let repo = c["repo"].s, slug = c["slug"].s, wt = c["workdir"].s, branch = c["branch"].s
+        let repo = c["repo"].s, slug = c["slug"].s, wt = c["workdir"].s, branch = c["branch"].s, platforms = normalized(platforms, kind: kind)
         var madeTree = false, madeBranch = false
         do {
             if !Files.exists(wt) {
@@ -268,11 +377,11 @@ public enum Projects {
     @discardableResult
     public static func setPlatforms(_ slug: String, _ want: Set<String>) throws -> [String] {
         guard let p = try DB.project(slug) else { throw StudioError.value("unknown project \(slug)") }
-        let odd = want.subtracting(apple).sorted(), tool = p["kind"].s == "tool"
+        let odd = want.subtracting(apple).sorted(), kind = p["kind"].s, tool = kind == "tool"
         guard odd.isEmpty else { throw StudioError.value("unknown OS \(odd.joined(separator: ", ")) (choose from \(apple.joined(separator: ", ")))") }
         let had = p["platforms"].strings
         var cur = had.filter { !apple.contains(family($0)) || want.contains(family($0)) }
-        cur += apple.filter { fam in want.contains(fam) && !had.contains { family($0) == fam } }.map { $0 == "macos" ? (tool ? "macos-direct" : "macos-appstore") : $0 }
+        cur += normalized(apple.filter { fam in want.contains(fam) && !had.contains { family($0) == fam } }, kind: kind)
         if cur.isEmpty || (["app", "game"].contains(p["kind"].s) && want.isEmpty) {
             throw StudioError.value(tool ? "a tool needs at least one platform" : "an app must build for at least one OS")
         }

@@ -15,7 +15,7 @@ struct RepoRow: View {
                 Text(r["label"].s).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
                 if r["git"].truthy {
                     Chip(text: r["branch"].s)
-                    Chip(text: r["changes"].int == 0 ? "no uncommitted changes" : "\(r["changes"].int) uncommitted", color: r["changes"].int == 0 ? Theme.good : Theme.warn)
+                    if !r["changes"].isNull { Chip(text: r["changes"].int == 0 ? "no uncommitted changes" : "\(r["changes"].int) uncommitted", color: r["changes"].int == 0 ? Theme.good : Theme.warn) }
                     if r["ahead"].int > 0 { Chip(text: "\(r["ahead"].int) not pushed", color: Theme.warn).help("\(r["ahead"].int) local commits are not on \(r["upstream"].s) yet; run git push to upload them.") }
                     if r["behind"].int > 0 { Chip(text: "\(r["behind"].int) to pull", color: Theme.warn).help("\(r["behind"].int) commits on \(r["upstream"].s) are not here yet; run git pull to get them.") }
                 } else { Chip(text: r["exists"].truthy ? "not a git repo" : "missing", color: Theme.warn) }
@@ -39,7 +39,7 @@ struct RepoRow: View {
             Text(r["path"].s).font(.system(.callout, design: .monospaced)).foregroundStyle(Theme.muted).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
             if !r["head"].s.isEmpty { Text("Last commit: " + r["head"].s).font(.caption).foregroundStyle(Theme.muted).lineLimit(1) }
             if !r["upstream"].s.isEmpty { Text("Remote branch: " + r["upstream"].s + (r["ahead"].int + r["behind"].int == 0 ? " · in step" : r["ahead"].int > 0 && r["behind"].int == 0 ? " · git push uploads your \(r["ahead"].int) commits" : r["behind"].int > 0 && r["ahead"].int == 0 ? " · git pull fetches \(r["behind"].int) new commits" : " · git pull, then git push")).font(.caption).foregroundStyle(Theme.muted) }
-            if r["git"].truthy && r["remotes"].arr.isEmpty { Text("No remote").font(.caption).foregroundStyle(Theme.warn) }
+            if r["git"].truthy && !r["remotes"].isNull && r["remotes"].arr.isEmpty { Text("No remote").font(.caption).foregroundStyle(Theme.warn) }
             ForEach(Array(r["remotes"].arr.enumerated()), id: \.offset) { _, m in
                 HStack(spacing: 8) {
                     Image(systemName: m["github"].s.isEmpty ? "network" : "globe").foregroundStyle(Theme.muted)
@@ -95,6 +95,11 @@ struct AppPage: View {
             if trouble.isNull { Text(app["now"].s).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true) }
             else { FolderTroubleCard(slug: slug, trouble: trouble) }
             if !app["pipeline"].arr.isEmpty { Pipeline(stages: app["pipeline"].arr) }
+            let asked = Question.about(slug, in: store.state)
+            if !asked.isEmpty {
+                Text("Needs your decision (\(asked.count))").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.muted)
+                ForEach(asked) { QuestionCard(q: $0) }
+            }
 
             Card(title: "Platforms", component: "apple") {
                 if !app["choices"].arr.isEmpty {
@@ -210,8 +215,11 @@ struct WorkRow: View {
     let w: JSON, models: JSON
     @Environment(\.openWindow) private var openWindow
     @State private var confirmCancel = false
+    @State private var confirmRemove = false
+    static let whatCancelDoes = "The agent stops and the item ends. Its commits stay. Changes it had not finished are undone, and kept in a commit that its activity log names."
     var body: some View {
-        let id = w["id"].int, st = w["state"].s, open = !["done", "cancelled", "failed"].contains(st)
+        let id = w["id"].int, st = w["state"].s, open = !["done", "cancelled", "failed"].contains(st), key = "work-\(id)"
+        let answerFirst = st == "blocked" && Question.about(work: id, in: store.state)?.canRetry == false      // it would come back with the same question
         let prov = w["provider"].s, providers = models["providers"].arr
         let provInfo = providers.first { $0["name"].s == prov }
         VStack(alignment: .leading, spacing: 4) {
@@ -243,13 +251,13 @@ struct WorkRow: View {
                     if let lim = models["limits"].arr.first(where: { $0["key"].s == "work_token_budget" }) {
                         WorkBudget(id: id, own: w["budget"].optInt, fresh: w["fresh"].int, limit: lim)
                     }
-                    if ["paused", "blocked", "waiting_quota"].contains(st) {
-                        Button { store.act { AppState.resumeWork(id) } } label: { Image(systemName: st == "waiting_quota" ? "arrow.clockwise" : "play.fill") }
+                    if ["paused", "blocked", "waiting_quota"].contains(st), !answerFirst {
+                        Button { store.act(key: key) { AppState.resumeWork(id) } } label: { Image(systemName: st == "waiting_quota" ? "arrow.clockwise" : "play.fill") }
                             .accessibilityLabel(st == "waiting_quota" ? "Retry #\(id) now" : "Resume #\(id)")
                             .buttonStyle(.borderless).help(st == "waiting_quota" ? "Retry now (e.g. after changing its provider)" : "Resume: continues where it stopped and starts the studio")
                     }
                     if ["running", "queued"].contains(st) {
-                        Button { store.act { AppState.updateWork(id, action: "pause") } } label: { Image(systemName: "pause.fill") }
+                        Button { store.act(key: key) { AppState.updateWork(id, action: "pause") } } label: { Image(systemName: "pause.fill") }
                             .accessibilityLabel("Pause #\(id)")
                             .buttonStyle(.borderless).help("Pause: an agent at work ends its step first, then the work waits. Resume goes on from there")
                     }
@@ -257,14 +265,18 @@ struct WorkRow: View {
                         .accessibilityLabel("Cancel #\(id)")
                         .buttonStyle(.borderless).help("Cancel this work item")
                         .confirmationDialog("Cancel #\(id)?", isPresented: $confirmCancel) {
-                            Button("Cancel work item", role: .destructive) { store.act { AppState.updateWork(id, action: "cancel") } }
-                        } message: { Text("The agent stops and the item ends. Its commits stay. Changes it had not finished are undone, and kept in a commit that its activity log names.") }
+                            Button("Cancel work item", role: .destructive) { store.act(key: key) { AppState.updateWork(id, action: "cancel") } }
+                        } message: { Text(Self.whatCancelDoes) }
                     if w["by"].s == "owner", ["queued", "waiting_quota", "paused"].contains(st), w["attempts"].int == 0 {
-                        Button { store.act { AppState.updateWork(id, action: "remove") } } label: { Image(systemName: "trash") }
+                        Button { confirmRemove = true } label: { Image(systemName: "trash") }
                             .accessibilityLabel("Remove #\(id)")
                             .buttonStyle(.borderless).help("Remove: not started yet")
+                            .confirmationDialog("Remove #\(id)?", isPresented: $confirmRemove) {
+                                Button("Remove work item", role: .destructive) { store.act(key: key) { AppState.updateWork(id, action: "remove") } }
+                            } message: { Text("What you wrote for it is deleted: “\(w["title"].s.cut(200))”") }
                     }
                 }
+                .disabled(store.busy.contains(key))
             }
         }
         .padding(.leading, 48)
@@ -295,20 +307,18 @@ struct WorkRow: View {
 /// The prompt box at the bottom of an app page: describe new work, pick its kind, queue it (⌘↩).
 struct Composer: View {
     @EnvironmentObject var store: Store
+    @ObservedObject private var drafts = Drafts.shared
     let slug: String
     var oses: [String] = []
-    @State private var title = ""
-    @State private var kind = "feature"
-    @State private var os = ""
     var body: some View {
-        let empty = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let draft = $drafts.all[slug], os = draft.wrappedValue.os(among: oses)
         VStack(alignment: .leading, spacing: 10) {
-            PromptField(prompt: "Describe new work: what should be done?", text: $title)
+            PromptField(prompt: "Describe new work: what should be done?", text: draft.title)
             HStack {
-                Picker("Kind of work", selection: $kind) { ForEach(["product", "feature", "fix", "qa", "release"], id: \.self) { Text($0) } }
+                Picker("Kind of work", selection: draft.kind) { ForEach(["product", "feature", "fix", "qa", "release"], id: \.self) { Text($0) } }
                     .labelsHidden().fixedSize().controlSize(.small)
                 if !oses.isEmpty {
-                    Picker("For which OS", selection: $os) {
+                    Picker("For which OS", selection: Binding(get: { os }, set: { draft.wrappedValue.os = $0 })) {
                         Text("All OSes").tag("")
                         ForEach(oses, id: \.self) { Text("for \(osNames[$0] ?? $0)").tag($0) }
                     }
@@ -316,13 +326,12 @@ struct Composer: View {
                 }
                 Spacer()
                 Button {
-                    let t = title, k = kind, o = os
-                    title = ""
-                    store.act({ AppState.enqueue(slug, k, t, os: o) }, done: { if !$0["ok"].truthy, title.isEmpty { title = t } })      // refused: it can be tried again
+                    let slug = slug, sent = drafts.all.take(slug)
+                    store.act({ AppState.enqueue(slug, sent.kind, sent.title, os: os) }, done: { if !$0["ok"].truthy { Drafts.shared.all.putBack(slug, sent) } })
                 } label: { Label("Queue", systemImage: "arrow.up") }
                     .buttonStyle(Pill(primary: true))
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(empty)
+                    .disabled(draft.wrappedValue.isEmpty)
                     .help("Queue this work (⌘↩)")
             }
         }

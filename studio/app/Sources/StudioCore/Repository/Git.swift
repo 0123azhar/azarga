@@ -5,9 +5,8 @@ import Foundation
 
 public enum Git {
     @discardableResult
-    public static func run(_ cwd: String, _ args: String...) -> String {
-        Sh.run(["git", "-C", cwd] + args).out.trimmed
-    }
+    public static func run(_ cwd: String, _ args: String...) -> String { run(cwd, args) }
+    static func run(_ cwd: String, _ args: [String]) -> String { Sh.run(["git", "-C", cwd] + args).out.trimmed }
 
     public static func check(_ cwd: String, _ args: String...) throws {
         let r = Sh.run(["git", "-C", cwd] + args)
@@ -34,6 +33,9 @@ public enum Git {
         return h.isEmpty ? "none" : h
     }
 
+    /// The full name of the newest commit, or "" when there is none.
+    static func tip(_ cwd: String) -> String { run(cwd, "rev-parse", "-q", "--verify", "HEAD") }
+
     /// The code as it stands: HEAD, plus a digest of uncommitted changes when there are any (tracked diff; untracked names,
     /// sizes and times), so two runs on the same code compare equal and any edit makes them differ.
     public static func state(_ cwd: String) -> String {
@@ -48,7 +50,7 @@ public enum Git {
     }
 
     /// The files in which two commits or trees differ.
-    static func differ(_ cwd: String, _ a: String, _ b: String) -> [String] { names(cwd, "diff-tree", "-r", "--name-only", "--no-renames", a, b) }
+    static func differ(_ cwd: String, _ a: String, _ b: String) -> [String] { a == b ? [] : names(cwd, "diff-tree", "-r", "--name-only", "--no-renames", a, b) }
 
     public static func branches(_ cwd: String, prefix: String) -> [String] {
         run(cwd, "for-each-ref", "--format=%(refname:short)", "refs/heads/")
@@ -189,7 +191,7 @@ public enum Git {
 
     /// `tree` as a commit on top of HEAD, or of `parent`, that no branch has yet.
     static func snapshot(_ cwd: String, _ message: String, _ tree: String, on parent: String? = nil) throws -> String {
-        let head = parent ?? run(cwd, "rev-parse", "-q", "--verify", "HEAD")
+        let head = parent ?? tip(cwd)
         let r = Sh.run(["git", "-C", cwd, "commit-tree", tree] + (head.isEmpty ? [] : ["-p", head]) + ["-m", message])
         guard r.ok else { throw StudioError.runtime("git commit-tree: \(r.err.trimmed.cut(200))") }
         return r.out.trimmed

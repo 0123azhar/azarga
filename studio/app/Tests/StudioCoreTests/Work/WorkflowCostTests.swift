@@ -168,6 +168,32 @@ final class WorkflowCostTests: WorkflowBase {
         XCTAssertTrue(Verification.repeats(w, files: ["App/A.swift", "App/B.swift", "App/Alarm.swift"]).isEmpty, "under half the files shared")
     }
 
+    /// pilot app #25 fixed "Alarm rings the default tone on time instead of the recorded voice note". A new feature of the same app shares
+    /// its everyday words: it is new work, not that problem coming back.
+    func testNewFeatureIsNoRepeatOfAFixThatSharesTheWordsOfTheApp() throws {
+        let old = try Projects.enqueue(slug, "fix", "Alarm rings the default tone on time instead of the recorded voice note",
+                                       payload: ["acceptance": ["After re-recording a new note, the next alarm plays the new recording from the library"]])
+        try DB.workSet(old, ["state": "done"])
+        let w = try Projects.enqueue(slug, "feature", "Many alarms, each with its own voice note from a library of recordings",
+                                     payload: ["instructions": "Keep the note that is recorded now. An alarm without a note must not stay silent."])
+        XCTAssertEqual(Verification.repeats(w).map { $0["id"].int }, [])
+        XCTAssertEqual(Verification.risk(w, kind: "feature", linked: Verification.repeats(w)), "low")
+        XCTAssertTrue(Verification.historyPrompt(w).contains("#\(old)"), "the builder still hears of the related work")
+    }
+
+    /// pilot app #21: the owner reported a problem that had come back, but queued it as a feature.
+    func testAProblemQueuedAsAFeatureIsStillARepeat() throws {
+        let old = try Projects.enqueue(slug, "fix", "toggling your alarm button launches the popup AlarmKit could not schedule this alarm")
+        try DB.workSet(old, ["state": "done"])
+        for title in ["toggling your alarm launches popup could not schedule the system alarm. Fix it permanently", "The alarm popup shows again when toggling",
+                      "Alarm toggle doesn’t work, popup is back"] {
+            let w = try Projects.enqueue(slug, "feature", title)
+            XCTAssertEqual(Verification.repeats(w).map { $0["id"].int }, [old], title)
+            XCTAssertEqual(Verification.risk(w, kind: "feature", linked: Verification.repeats(w)), "high", title)
+            try DB.workSet(w, ["state": "cancelled"])
+        }
+    }
+
     func testRepeatLessonIsSavedOncePerItem() throws {
         let w = try Projects.enqueue(slug, "fix", "Alarm rings twice")
         let s: JSON = ["work_id": .int(w), "repeat_of": [["id": 3, "root_cause": "duplicate schedule"]], "latest_cause": "repeating request left by build 1"]

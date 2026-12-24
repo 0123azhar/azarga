@@ -147,9 +147,9 @@ final class Store: ObservableObject {
 
     /// Show the state as it is now. A round of the timer reads it only when there can be news. `shown` runs once it is on screen.
     func refresh(byTimer: Bool = false, shown: (() -> Void)? = nil) {
-        Quota.autoRefresh()
-        Factory.autoRound()
         worker.run(byTimer ? "timer" : shown == nil ? "refresh" : "") { [weak self] in
+            Quota.autoRefresh()                       // these two look into the database whether it is time
+            Factory.autoRound()
             if byTimer, self?.watch.due() != true { return }
             try? AppState.resumeFolders()             // a disk that was connected again
             do {

@@ -9,7 +9,21 @@ import Foundation
 
 public final class OwnerMCP {
     public let actor: String
-    private(set) var tools: [MCPServer.Tool] = []
+    /// The studio's own tools.
+    private(set) var own: [MCPServer.Tool] = []
+    private var bridged: [MCPServer.Tool]?
+    private let listing = NSLock()
+    /// Those of Xcode, GitHub and VS Code, as their servers list them. To start these takes a second or more, so that waits until the list of
+    /// tools or one of theirs is asked for.
+    private var connected: [MCPServer.Tool] {
+        listing.withLock {
+            if let bridged { return bridged }
+            let all = XcodeBridge.tools(role: "owner", project: nil) + GitHubBridge.tools(role: "owner", project: nil) + VSCodeBridge.tools(role: "owner", project: nil)
+            bridged = all
+            return all
+        }
+    }
+    var tools: [MCPServer.Tool] { own + connected }
     var lastImage = ""
 
     /// The caller is not on this Mac: an app signed in over remote access, or the Studio agent answering such an app's A2A message.
@@ -26,8 +40,7 @@ public final class OwnerMCP {
 
     public init(actor: String = "chat") {
         self.actor = actor
-        tools = all() + (OwnerMCP.directEnabled(actor) ? [direct()] : []) + XcodeBridge.tools(role: "owner", project: nil) + GitHubBridge.tools(role: "owner", project: nil)
-            + VSCodeBridge.tools(role: "owner", project: nil)
+        own = all() + (OwnerMCP.directEnabled(actor) ? [direct()] : [])
     }
 
     public var toolNames: [String] { tools.map { $0.name } }
@@ -91,7 +104,8 @@ public final class OwnerMCP {
                 let platforms = OwnerMCP.lines(a["platforms"])
                 let p = try Projects.new(a["name"].s, kind: a["kind"].str ?? "app",
                                          platforms: platforms.isEmpty ? ["ios", "ipados"] : platforms, github: a["github"].str)
-                return fmt(true, "created \(p["slug"].s)", p)
+                return fmt(true, "created \(p["slug"].s)" + (Projects.isPlaceholder(p["bundle_id"].s) ? "; \(p["bundle_id"].s) is a placeholder identifier: the owner sets their own "
+                    + "with `studio bundle \(p["slug"].s) ID` before the first upload" : ""), p)
             },
             .init(name: "vscode_extension", desc: "The studio's VS Code extension: action status (default: installed and shipped version, each window, "
                   + "what needs doing) | install (also updates) | remove | reload (windows still on an old version, or window = one pid).",
@@ -101,7 +115,7 @@ public final class OwnerMCP {
             },
             .init(name: "studio_overview", desc: "Studio status, what needs the owner, and each app (slug, kind, OSes, what it is doing, open work).",
                   params: []) { [unowned self] _ in
-                let st = try AppState.state()
+                let st = try AppState.overview()
                 var lines = ["running: \(st["running"].truthy)  queued: \(st["queued"].int)  paused_all: \(st["paused_all"].truthy)"]
                 for d in st["decisions"].arr {
                     let all = d["options"].strings, mine = all.filter { approves || !Decide.isApproval($0) }
@@ -148,7 +162,7 @@ public final class OwnerMCP {
             },
             .init(name: "suggest_work", desc: "Where an app stands in its life cycle (idea, building, stabilizing, testing, ready to release, released, "
                   + "preparing an update) and the work that moves it forward, best first with the reason: failing checks, unresolved failures, checks "
-                  + "never run, changes without QA, release or update due, features the plan deferred, QA follow-ups found outside a change, open GitHub issues. os (optional): ios | ipados | "
+                  + "never run, changes without QA, release or update due, features the plan deferred, QA follow-ups found outside a change, open GitHub issues (github says how old they are). os (optional): ios | ipados | "
                   + "macos; omitted = every OS the app builds for. Queue one with queue_work (pass its kind, title, details, os and start).",
                   params: [s("app"), s("os", required: false)]) { a in
                 let r = try AppState.advise(a["app"].s, a["os"].s)
@@ -287,8 +301,7 @@ public final class OwnerMCP {
             },
             .init(name: "usage_status", desc: "Usage split into Claude and ChatGPT (Codex), with whether each can start work and the reserve kept back.",
                   params: []) { _ in
-                let st = try AppState.state()
-                return fmt(true, "usage", ["accounts": st["usage"], "reserve_pct": st["reserve"]])
+                fmt(true, "usage", ["accounts": try AppState.usage(), "reserve_pct": Config.get("reserve")])
             },
             .init(name: "set_quota_reserve", desc: "Set the % of a window kept back from studio work, then let waiting work retry now: five_hour (also other windows shorter than a day) or seven_day (also longer ones).",
                   params: [s("win"), P(name: "pct", type: "number")]) { a in
@@ -304,7 +317,7 @@ public final class OwnerMCP {
                   + "keychain|fallback|asked (owner must answer usage_fallback)|off|failed|skipped.", params: []) { _ in
                 let r = try Quota.refresh(force: true)
                 try Quota.releaseWaits()
-                return fmt(true, "refreshed codex=\(r["codex"].s) claude=\(r["claude"].s)", try AppState.state()["usage"])
+                return fmt(true, "refreshed codex=\(r["codex"].s) claude=\(r["claude"].s)", try AppState.usage())
             },
             .init(name: "usage_fallback", desc: "When the Keychain usage read fails: once (fall back now), always, never, ask, later (snooze the question). "
                   + "Fallback is a ~1.5k-token run for claude, free for codex.", params: [s("provider"), s("choice")]) { a in
@@ -315,7 +328,7 @@ public final class OwnerMCP {
                   + "resets_at: unix seconds.", params: [s("pool"), s("win"), P(name: "used_pct", type: "number"), P(name: "resets_at", type: "number", required: false)]) { a in
                 try Quota.setManual(a["pool"].s, a["win"].s, a["used_pct"].dbl, resetsAt: a["resets_at"].optDbl)
                 try Quota.releaseWaits()
-                return fmt(true, "usage stored for \(a["pool"].s) \(a["win"].s)", try AppState.state()["usage"])
+                return fmt(true, "usage stored for \(a["pool"].s) \(a["win"].s)", try AppState.usage())
             },
             .init(name: "pause_all", desc: "Pause (on=true) or resume (on=false) all studio work.", params: [b("on")]) { a in
                 OwnerMCP.ok(try AppState.pauseAll(a["on"].truthy))
@@ -408,7 +421,8 @@ public final class OwnerMCP {
     }
 
     public func call(_ name: String, _ args: JSON = [:]) -> String {
-        guard let t = tools.first(where: { $0.name == name }) else { return MCPServer.fmt(false, "unknown tool \(name)") }
+        let theirs = Guide.bridges.keys.contains { name.hasPrefix($0) }
+        guard let t = own.first(where: { $0.name == name }) ?? (theirs ? connected.first { $0.name == name } : nil) else { return MCPServer.fmt(false, "unknown tool \(name)") }
         let out: String
         do {
             out = try ToolRegistry.invoke(t, args)              // missing argument, then bounds, then the tool

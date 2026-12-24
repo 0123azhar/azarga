@@ -45,9 +45,27 @@ public enum GitHubBridge {
         return r.code == 0 && !t.isEmpty ? t : nil
     }
 
-    /// "on" (server + token), "off" (server, no token), "none" (not installed). Cached 60 s: the Home hub polls it.
-    private static var statusCache: (Date, String)?
+    private static var signIn: (at: Date, yes: Bool)?
+    private static let signInLock = NSLock()
+
+    /// Whether there is a token, kept for 60 s: asking `gh` takes a tenth of a second, and Home needs it for its checklist and for the
+    /// connections, which it polls. Who asks meanwhile waits for the same answer.
+    static func signedIn() -> Bool {
+        signInLock.withLock {
+            if let s = signIn, Date().timeIntervalSince(s.at) < 60 { return s.yes }
+            let yes = token() != nil
+            signIn = (Date(), yes)
+            return yes
+        }
+    }
+
+    /// The owner may have signed in: ask `gh` again.
+    static func forget() { signInLock.withLock { signIn = nil } }
+
     public static var isLive: Bool { transport != nil }
+
+    /// Whether the studio may use a GitHub server on this Mac. It starts none and asks for no token.
+    static var offered: Bool { Connections.isActive("github") && (isLive || binary != nil) }
 
     /// "none" also when the owner deactivated GitHub on Home.
     public static func status() -> String {
@@ -55,14 +73,8 @@ public enum GitHubBridge {
         return probe()
     }
 
-    /// Install/token state, ignoring the Home switch.
-    public static func probe() -> String {
-        if transport != nil { return "on" }
-        if let (t, s) = statusCache, Date().timeIntervalSince(t) < 60 { return s }
-        let s = binary == nil ? "none" : token() == nil ? "off" : "on"
-        statusCache = (Date(), s)
-        return s
-    }
+    /// Install/token state, ignoring the Home switch: "on" (server + token), "off" (server, no token), "none" (not installed).
+    public static func probe() -> String { isLive ? "on" : binary == nil ? "none" : signedIn() ? "on" : "off" }
 
     /// OWNER/REPO from a GitHub remote URL (https or ssh), else nil.
     static func slug(_ url: String) -> String? {
@@ -76,10 +88,12 @@ public enum GitHubBridge {
     static func repo(_ p: JSON) throws -> (String, String) {
         let dir = Files.exists(Files.join(p["workdir"].s, ".git")) ? p["workdir"].s : p["repo"].s
         // As git resolves it (`gh:me/app` and other short forms), else as it is written: `insteadOf` may lead to a mirror.
-        let urls = [["remote", "get-url", "origin"], ["config", "remote.origin.url"]].lazy.map { Sh.run(["git", "-C", dir] + $0, timeout: 10).out.trimmed }
-        guard let s = urls.compactMap(slug).first else { throw StudioError.value("\(p["slug"].s) has no GitHub remote (origin)") }
-        let a = s.split(separator: "/").map(String.init)
-        return (a[0], a[1])
+        for ask in [["remote", "get-url", "origin"], ["config", "remote.origin.url"]] {       // not `lazy…first`, which runs each command twice
+            guard let s = slug(Sh.run(["git", "-C", dir] + ask, timeout: 10).out.trimmed) else { continue }
+            let a = s.split(separator: "/").map(String.init)
+            return (a[0], a[1])
+        }
+        throw StudioError.value("\(p["slug"].s) has no GitHub remote (origin)")
     }
 
     /// Studio tools wrapping the GitHub tools this role may use, for `project` (nil = owner: picks an app per call).

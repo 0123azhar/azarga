@@ -8,6 +8,7 @@ LOG="${TMPDIR:-/tmp}/gs-check-$MODE.log"; : > "$LOG"   # one log per mode, overw
 HOME_DIR="$(mktemp -d)"; trap 'rm -rf "$HOME_DIR"' EXIT
 fail() { [ -s "$LOG" ] && { grep -E "error:|failed|Fatal|FAIL" "$LOG" | tail -15 || true; }; echo "FAIL: $1 (log: $LOG)"; exit 1; }
 tests() { grep -E "Executed [0-9]+ tests" "$LOG" | tail -1 | sed 's/^[[:space:]]*//'; }
+passed() { echo "$(grep -cE '^\[[0-9]+/[0-9]+\] Testing ' "$LOG") tests passed"; }   # of a run with --parallel, which writes no "Executed" line
 pin() { python3 -c 'import json,sys; p=[p for p in json.load(open("Package.resolved"))["pins"] if p["identity"]=="swilchain-public"][0]["state"]; print(p.get("version"), p["revision"][:7])'; }
 resolved_unchanged() {
   # Package.resolved is tracked: no run may rewrite it. A changed copy is put back and the run fails.
@@ -34,17 +35,17 @@ case "$MODE" in
     # The flags of SwilChain's own check, so that neither compiles the other's build again.
     (cd "$SW" && swift test -Xswiftc -warnings-as-errors) > "$LOG" 2>&1 || fail "SwilChain tests in $SW"
     echo "$(basename "$SW") ($(git -C "$SW" rev-parse --short HEAD)$([ -n "$(git -C "$SW" status --porcelain)" ] && echo ' + uncommitted changes')): $(tests)"
-    SWILCHAIN_PATH="$SW" GAME_STUDIO_HOME="$HOME_DIR/gshome" swift test > "$LOG" 2>&1 || { resolved_unchanged "local test"; fail "Studio tests against $SW"; }
+    SWILCHAIN_PATH="$SW" GAME_STUDIO_HOME="$HOME_DIR/gshome" swift test --parallel > "$LOG" 2>&1 || { resolved_unchanged "local test"; fail "Studio tests against $SW"; }
     resolved_unchanged "local test"
-    echo "studio against local swilchain: $(tests)"
+    echo "studio against local swilchain: $(passed)"
     echo "OK: both packages pass with SWILCHAIN_PATH=$SW; Package.resolved unchanged (still pins $(pin))" ;;
   pinned)
     resolved_current
     unset SWILCHAIN_PATH
     swift package resolve --disable-automatic-resolution > "$LOG" 2>&1 || fail "cannot get the pinned SwilChain (needs GitHub access, or the SwiftPM cache from an earlier online build)"
-    GAME_STUDIO_HOME="$HOME_DIR/gshome" swift test --disable-automatic-resolution > "$LOG" 2>&1 || { resolved_unchanged "pinned test"; fail "Studio tests against the pinned SwilChain"; }
+    GAME_STUDIO_HOME="$HOME_DIR/gshome" swift test --parallel --disable-automatic-resolution > "$LOG" 2>&1 || { resolved_unchanged "pinned test"; fail "Studio tests against the pinned SwilChain"; }
     resolved_unchanged "pinned test"
-    echo "studio against swilchain $(pin): $(tests)"
+    echo "studio against swilchain $(pin): $(passed)"
     echo "OK: Studio passes against the pinned release; Package.resolved unchanged" ;;
   toolkit)
     cd "$REPO"

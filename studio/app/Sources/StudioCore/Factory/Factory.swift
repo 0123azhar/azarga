@@ -35,7 +35,7 @@ public enum Factory {
 
     /// Set the mode, the label or the files that need the owner in every mode. Refused, with what to do about it, while something is missing.
     public static func set(_ slug: String, mode: Mode? = nil, label: String? = nil, protected: [String]? = nil, actor: String = "owner") throws {
-        guard let p = try DB.project(slug) else { throw StudioError.value("unknown app \(slug)") }
+        guard let p = try DB.project(slug).map(Sync.settled) else { throw StudioError.value("unknown app \(slug)") }
         var change: [String: JSON] = [:]
         if let mode, mode != self.mode(p) {
             if mode != .off, let why = try problems(p, mode).first ?? (self.mode(p) == .off ? unsettled(p) : nil) { throw StudioError.value(why) }
@@ -169,8 +169,13 @@ public enum Factory {
 
     /// The commits up to `tip` that the base branch lacks, with the work that made each. Of the `known` ones git may have thrown some away since.
     static func commits(_ p: JSON, _ tip: String, not known: [String] = []) throws -> [(id: String, work: Int?)] {
-        try Git.read(p["workdir"].s, ["log", "--format=%H %(trailers:key=Studio-Work,valueonly,separator=%x20)", tip, "--not", remote(p)] + known.filter { !$0.isEmpty && has(p, "\($0)^{commit}") })
-            .lines.filter { !$0.isEmpty }.map { let l = $0.components(separatedBy: " "); return (l[0], l.dropFirst().compactMap { Int($0) }.last) }
+        let known = known.filter { !$0.isEmpty }
+        func log(_ known: [String]) throws -> String {
+            try Git.read(p["workdir"].s, ["log", "--format=%H %(trailers:key=Studio-Work,valueonly,separator=%x20)", tip, "--not", remote(p)] + known)
+        }
+        let out: String
+        do { out = try log(known) } catch where !known.isEmpty { out = try log(known.filter { has(p, "\($0)^{commit}") }) }
+        return out.lines.filter { !$0.isEmpty }.map { let l = $0.components(separatedBy: " "); return (l[0], l.dropFirst().compactMap { Int($0) }.last) }
     }
 
     /// Why `tip` must not go out, or nil. A commit may when the work that made it is finished, when the review of finished work has seen it, or
@@ -256,6 +261,7 @@ public enum Factory {
         guard Sync.adopted(p), let w = try DB.work(work) else { return false }
         let last = try delivery(of: w), done = last.map { over.contains($0["state"].s) } ?? false
         if last == nil || done, mode(p) == .off { try leave(p); return false }
+        let p = Sync.settled(p)
         var row = last ?? .null
         if last == nil { row = try add(p, w) } else if let last, done {
             let old = try tip(p, last["branch"].s), goesOn = try !old.isEmpty && last["state"].s != "closed" && adds(p, old) && !commits(p, old, not: [last["head"].s]).isEmpty
@@ -316,7 +322,7 @@ public enum Factory {
     /// The work is done: what is on its branch now can go to GitHub, if all of it is explained.
     static func finished(work: Int) throws {
         guard let w = try DB.work(work), let row = try delivery(of: w), let p = try DB.project(row["project"].s) else { return }
-        try settle(p, row, by: work)
+        try settle(Sync.settled(p), row, by: work)
     }
 
     /// Finished work has ended with something new on the branch. A step that ran again after the pull request was open has something for that one.

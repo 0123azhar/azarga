@@ -86,4 +86,12 @@ final class BugHuntScrollReplyTests: XCTestCase {
         XCTAssertEqual(UIDrive.scrolled(50_000), "scrolled 10000 (at most 10000 points per call)")
         XCTAssertEqual(UIDrive.scrolled(Int.min), "scrolled -10000 (at most 10000 points per call)")
     }
+
+    /// A field that sends its text off at Return is empty again. That was reported as text that had not arrived, and typed once more.
+    func testAFieldThatReturnEmptiesGotItsText() {
+        XCTAssertTrue(UIDrive.missed("Buy milk", role: "AXTextField", before: "", after: ""))
+        XCTAssertFalse(UIDrive.missed("Buy milk\n", role: "AXTextField", before: "", after: ""))
+        XCTAssertFalse(UIDrive.missed("Buy milk", role: "AXTextField", before: "", after: "Buy milk"))
+        XCTAssertFalse(UIDrive.missed("Buy milk", role: "AXButton", before: "", after: ""))
+    }
 }

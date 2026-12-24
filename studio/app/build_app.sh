@@ -28,11 +28,11 @@ if [ "$INSTALL" = 1 ]; then
     echo "framework tests: $(grep -E "Executed [0-9]+ tests" "$SCRATCH/fw.log" | tail -1 | sed 's/^[[:space:]]*//')"
   fi
   # shellcheck disable=SC2086
-  if ! GAME_STUDIO_HOME="$SCRATCH/gshome" swift test $RESOLVE > "$SCRATCH/test.log" 2>&1; then
+  if ! GAME_STUDIO_HOME="$SCRATCH/gshome" swift test --parallel $RESOLVE > "$SCRATCH/test.log" 2>&1; then
     grep -E "error:|failed|Fatal" "$SCRATCH/test.log" | tail -15
     echo "FAIL: swift test did not pass; the installed app was left as it is"; exit 1
   fi
-  echo "tests: $(grep -E "Executed [0-9]+ tests" "$SCRATCH/test.log" | tail -1 | sed 's/^[[:space:]]*//')"
+  echo "tests: $(grep -cE '^\[[0-9]+/[0-9]+\] Testing ' "$SCRATCH/test.log") passed"
 fi
 # shellcheck disable=SC2086
 swift build -c release $ARCH $RESOLVE 2>&1 | tail -3
