@@ -266,7 +266,7 @@ public final class Scheduler {
         try Scheduler.housekeeping()
         try AppFolder.resume()
         try Notify.popup()
-        if !Config.get("providers.claude.sim").truthy { Quota.autoRefresh(); VSCodeBridge.monitor(); Factory.autoRound() }
+        if !Config.get("providers.claude.sim").truthy { Quota.autoRefresh(); VSCodeBridge.monitor(); Factory.autoRound(); DeviceData.resumeSoon() }
         let started = try Blocking.wait { [self] in try await jobs.tick({ _ in try self.candidates() }, claim: { try Scheduler.claim($0) }, starting: { j in
             try DB.tx {                                          // both or none: an item marked as running that did not start would stay so
                 try DB.workSet(j.id, ["state": "running"])

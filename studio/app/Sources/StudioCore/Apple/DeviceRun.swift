@@ -115,7 +115,8 @@ public enum DeviceRun {
         Activity.append(wid, "📱 \(action == "test" ? "testing" : "building") on \(d["name"].s) (\(d["model"].s))")
         var b = try Apple.xcode(slug, wid, "ios-device", action, device: d)
         var ids = [b["evidence_id"].int]
-        if action == "test", b["summary"].s == "no tests ran" {          // a project without device-capable tests: build only
+        if b["too_large"].truthy { Activity.append(wid, "📱 " + b["summary"].s) }
+        if action == "test", b["too_large"].truthy || b["summary"].s == "no tests ran" {          // or a project without device-capable tests: build only
             action = "build"
             b = try Apple.xcode(slug, wid, "ios-device", action, device: d)
             ids.append(b["evidence_id"].int)
@@ -140,6 +141,7 @@ public enum DeviceRun {
         let slug = p["slug"].s, app = Apple.appPath(slug, "ios-device"), udid = d["udid"].s, name = d["name"].s
         guard !app.isEmpty else { return ["result": "fail", "summary": "no device build to install", "device": J(name), "evidence": J(prior)] }
         let bundle = Apple.bundleId(app, p)
+        if let left = DeviceData.resume(udid, bundle) { return ["result": "blocked", "blocker": J(left), "summary": J(left), "device": J(name), "evidence": J(prior)] }
         let exe = firstNonEmpty(plistValue(Files.join(app, "Info.plist"), "CFBundleExecutable"), ((app as NSString).lastPathComponent as NSString).deletingPathExtension)
         let art = Config.artifacts(slug, wid), stamp = fmtTime(now(), "HHmmss"), log = Files.join(art, "device-run-\(stamp).log")
         let tc = try Apple.toolchain(), target = "\(d["type"].s) (\(d["model"].s))"

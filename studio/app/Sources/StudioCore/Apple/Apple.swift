@@ -344,7 +344,26 @@ public enum Apple {
         if action == "test" { args += ["-resultBundlePath", bundle] }
         let t0 = now()
         let label = "Xcode \(action) \(platform)"
-        var (run, hung) = XcodeWatch.run(args + signing, cwd: p["workdir"].s, workId: workId, label: label, log: logPath)
+        func start() -> (run: ShResult, hung: String?) { XcodeWatch.run(args + signing, cwd: p["workdir"].s, workId: workId, label: label, log: logPath) }
+        // What an agent runs on a device while it works is no proof of the finished build: `Proof.ledger` reads the studio's own runs.
+        let check = agent && kind == "real-device" && action == "test" ? "agent-test" : action
+        var run: ShResult, hung: String?, left: String?
+        if kind == "real-device", action == "test" {
+            if appPath(project, platform).isEmpty {                 // which app's data to keep: the build knows
+                let b = try xcode(project, workId, platform, "build", device: device, agent: agent)
+                if b["result"].s != "pass" { return b }
+            }
+            do {
+                ((run, hung), left) = try DeviceData.spared(d, bundleId(appPath(project, platform), p), project, workId) {
+                    let r = start()
+                    return (r, ran: r.hung != nil || Rx("Testing started|Test Suite '").test(r.run.text))
+                }
+            } catch let no as DeviceData.Refused {
+                let blocker = no.tooLarge ? "" : "\(no)"
+                let eid = try record(project, workId, kind, check, target, "blocked", "\(no)", sdk: sdk, os: os, device: devName, detail: ["blocker": J(blocker)])
+                return ["result": "blocked", "summary": J("\(no)"), "errors": [], "blocker": J(blocker), "too_large": .bool(no.tooLarge), "evidence_id": .int(eid), "kind": J(kind), "target": J(target)]
+            }
+        } else { (run, hung) = start() }
         if !signing.isEmpty, hung == nil, run.code != 0, signingFailed(run.text) {      // a locked keychain, or a capability that needs a profile
             try? FileManager.default.removeItem(atPath: bundle)
             (run, hung) = XcodeWatch.run(args, cwd: p["workdir"].s, workId: workId, label: label + " (the project's own signing)", log: logPath)
@@ -369,9 +388,8 @@ public enum Apple {
         }
         if !plist.isEmpty { summary = "built, but the app's Info.plist is wrong (\(plist.count) problem\(plist.count == 1 ? "" : "s"))" }
         if !ok, !errs.isEmpty { summary += " | " + errs.prefix(6).joined(separator: " | ") }
+        if let left { summary += " | " + left }
         let result = ok ? "pass" : (blk.isEmpty ? "fail" : "blocked")
-        // What an agent runs on a device while it works is no proof of the finished build: `Proof.ledger` reads the studio's own runs.
-        let check = agent && kind == "real-device" && action == "test" ? "agent-test" : action
         let eid = try record(project, workId, kind, check, target, result, summary, logPath: logPath, sdk: sdk, os: os, device: devName,
                              detail: ["duration_s": .int(Int((now() - t0).rounded())), "xcode": tc["xcode"], "tests": tests ?? .null, "blocker": J(blk),
                                      "info_plist": J(plist)])
@@ -402,6 +420,7 @@ public enum Apple {
         let app = appPath(project, "ios-device"), tc = try toolchain(), art = Config.artifacts(project, workId)
         if app.isEmpty { return ["result": "fail", "summary": "no device build to install", "blocker": ""] }
         let udid = device["udid"].s, name = (app as NSString).lastPathComponent, bundle = bundleId(app, p)
+        if let left = DeviceData.resume(udid, bundle) { return ["result": "blocked", "summary": J(left), "blocker": J(left)] }
         var (code, log) = sh(["xcrun", "devicectl", "device", "install", "app", "--device", udid, app], timeout: 600)
         if code == 0 {
             let r = sh(["xcrun", "devicectl", "device", "process", "launch", "--device", udid, "--terminate-existing", bundle], timeout: 120)
