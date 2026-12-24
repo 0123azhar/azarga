@@ -38,10 +38,16 @@ public enum XcodeBridge {
     }
 
     /// Workspace identifier for a project file, opening it in Xcode when needed (cached per bridge).
-    static func workspace(_ path: String) throws -> String {
+    static func workspace(_ path: String, agent: Bool = false) throws -> String {
         if let w = shared.cache[path] { return w }
+        if agent, refusedLately { throw StudioError.value(forAgents) }
         let (text, err) = try shared.call("XcodeOpenWorkspace", ["path": J(path)], timeout: 180)
-        if err { throw StudioError.value(XcodeBridge.explain(text)) }
+        if err {
+            guard unapproved(text) else { throw StudioError.value(text.cut(400)) }
+            remember(refusal: now())
+            throw StudioError.value(agent ? forAgents : explain(text))
+        }
+        remember(refusal: 0)
         guard let id = XcodeBridge.workspaceId(text) else { throw StudioError.value("Xcode opened \(path) but did not say its workspace id: \(text.cut(200))") }
         shared.remember(id, for: path)
         return id
@@ -61,9 +67,18 @@ public enum XcodeBridge {
         return nil
     }
 
+    /// Xcode takes a minute to say that the owner has not approved the studio, and each agent asked it again. For a quarter of an hour the
+    /// agents hear it at once; the owner's own call always asks Xcode, and its yes counts for everybody.
+    private static var refusedLately: Bool { ((try? DB.kvGet("xcode_refused")) ?? .null).dbl > now() - 900 }
+    private static func remember(refusal at: Double) { try? DB.kvSet("xcode_refused", .double(at)) }
+    static let forAgents = "Xcode's own tools are not available: the owner has not approved the studio in Xcode. Do not try them again in this run; "
+        + "build and test with apple_build and apple_test, and read files with file_read"
+
+    static func unapproved(_ text: String) -> Bool { text.contains("waiting for the user to approve") || text.contains("isn't approved") }
+
     /// Turn Xcode's approval errors into one clear sentence for the owner.
     static func explain(_ text: String) -> String {
-        if text.contains("waiting for the user to approve") || text.contains("isn't approved") {
+        if unapproved(text) {
             return "Xcode needs you to approve the studio once: click Xcode's MCP icon in the menu bar and allow \"game-studio\", then retry"
         }
         return text.cut(400)
@@ -117,7 +132,7 @@ public enum XcodeBridge {
             if !noWorkspace.contains(name) {
                 let (proj, _) = Apple.xcproject(p)
                 if proj.isEmpty { throw StudioError.value("no .xcodeproj in \(p["slug"].s)") }
-                args["workspaceIdentifier"] = J(try workspace(Files.join(root, proj)))
+                args["workspaceIdentifier"] = J(try workspace(Files.join(root, proj), agent: project != nil))
             }
         } else if !noWorkspace.contains(name) {
             throw StudioError.value("give the app")
