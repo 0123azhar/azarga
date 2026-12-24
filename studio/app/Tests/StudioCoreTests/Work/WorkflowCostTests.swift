@@ -101,6 +101,16 @@ final class WorkflowCostTests: WorkflowBase {
         }
     }
 
+    /// The prompt cuts a long criterion, and QA copies the line. Only the number still says which criterion it is.
+    func testACheckCopiedFromTheRecheckPromptFindsItsCriterion() throws {
+        let long = "A unit test shows that " + String(repeating: "every alarm keeps its own note and ", count: 6) + "nothing else changes.", acc = ["Alarm rings", long]
+        let prior: JSON = ["by_text": true, "acceptance_checks": [["criterion": J(long), "passed": true, "method": "automated", "evidence": "seen"]]]
+        let line = try XCTUnwrap(Workflow.recheckPrompt(prior, since: "def4567890", acc: acc).components(separatedBy: "\n").first { $0.contains("every alarm") })
+        let copied: JSON = ["acceptance_checks": [["criterion": J(String(line.dropFirst(2)).components(separatedBy: ": passed")[0]), "passed": true]]]
+        XCTAssertNotNil(Proof.qaCheck(copied, 1, long), line)
+        XCTAssertNil(Proof.qaCheck(copied, 0, acc[0]))
+    }
+
     func testDiffSizeCountsLinesAndFiles() throws {
         let cwd = p["workdir"].s, a = Git.head(cwd)
         try Files.write(Files.join(cwd, "x.txt"), "1\n2\n3\n")
