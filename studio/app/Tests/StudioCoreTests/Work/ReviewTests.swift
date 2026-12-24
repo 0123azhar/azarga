@@ -65,6 +65,23 @@ final class ReviewTests: WorkflowBase {
         }
     }
 
+    /// Pilot app #28 went back to its device run. The studio forgot over that which code QA had passed: a full review followed instead of a look at
+    /// two changed tests, and the mere start of the app would have proved what QA had not seen.
+    func testAStepAfterTheReviewKeepsItsVerdict() throws {
+        for (step, passed, stands) in [("acceptance_gate", true, true), ("device", true, true), ("audit", true, true), ("verify", true, true), ("qa", true, false), ("build", true, false),
+                                       ("acceptance_gate", false, false)] {
+            let w = try Projects.enqueue(slug, "feature", "Night mode \(step) \(passed)")
+            try Workflow.save(w, "", ["work_id": .int(w), "project": J(slug), "qa": ["commit": "abc", "passed": .bool(passed), "gaps_only": true], "blocked": "verification needed: AC1"])
+            try Workflow.rerun(w, from: step)
+            func verdict() throws -> String { JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", w)?["state"].str)?["qa"]["commit"].s ?? "" }
+            XCTAssertEqual(try verdict(), stands ? "abc" : "", "\(step) \(passed)")
+            guard step == "acceptance_gate" else { continue }
+            try Workflow.save(w, "", ["work_id": .int(w), "project": J(slug), "qa": ["commit": "abc", "passed": .bool(passed)], "blocked": "verification needed: AC1"])
+            XCTAssertTrue(try Workflow.reopen(w))
+            XCTAssertEqual(try verdict(), stands ? "abc" : "", "the owner tries again")
+        }
+    }
+
     /// The proof gate failed in between. What the review had found before is not forgotten over that.
     func testADoubtOutlivesFailedProof() throws {
         let no: JSON = ["qa": ["verdict": "fail", "findings": [lost]], "debug": ["files_changed": [], "fix_summary": "no change"]]

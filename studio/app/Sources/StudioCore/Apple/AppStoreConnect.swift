@@ -152,7 +152,7 @@ public final class ASCService: ReleaseService {
         let s = m["scope"], app = try ASC.appId(s["bundle_id"].s, c)
         if app.isEmpty { return nil }
         let b = try ASC.get("/v1/builds?filter%5Bapp%5D=\(app)&filter%5Bversion%5D=\(s["build"].s)&filter%5BpreReleaseVersion.version%5D=\(s["version"].s)&limit=1", c)["data"][0]
-        return b["id"].s.isEmpty ? nil : ["uploaded": true, "found": true, "build_id": b["id"], "processing": b["attributes"]["processingState"],
-                                         "version": s["version"], "build": s["build"]]
+        guard !b["id"].s.isEmpty else { return nil }
+        return ["uploaded": true, "found": true, "build_id": b["id"], "processing": b["attributes"]["processingState"], "version": s["version"], "build": s["build"]]
     }
 }

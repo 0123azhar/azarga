@@ -95,7 +95,7 @@ public enum Proof {
             let open = unseen.filter { !$0["passed"].truthy }                    // one that nobody has seen counts more than one that passed
             var qa = open.first ?? unseen.first ?? .null
             if open.count > 1 { qa["evidence"] = J(open.map { $0["evidence"].s.trimmed }.filter { !$0.isEmpty }.joined(separator: " ")) }
-            out.insert(["id": J(reportedId), "criterion": J(reported.trimmed.cut(240)), "needs": J(own ? ["real-device", "owner"] : ["real-device"]),
+            out.insert(["id": J(reportedId), "criterion": J(sentences(reported)), "needs": J(own ? ["real-device", "owner"] : ["real-device"]),
                         "why": why, "qa": qa], at: 0)
         }
         return out
@@ -130,8 +130,10 @@ public enum Proof {
                 let asked = (JSON.parse(r["detail"].s) ?? [:])["checks"].strings.map(Verification.norm)
                 if asked.isEmpty { return [cid, "reported-behavior"].contains(r["check_name"].s) }
                 if asked.contains(Verification.norm(text)) { return true }
-                let short = { (s: String) in Verification.norm(s.trimmed.cut(240)) }               // as `quickChecks` asks
-                return asked.contains(short(text)) && (r["check_name"].s == cid || criteria.filter { short($0) == short(text) }.count < 2)
+                return [{ sentences($0) }, { $0.trimmed.cut(240) }].contains { (short: (String) -> String) in        // as `quickChecks` asks, and as it asked before
+                    let mine = Verification.norm(short(text))
+                    return asked.contains(mine) && (r["check_name"].s == cid || criteria.filter { Verification.norm(short($0)) == mine }.count < 2)
+                }
             }
         }
         func cite(_ r: JSON) -> String {
@@ -174,7 +176,7 @@ public enum Proof {
             it["missing"] = J(missing)
             it["failed"] = J(failed)
             it["status"] = J(!failed.isEmpty ? "failed" : missing.isEmpty ? "proven" : "missing")
-            if q["passed"] == .bool(false), !q["evidence"].s.trimmed.isEmpty { it["qa_note"] = J(q["evidence"].s.cut(300)) }
+            if q["passed"] == .bool(false), !q["evidence"].s.trimmed.isEmpty { it["qa_note"] = J(sentences(q["evidence"].s, 300)) }
             it["qa"] = nil
             items.append(it)
         }
@@ -187,6 +189,20 @@ public enum Proof {
         ledger["failed"].arr.map { ["severity": "P1", "title": J("\($0["id"].s) failed its proof"), "detail": J("\($0["criterion"].s) — \($0["failed"].s)".cut(600)), "file": ""] }
     }
 
+    /// The whole sentences and lines that fit: a person is asked to do this, and "Expected: …" comes last. Where they are less than half of
+    /// what fits, such as a title before one long sentence, the text is cut after a word instead.
+    static func sentences(_ text: String, _ max: Int = 400) -> String {
+        let t = text.trimmed
+        guard t.count > max else { return t }
+        let head = t.prefix(max)
+        for i in head.indices.reversed() where head[i].isNewline || (".!?".contains(head[i]) && t[t.index(after: i)].isWhitespace) {
+            let whole = String(head[...i]).trimmed
+            if whole.count * 2 >= max { return whole }
+        }
+        let end = t[head.endIndex].isWhitespace ? head.endIndex : head.lastIndex(where: \.isWhitespace) ?? head.endIndex
+        return String(head[..<end]).trimmed + "…"
+    }
+
     /// All outstanding concrete checks for the owner, people-only observations first, each tied to its criterion id.
     static func quickChecks(_ ledger: JSON) -> [JSON] {
         // "owner confirms" items (only automated missing, checks passing) are answerable too, or nothing can ever clear them.
@@ -194,7 +210,7 @@ public enum Proof {
             || (ledger["checks_pass"].truthy && $0["missing"].strings.contains("automated"))) }
         let rank = { (it: JSON) -> Int in it["missing"].strings.contains("owner") ? 0 : it["missing"].strings.contains("real-device") ? 1 : 2 }
         let ranked = (0...2).flatMap { r in open.filter { rank($0) == r } }  // stable: criterion order within a rank
-        return ranked.map { ["id": $0["id"], "check": J($0["criterion"].s.trimmed.cut(240)), "how": J($0["qa_note"].s)] }
+        return ranked.map { ["id": $0["id"], "check": J(sentences($0["criterion"].s)), "how": J($0["qa_note"].s)] }
     }
 
     static func ownerAction(_ checks: [JSON], candidate: String, mac: Bool, deviceRun: JSON) -> String {
