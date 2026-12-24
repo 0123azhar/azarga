@@ -63,6 +63,45 @@ final class ProofTests: WorkflowBase {
         XCTAssertTrue(try ledger()["items"][0]["proof"]["automated"].s.hasPrefix("owner confirms"))
     }
 
+    /// Pilot app #28: a criterion of the studio's own fell away, the ones after it moved up, and QA's pass for the old AC2 proved the new AC2,
+    /// which QA had failed. The owner's answers are kept by number as well.
+    func testAVerdictStaysWithItsCriterionWhenTheNumbersMove() throws {
+        try Config.set("learn.needs.enabled", false)
+        defer { try? Config.set("learn.needs.enabled", true) }
+        let wid = try Projects.enqueue(slug, "fix", "Clear the request"), work = try XCTUnwrap(DB.work(wid))
+        let old = ["The list is sorted.", "The cause is named.", "A test failed before the fix."], new = [old[0], old[2]]
+        func check(_ text: String, _ passed: Bool) -> JSON { ["criterion": J(text), "passed": .bool(passed), "method": "automated", "evidence": "seen"] }
+        let report: JSON = ["acceptance_checks": [check("AC1: sorted, yes", true), check("AC2", true), check("AC3: \(old[2])", false)]]
+        try DB.x("INSERT INTO evidence(project,work_id,commit_sha,kind,check_name,target,result) VALUES(?,?,'c','simulator','test','simulator','pass')", slug, wid)
+        func missing(_ criteria: [String], _ report: JSON) throws -> [String] {
+            try Proof.ledger(work, criteria: criteria, report: report, candidate: "c")["items"].arr.filter { $0["status"].s != "proven" }.map { $0["criterion"].s }
+        }
+        let named: JSON = ["acceptance_checks": Proof.named(report, old)]
+        XCTAssertEqual(named["acceptance_checks"].arr.map { $0["criterion"].s }, old, "the numbers are right when the report comes in")
+        XCTAssertEqual(try missing(old, named), [old[2]])
+        XCTAssertEqual(try missing(new, named), [old[2]])
+        XCTAssertEqual(try missing(new, report), new, "a report that an earlier version saved: its numbers prove nothing")
+        XCTAssertEqual(try missing([old[0], "Something new."], named), ["Something new."], "QA never saw it")
+
+        _ = try Verification.recordOwner(work, candidate: "c", passed: true, detail: "", checks: [old[1]], checkId: "AC2")
+        XCTAssertEqual(try missing(new, named), [old[2]], "the owner answered another question")
+        _ = try Verification.recordOwner(work, candidate: "c", passed: true, detail: "", checks: [old[2]], checkId: "AC3")
+        XCTAssertEqual(try missing(new, named), [])
+    }
+
+    /// The owner is shown the first 240 characters of a criterion, and those are recorded with the answer.
+    func testAnAnswerToALongCriterionSettlesNoOther() throws {
+        let wid = try Projects.enqueue(slug, "feature", "Export"), work = try XCTUnwrap(DB.work(wid))
+        let start = "With an account that has " + String(repeating: "one more shared list and ", count: 12), long = [start + "no picture", start + "a picture"]
+        try DB.x("INSERT INTO evidence(project,work_id,commit_sha,kind,check_name,target,result) VALUES(?,?,'c','simulator','test','simulator','pass')", slug, wid)
+        func proven(_ criteria: [String]) throws -> [Bool] {
+            try Proof.ledger(work, criteria: criteria, report: [:], candidate: "c")["items"].arr.map { $0["status"].s == "proven" }
+        }
+        _ = try Verification.recordOwner(work, candidate: "c", passed: true, detail: "", checks: [long[0].cut(240)], checkId: "AC1")
+        XCTAssertEqual(try proven(long), [true, false], "nobody was asked about the second one")
+        XCTAssertEqual(try proven(["Something else.", long[0]]), [false, true], "alone, its words are enough")
+    }
+
     func testPassingProbeOnHardwareProvesTheCriterionWithoutTheOwner() throws {
         try DB.kvSet("sim_device_run", [["result": "pass", "probes": [["id": "AC1", "pass": true, "detail": "preview frames at 30 fps"]]]])
         let w = try Projects.enqueue(slug, "feature", "Camera preview", payload: camera)
@@ -332,7 +371,7 @@ final class ProofTests: WorkflowBase {
         XCTAssertEqual(Verification.inferredMethods(asked, named), [])
         let there = "An integration test verifies on a physical iPhone that the recording survives a restart."
         XCTAssertEqual(Proof.requirements(w, [there], .null)[0]["needs"].strings, ["automated", "real-device", "owner"], "this test needs the phone")
-        let qa: JSON = ["acceptance_checks": [["criterion": "AC1: a note is linked", "method": "real-device", "passed": false, "evidence": "the test uses a fake recorder"]]]
+        let qa: JSON = ["acceptance_checks": [["criterion": J(named[0]), "method": "real-device", "passed": false, "evidence": "the test uses a fake recorder"]]]
         XCTAssertEqual(Proof.requirements(w, named, qa)[0]["needs"].strings, ["automated", "real-device"])
     }
 

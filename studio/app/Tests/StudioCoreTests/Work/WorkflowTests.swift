@@ -534,6 +534,32 @@ final class WorkflowTests: WorkflowBase {
         XCTAssertFalse(AppState.runStep(w, "nonsense")["ok"].truthy)
     }
 
+    /// Pilot app #28 was linked to five items by an earlier rule, and kept their criteria for good. What it does repeat stays, also when the
+    /// earlier item is open again.
+    func testAStepThatRunsAgainDropsTheLinksThatNoLongerHold() throws {
+        let real = try Projects.enqueue(slug, "fix", "The recorded note is lost"), other = try Projects.enqueue(slug, "feature", "Dark colours")
+        let w = try Projects.enqueue(slug, "fix", "Recorded note is lost again")
+        /// Runs `step` again on an item with these links that QA has passed or not: its links, whether QA's verdict stands, and where it starts.
+        func again(_ links: [Int], passed: Bool = true, from step: String = "verify", asked: Bool = true) throws -> (links: [Int], stands: Bool, next: String) {
+            try Workflow.save(w, "acceptance_gate", ["work_id": .int(w), "project": J(slug), "repeat_of": .array(links.map { ["id": .int($0)] }),
+                                                     "qa": ["commit": "abc", "passed": .bool(passed)]])
+            try Workflow.rerun(w, from: step, asked: asked)
+            let row = try XCTUnwrap(try DB.one("SELECT next, state FROM wf WHERE work_id=?", w)), st = JSON.parse(row["state"].str) ?? [:]
+            return (st["repeat_of"].arr.map { $0["id"].int }, st["qa"]["commit"].s == "abc", row["next"].s)
+        }
+        XCTAssertEqual(try again([real, other], asked: false).links, [real, other], "the studio's own way back changes nothing")
+        XCTAssertEqual(try again([real]).links, [real])
+        XCTAssertTrue(try again([real]).stands, "the same code and the same criteria")
+        let fewer = try again([real, other], from: "device")
+        XCTAssertEqual(fewer.links, [real])
+        XCTAssertFalse(fewer.stands, "the criterion that names the earlier fixes reads differently")
+        XCTAssertEqual(fewer.next, "qa", "nothing after QA can judge it")
+        let none = try again([other], from: "device")
+        XCTAssertEqual(none.links, [])
+        XCTAssertTrue(try none.next == "device" && again([other]).stands, "what is left is what QA has passed")
+        XCTAssertFalse(try again([other], passed: false).stands, "it may have failed only a criterion that is gone")
+    }
+
     // The request was about the earlier result. An owner who approved it afterwards released a build that nobody had asked them about.
     func testAStepThatRunsAgainWithdrawsTheRequestForTheEarlierResult() throws {
         for (step, state) in [("build", "expired"), ("release", "approved")] {

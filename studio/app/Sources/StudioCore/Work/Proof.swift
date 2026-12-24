@@ -32,13 +32,23 @@ public enum Proof {
         ["Establish the root cause", "Prove the reported behavior works", "Explain why the related earlier attempt"].contains { c.hasPrefix($0) }
     }
 
-    /// QA's acceptance check for criterion `i`, matched by id ("AC2: …") or by its exact text.
-    static func qaCheck(_ report: JSON, _ i: Int, _ criterion: String) -> JSON? {
-        let want = Verification.norm(criterion), cid = id(i)
-        return report["acceptance_checks"].arr.first { c in
-            let (given, text) = split(c["criterion"].s)
-            return given == cid || Verification.norm(text) == want || Verification.norm(c["criterion"].s) == want
-        }
+    /// QA's acceptance check for a criterion, by its text. A number ("AC2: …") says nothing here: the list can have changed since.
+    static func qaCheck(_ report: JSON, _ criterion: String) -> JSON? {
+        let want = Verification.norm(criterion)
+        return report["acceptance_checks"].arr.first { [split($0["criterion"].s).1, $0["criterion"].s].map(Verification.norm).contains(want) }
+    }
+
+    /// The checks of a report that has just come in, each with the words of its criterion. QA may shorten those and give the number, which is
+    /// right as long as `criteria` is the list that QA was given. Kept by number, a verdict moved on to the criterion that got the number later.
+    static func named(_ report: JSON, _ criteria: [String]) -> JSON {
+        let byNumber = { (cid: String) in report["acceptance_checks"].arr.first { [split($0["criterion"].s).0, $0["criterion"].s.trimmed.uppercased()].contains(cid) } }
+        return .array(criteria.enumerated().compactMap { i, text in
+            (qaCheck(report, text) ?? byNumber(id(i))).map { c in
+                var c = c
+                c["criterion"] = J(text)
+                return c
+            }
+        })
     }
 
     /// What each criterion needs and which stage asked for it: [{id, criterion, needs, why, qa}].
@@ -61,7 +71,7 @@ public enum Proof {
                     }
                 }
             }
-            let q = qaCheck(report, i, c)
+            let q = qaCheck(report, c)
             if let q, q["method"].s == "real-device" || (q["method"].s == "owner" && !discipline) {
                 if why["real-device"] == nil { why["real-device"] = "QA" }
                 if q["method"].s == "owner", why["owner"] == nil { why["owner"] = "QA" }
@@ -97,25 +107,25 @@ public enum Proof {
         let tests = checks.filter { $0["check_name"].s == "test" && seenTests.insert([$0["kind"].s, $0["target"].s]).inserted }
         let checksPass = checks.first?["result"].s == "pass" && tests.allSatisfy { $0["result"].s == "pass" }
         let citations = tests.isEmpty ? Array(checks.prefix(1)) : tests
-        var hw: [String: JSON] = [:], probes: [String: JSON] = [:], owner: [String: JSON] = [:]
-        var legacyOwner: [JSON] = []
+        var hw: [String: JSON] = [:], probes: [String: JSON] = [:], owner: [JSON] = []
         for r in rows {                                          // newest first: keep the newest result per check
             switch r["kind"].s {
             case "real-device" where ["test", "build", "install+launch", "runtime", "crash"].contains(r["check_name"].s):
                 if hw[r["check_name"].s] == nil { hw[r["check_name"].s] = r }
             case "runtime": if probes[r["check_name"].s] == nil { probes[r["check_name"].s] = r }
-            case "owner-observed":
-                if r["check_name"].s == "reported-behavior" { legacyOwner.append(r) }
-                else if owner[r["check_name"].s] == nil { owner[r["check_name"].s] = r }
+            case "owner-observed": owner.append(r)
             default: break
             }
         }
         let hwFailed = hw.values.filter { $0["result"].s == "fail" }.max { $0["id"].int < $1["id"].int }
         let hwPassed = hw.values.filter { $0["result"].s == "pass" && $0["check_name"].s != "build" }.max { $0["id"].int < $1["id"].int }
         func ownerRow(_ cid: String, _ text: String) -> JSON? {
-            owner[cid] ?? legacyOwner.first { r in
-                let checks = (JSON.parse(r["detail"].s) ?? [:])["checks"].strings
-                return checks.isEmpty || checks.contains { Verification.norm($0) == Verification.norm(text) }
+            owner.first { r in                                   // by the words that the owner was asked; the number can have moved since
+                let asked = (JSON.parse(r["detail"].s) ?? [:])["checks"].strings.map(Verification.norm)
+                if asked.isEmpty { return [cid, "reported-behavior"].contains(r["check_name"].s) }
+                if asked.contains(Verification.norm(text)) { return true }
+                let short = { (s: String) in Verification.norm(s.trimmed.cut(240)) }               // as `quickChecks` asks
+                return asked.contains(short(text)) && (r["check_name"].s == cid || criteria.filter { short($0) == short(text) }.count < 2)
             }
         }
         func cite(_ r: JSON) -> String {
