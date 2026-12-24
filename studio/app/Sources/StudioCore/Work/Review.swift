@@ -45,10 +45,29 @@ extension Workflow {
     private static let shown = 160
     private static func title(_ f: JSON) -> String { Verification.norm(f["title"].s.cut(shown)) }
 
+    /// Whether an item cannot pass with this finding: a serious one or, in a fix, one that could cause the reported problem whatever its severity.
+    static func blocks(_ f: JSON, _ w: JSON) -> Bool { ["P0", "P1"].contains(f["severity"].s) || (w["kind"].s == "fix" && f["explains_report"].truthy) }
+
+    static func keepMinor(_ minor: [JSON], _ p: JSON, _ wid: Int) throws {
+        if minor.isEmpty { return }
+        try AppState.addFollowUps(p["slug"].s, wid, minor)
+        Activity.append(wid, "QA: \(minor.count) minor defect(s) saved as follow-up work (suggest_work)")
+    }
+
+    /// What an earlier review said that nobody has seen, as long as a criterion is still open: a re-check reads only the correction and does not repeat it.
+    static func unseen(_ report: JSON, _ earlier: JSON) -> [JSON] {
+        report["acceptance_checks"].arr.allSatisfy { $0["passed"].truthy } ? [] : unnamed(report, earlier["proof_gaps"].arr.filter { $0["kind"].s == "proof-gap" })
+    }
+    /// The earlier findings of which a report says nothing.
+    static func unnamed(_ report: JSON, _ earlier: [JSON]) -> [JSON] {
+        let said = Set(report["findings"].arr.map(title))
+        return earlier.filter { !said.contains(title($0)) }
+    }
+
     /// The criteria that a review without a defect leaves open although nothing about them needs a device or a person. The owner was asked to run
     /// a script twice and to look at the simulator, because the reviewer had not.
     static func undone(_ report: JSON, _ w: JSON, _ acc: [String]) -> [JSON] {
-        if report["findings"].arr.contains(where: { !["proof-gap", "fixed"].contains($0["kind"].s) && $0["scope"].s != "out-of-scope" }) { return [] }      // a repair and another look follow anyway
+        if report["findings"].arr.contains(where: { !["proof-gap", "fixed"].contains($0["kind"].s) && $0["scope"].s != "out-of-scope" && blocks($0, w) }) { return [] }      // a repair and another look follow anyway
         var report = report
         report["acceptance_checks"] = Proof.named(report, acc)
         return Proof.requirements(w, acc, report).filter { it in
@@ -77,6 +96,8 @@ extension Workflow {
         let said = Set(second["findings"].arr.map(title))
         all["findings"] = .array(second["findings"].arr + first["findings"].arr.filter { !said.contains(title($0)) })
         if !first["look"].arr.isEmpty { all["look"] = first["look"] }
+        // Failed for a defect, and not only for want of proof: a minor one that is still to be repaired.
+        if first["verdict"].s == "fail", first["findings"].arr.contains(where: { !["proof-gap", "fixed"].contains($0["kind"].s) && $0["scope"].s != "out-of-scope" }) { all["verdict"] = "fail" }
         return all
     }
     /// Ask for that second turn, in the session of the first. Without it the first report still counts: when it cannot be had (the tokens for reviews

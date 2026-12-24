@@ -84,7 +84,7 @@ final class AgentToolsTests: Base {
         XCTAssertEqual(e.call("file_edit", ["path": "App/new/b.swift", "edits": [["old": "b = 1", "new": "b = 9"], ["old": "b = 9", "new": "b = 1"]]]),
                        "OK: edited App/new/b.swift at line 1, line 1")
         XCTAssertTrue(e.call("file_edit", ["path": "App/new/b.swift"]).contains("each edit needs old and new"))
-        XCTAssertTrue(OwnerMCP().call("app_files", ["app": "demo", "action": "read", "path": "App/new/b.swift"]).contains("1\tlet b = 1"))
+        XCTAssertTrue(OwnerMCP().call("app_files", ["app": "demo", "action": "read", "path": "App/new/b.swift", "glob": "*.swift"]).contains("1\tlet b = 1"))
         XCTAssertTrue(OwnerMCP().call("app_files", ["app": "demo", "action": "write", "path": "x"]).hasPrefix("FAIL"))
         XCTAssertTrue(e.call("file_edit", ["path": "App/new/b.swift", "old": "let", "new": "var"]).contains("occurs 3 times"))
         XCTAssertTrue(e.call("file_edit", ["path": "App/new/b.swift", "old": "let", "new": "var", "all": true]).contains("(3 places)"))
@@ -132,7 +132,7 @@ final class AgentToolsTests: Base {
         XCTAssertEqual(e.call("term_read"), "OK: no sessions running")
         // ctrl-c ends a command, also one that has only just started; the session then reports its exit
         XCTAssertTrue(e.call("term_run", ["command": "echo up; sleep 30", "wait_s": 0]).hasPrefix("OK: still running as session 2"))
-        let interrupted = e.call("term_write", ["session": 2, "key": "ctrl-c", "wait_s": 10])
+        let interrupted = e.call("term_write", ["session": 2, "key": "ctrl-c"])
         XCTAssertTrue(interrupted.contains("exit 130"), interrupted)
         XCTAssertEqual(AgentTerm.key("ctrl-c"), "\u{03}")
         XCTAssertNil(AgentTerm.environment().keys.first { $0.contains("TOKEN") })

@@ -76,6 +76,7 @@ final class ReviewTests: WorkflowBase {
         XCTAssertEqual(open([check(Self.twice, true), check(Self.rings, false, "simulator")]), [])
         XCTAssertEqual(open([check(Self.twice, false, "owner", "only a person can say")]), [], "it says that it cannot")
         XCTAssertEqual(open(no, [lost]), [], "a repair comes first, and another review after it")
+        XCTAssertEqual(open(no, [["title": "Faint", "kind": "defect", "severity": "P3"]]), ["AC1"], "nobody repairs anything for this one")
         XCTAssertEqual(open(no, [["title": "No proof", "kind": "proof-gap"], ["title": "Old", "kind": "fixed"], ["title": "Else", "kind": "defect", "scope": "out-of-scope"]]), ["AC1"])
         let text = Workflow.finishPrompt(Workflow.undone(["acceptance_checks": .array(no)], w, acc), ["summary": "Looks right."])
         for part in ["Looks right.", "- AC1: \(Self.twice) [you wrote: e]", "give it the method real-device or owner"] { XCTAssertTrue(text.contains(part), text) }
@@ -195,6 +196,132 @@ final class ReviewTests: WorkflowBase {
         defer { Providers.simAsked = nil }
         XCTAssertEqual(try Workflow.qa(&st), "debug"); XCTAssertEqual(turns, 2)
         XCTAssertEqual(st["qa"]["findings"].arr.map { $0["title"].s }, ["Deletes all data"], "neither turn has said what became of it")
+    }
+
+    // MARK: minor defects
+
+    /// A feature item in front of its review, and the state it is in.
+    private func inReview(_ acc: [String], kind: String = "feature", _ earlier: JSON = [:]) throws -> (Int, JSON) {
+        let w = try Projects.enqueue(slug, kind, "A quiet screen \(randomHex(3))", payload: ["acceptance": .array(acc.map { J($0) })])
+        try DB.kvSet("sim", ["claude": ["used_pct": 10], "codex": ["used_pct": 30]])
+        _ = try? Workflow.run(w)
+        var st = try XCTUnwrap(JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", w)?["state"].str))
+        st["qa"] = earlier
+        if !earlier.obj.isEmpty { st["qa"]["commit"] = J(Git.run(p["workdir"].s, "rev-parse", "HEAD~1").trimmed); st["qa"]["head"] = st["qa"]["commit"] }      // a correction since
+        st["debug_round"] = 1; st["qa_runs"] = .null; st["proof_failure"] = .null
+        return (w, st)
+    }
+    private func says(_ verdict: String, _ findings: [JSON], _ checks: [JSON]) throws {
+        let data: JSON = ["qa": ["verdict": J(verdict), "findings": .array(findings), "acceptance_checks": .array(checks)]]
+        try DB.kvSet("sim", ["claude": ["used_pct": 10, "data": data], "codex": ["used_pct": 30, "data": data]])
+    }
+    private func finding(_ title: String, _ severity: String, _ kind: String = "defect") -> JSON { ["severity": J(severity), "title": J(title), "detail": "d", "file": "A.swift", "kind": J(kind)] }
+    private func followUps() throws -> [String] { try DB.kvGet(AppState.followUpKey(slug)).arr.map { $0["title"].s } }
+
+    /// Pilot app #26: "a message closes the open editor and the draft is gone" was a P2 in the change itself, and nobody heard of it again.
+    func testAMinorDefectIsRepairedOnceOrKept() throws {
+        let closes = finding("Message closes the editor", "P2"), all = [check(Self.twice, true)], old: JSON = ["passed": false, "findings": [finding("Crash", "P1"), closes]]
+        var (_, st) = try inReview([Self.twice])
+        try says("fail", [closes], all)
+        XCTAssertEqual(try Workflow.qa(&st), "debug", "the reviewer fails the change for it")
+        XCTAssertEqual(st["verify"]["results"].arr.map { $0["title"].s }, ["Message closes the editor"], "so the repair hears what it is about"); XCTAssertEqual(try followUps(), [])
+
+        (_, st) = try inReview([Self.twice])
+        try says("fail", [finding("Crash", "P1"), closes], all)
+        XCTAssertEqual(try Workflow.qa(&st), "debug"); XCTAssertEqual(st["qa"]["findings"].arr.map { $0["title"].s }, ["Crash", "Message closes the editor"], "a repair runs anyway")
+
+        (_, st) = try inReview([Self.twice])
+        try says("pass", [closes], all)
+        XCTAssertEqual(try Workflow.qa(&st), "acceptance_gate"); XCTAssertEqual(try followUps(), ["Follow-up: Message closes the editor"], "it holds nothing up, and it is not forgotten")
+
+        for (verdict, findings, titles) in [("fail", [finding("Crash", "P1", "fixed"), closes], ["Follow-up: Message closes the editor"]), ("fail", [finding("Crash", "P1", "fixed"), finding("Message closes the editor", "P2", "fixed")], [])] {
+            try DB.kvSet(AppState.followUpKey(slug), [])
+            (_, st) = try inReview([Self.twice], old)
+            try says(verdict, findings, all)
+            XCTAssertEqual(try Workflow.qa(&st), "acceptance_gate", "one repair is enough for a minor one"); XCTAssertEqual(try followUps(), titles)
+        }
+
+        let data: JSON = ["qa": ["verdict": "fail", "findings": [closes], "acceptance_checks": .array(all)], "debug": ["files_changed": [], "fix_summary": "no change"]]
+        try DB.kvSet("sim", ["claude": ["used_pct": 10, "data": data], "codex": ["used_pct": 30, "data": data]])
+        let w = try Projects.enqueue(slug, "feature", "A screen that its repair cannot change", payload: ["acceptance": [J(Self.twice)]])
+        XCTAssertNoThrow(try Workflow.run(w), "nobody is asked about a minor defect")
+        XCTAssertEqual(try followUps(), ["Follow-up: Message closes the editor"]); XCTAssertTrue(Activity.tail(w).contains("1 minor defect(s) saved"), Activity.tail(w))
+    }
+
+    /// A re-check has to answer for every earlier finding, and what it leaves out stays: a serious one blocks, a minor one becomes follow-up work.
+    func testARecheckLosesNoFinding() throws {
+        let crash = finding("Crash", "P1"), closes = finding("Message closes the editor", "P2"), faint = finding("Faint ring", "P3"), all = [check(Self.twice, true)]
+        func fixed(_ title: String) -> JSON { finding(title, "P1", "fixed") }
+        for (verdict, findings, next, open, kept) in [("fail", [fixed("Message closes the editor")], "qa_unresolved", ["Crash"], []),            // says nothing of the serious one
+                                                      ("pass", [fixed("Crash")], "acceptance_gate", [], ["Message closes the editor"]),            // nor of the minor one
+                                                      ("fail", [crash, fixed("Message closes the editor"), faint], "qa_unresolved", ["Crash"], ["Faint ring"])] // new, and the next one reads only what is newer
+            as [(String, [JSON], String, [String], [String])] {
+            try DB.kvSet(AppState.followUpKey(slug), [])
+            var (_, st) = try inReview([Self.twice], ["passed": false, "findings": [crash, closes]])
+            try says(verdict, findings, all)
+            XCTAssertEqual(try Workflow.qa(&st), next, J(findings).dump()); XCTAssertEqual(st["qa"]["findings"].arr.map { $0["title"].s }, open)
+            XCTAssertEqual(try followUps(), kept.map { "Follow-up: " + $0 }, J(findings).dump())
+        }
+    }
+
+    /// The second turn settles what was open and says "pass". The first one had failed the change for a minor defect: that is still to be repaired.
+    func testAPassOfTheSecondTurnSkipsNoRepair() {
+        let first: JSON = ["verdict": "fail", "findings": [finding("Faint ring", "P3")], "acceptance_checks": [check(Self.twice, false)]], w: JSON = ["kind": "feature"]
+        let second: JSON = ["verdict": "pass", "findings": [], "acceptance_checks": [check(Self.twice, true)]], undone = Workflow.undone(first, w, [Self.twice])
+        XCTAssertEqual(undone.count, 1); XCTAssertEqual(Workflow.finished(first, second, undone, [Self.twice])["verdict"].s, "fail")
+        var gap = first
+        gap["findings"] = [finding("Not run", "P3", "proof-gap")]
+        XCTAssertEqual(Workflow.finished(gap, second, undone, [Self.twice])["verdict"].s, "pass", "that was all it had to say")
+    }
+
+    /// A repair that has come to nothing: only the serious finding is the owner's, and edits that nobody has checked are no finished work.
+    func testWhatARepairLeavesOfMinorDefects() throws {
+        let closes = finding("Message closes the editor", "P2")
+        var (w, st) = try inReview([Self.twice], ["passed": false, "findings": [finding("Crash", "P1"), closes]])
+        XCTAssertNil(try Workflow.qaUnresolved(&st)); XCTAssertEqual(try followUps(), ["Follow-up: Message closes the editor"])
+        XCTAssertEqual(try DB.q("SELECT check_name FROM failures WHERE work_id=?", w).map { $0["check_name"].s }, ["QA P1: Crash"])
+
+        (w, st) = try inReview([Self.twice], ["passed": false, "findings": [closes]])
+        try OwnerEdits.begin(p, work: w)
+        try OwnerEdits.turn(p, work: w) { try Files.write(Files.join(p["workdir"].s, "App/Half.swift"), "let half = ") }
+        XCTAssertNil(try Workflow.qaUnresolved(&st), "it stops"); XCTAssertTrue(st["blocked"].s.hasPrefix("QA findings"), st["blocked"].s)
+    }
+
+    /// The owner has corrected both and asks for another try. A full review names only what still holds, so what it leaves out is gone, and so is what was kept.
+    func testAFullReviewSettlesWhatItLeavesOut() throws {
+        let closes = finding("Message closes the editor", "P2"), faint = finding("Faint ring", "P3")
+        for (again, kept) in [([], []), ([faint], ["Faint ring"])] as [([JSON], [String])] {
+            var (_, st) = try inReview([Self.twice], ["passed": false, "findings": [finding("Crash", "P1"), closes, faint]])
+            XCTAssertNil(try Workflow.qaUnresolved(&st)); XCTAssertEqual(try followUps().count, 2)
+            st["qa"]["commit"] = .null                                                              // as `reopen` leaves it
+            try says("pass", again, [check(Self.twice, true)])
+            XCTAssertEqual(try Workflow.qa(&st), "acceptance_gate"); XCTAssertEqual(try followUps(), kept.map { "Follow-up: " + $0 })
+        }
+        var (_, st) = try inReview([Self.twice], ["passed": false, "findings": [finding("Crash", "P1"), closes]])
+        XCTAssertNil(try Workflow.qaUnresolved(&st))
+        try says("pass", [finding("Crash", "P1", "fixed"), finding("Message closes the editor", "P2", "fixed")], [check(Self.twice, true)])
+        XCTAssertEqual(try Workflow.qa(&st), "acceptance_gate"); XCTAssertEqual(try followUps(), ["Follow-up: Faint ring"], "a re-check says so")
+    }
+
+    func testMinorFollowUpsPushOutNoSeriousOne() throws {
+        try AppState.addFollowUps(slug, 1, [finding("Data loss", "P1")])
+        for n in 1...25 { try AppState.addFollowUps(slug, 2, [finding("Polish \(n)", "P3")]) }
+        let kept = try followUps()
+        XCTAssertEqual(kept.count, 20); XCTAssertEqual(kept.first, "Follow-up: Polish 25"); XCTAssertEqual(kept.last, "Follow-up: Data loss"); XCTAssertFalse(kept.contains("Follow-up: Polish 6"))
+    }
+
+    /// The start of the app is no proof of what the reviewer has not seen, whatever else it reports, and after a repair as before.
+    func testAMinorDefectHidesNoMissingProof() throws {
+        let gap = finding("Nobody has heard it ring", "P2", "proof-gap"), open = [check(Self.rings, false, "real-device", "needs an iPhone")]
+        for (earlier, findings) in [([:], [gap]), ([:], [gap, finding("Faint ring", "P3")]),
+                                    (["passed": false, "findings": [finding("Crash", "P1")], "proof_gaps": [gap]], [finding("Crash", "P1", "fixed")])] as [(JSON, [JSON])] {
+            var (_, st) = try inReview([Self.rings], earlier)
+            try says("pass", findings, open)
+            XCTAssertEqual(try Workflow.qa(&st), "acceptance_gate"); XCTAssertTrue(st["qa"]["gaps_only"].truthy, J(findings).dump()); XCTAssertEqual(st["qa"]["proof_gaps"].arr.first?["title"].s, "Nobody has heard it ring")
+        }
+        var (_, st) = try inReview([Self.rings], ["passed": false, "findings": [finding("Crash", "P1")], "proof_gaps": [gap]])
+        try says("pass", [finding("Crash", "P1", "fixed")], [check(Self.rings, true, "real-device", "heard it")])
+        XCTAssertEqual(try Workflow.qa(&st), "acceptance_gate"); XCTAssertFalse(st["qa"]["gaps_only"].truthy, "everything is seen by now")
     }
 
     /// A restart, or a limit, between the two turns: the first one's session goes on, and somebody else hears what the review is about.

@@ -206,6 +206,14 @@ public final class MCPServer {
     /// The arguments a tool sees: integers clamped into their declared range, non-finite numbers and over-long text refused.
     static func bounded(_ t: Tool, _ args: JSON) throws -> JSON { try ToolDispatch.bounded(t, args) }
 
+    /// A name that the tool does not have is a mistake of the caller's. Ignored, a file was read from its start instead of at `start_line`, and work
+    /// was queued without its `instructions`. A tool without arguments loses nothing, and a connected app checks its own.
+    static func known(_ t: Tool, _ args: JSON) throws {
+        let names = t.params.map(\.name), odd = args.obj.filter { !$0.value.isNull && !names.contains($0.key) }.keys.sorted()
+        if names.isEmpty || odd.isEmpty || Guide.bridges.keys.contains(where: { t.name.hasPrefix($0) }) { return }
+        throw StudioError.value("unknown argument\(odd.count > 1 ? "s" : "") \(odd.map { "'\($0)'" }.joined(separator: ", ")); it takes \(names.joined(separator: ", "))")
+    }
+
     public let role: String, project: String, workId: Int?, actor: String
     let root: String
     public let write: [String]
@@ -545,11 +553,18 @@ public final class MCPServer {
         return head + AgentFiles.tools(workspace) + [picture] + AgentTerm.tools { [unowned self] in terminal } + Wiring.web.tools + tail
     }
 
+    /// The same for a tool that stands for several: each gets only those of its arguments that it has.
+    func forward(_ name: String, _ args: JSON) -> String {
+        let names = tools.first { $0.name == name }?.params.map(\.name) ?? []
+        return call(name, .object(args.obj.filter { names.contains($0.key) }))
+    }
+
     /// Run one tool. Tool errors are reported in the text, never thrown; every call is audited.
     public func call(_ name: String, _ args: JSON = [:]) -> String {
         guard let t = tools.first(where: { $0.name == name }) else { return MCPServer.fmt(false, "unknown tool \(name) for role \(role)") }
         let out: String
         do {
+            try MCPServer.known(t, args)
             out = try ToolRegistry.invoke(t, args)              // missing argument, then MCPServer.bounded, then the tool
         } catch {
             out = MCPServer.fmt(false, "\(name): \("\(error)".cut(300))")

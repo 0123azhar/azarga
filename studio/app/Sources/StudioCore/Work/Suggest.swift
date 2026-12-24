@@ -165,8 +165,8 @@ extension AppState {
 
     static func followUpKey(_ slug: String) -> String { "qa_followups.\(slug)" }
 
-    /// Save QA findings that were outside their change as follow-up suggestions for the app: newest 20 kept; one is no longer
-    /// offered once any work item has its title.
+    /// Save QA findings that were outside their change, or minor, as follow-up suggestions for the app: 20 are kept, and of the least serious ones
+    /// the oldest goes first; one is no longer offered once any work item has its title.
     static func addFollowUps(_ slug: String, _ work: Int, _ findings: [JSON]) throws {
         try DB.kvChange(followUpKey(slug)) { stored in
             var list = stored.arr
@@ -175,7 +175,10 @@ extension AppState {
                 list.removeAll { $0["title"].s.lowercased() == title.lowercased() }
                 list.insert(["title": J(title), "severity": f["severity"], "detail": J(f["detail"].s.cut(500)), "file": f["file"], "work": .int(work), "work_kind": J(f["work_kind"].str ?? "fix")], at: 0)
             }
-            stored = .array(Array(list.prefix(20)))
+            while list.count > 20, let least = list.map({ $0["severity"].s.isEmpty ? "P9" : $0["severity"].s }).max() {
+                list.remove(at: list.lastIndex { $0["severity"].s == least || $0["severity"].s.isEmpty && least == "P9" } ?? list.count - 1)
+            }
+            stored = .array(list)
         }
     }
 

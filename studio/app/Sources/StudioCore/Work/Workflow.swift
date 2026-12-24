@@ -525,17 +525,20 @@ public enum Workflow {
         // fix whatever its severity (work 22's P2 "legacy notification never cleared" was the real cause, and was dropped).
         // Out-of-scope findings never fail the item: they are saved as follow-up work that suggest_work offers (work 23's QA
         // round 105 reviewed beyond its diff). A defect that could cause the reported problem is always in scope.
+        // A minor defect in the change goes along with the first repair, or is what that is for when the reviewer fails the change only for it. After
+        // that it holds nothing up and becomes follow-up work, too (work 26's "a message closes the open editor" was never heard of again).
         // A re-check names the earlier findings that are gone, too: they are no open findings (the second repair of work 29 got one to fix).
         let all = data["findings"].arr.filter { $0["kind"].s != "fixed" }, gone = data["findings"].arr.count - all.count
         if gone > 0 { Activity.append(wid, "QA: \(gone) earlier finding(s) fixed") }
-        let left = first.0["verdict"].s == "pass" ? [] : unanswered(first.0["findings"].arr, earlier)       // a second turn is not asked about these
+        let left = first.0["verdict"].s == "pass" ? [] : unanswered(first.0["findings"].arr, earlier).filter { blocks($0, w) }       // a second turn is not asked about these
         let outOfScope = all.filter { $0["scope"].s == "out-of-scope" && $0["kind"].s != "proof-gap" && !(fixing && $0["explains_report"].truthy) }
         if !outOfScope.isEmpty {
             try AppState.addFollowUps(p["slug"].s, wid, outOfScope)
             Activity.append(wid, "QA: \(outOfScope.count) out-of-scope finding(s) saved as follow-up work (suggest_work)")
         }
         let inScope = all.filter { !outOfScope.contains($0) }
-        let defects = inScope.filter { $0["kind"].s != "proof-gap" }
+        let defects = inScope.filter { $0["kind"].s != "proof-gap" }, minor = defects.filter { !blocks($0, w) }
+        let gaps = inScope.filter { $0["kind"].s == "proof-gap" } + (pick.recheck ? unseen(data, s["qa"]) : [])
         let gapsOnly = defects.isEmpty && !inScope.isEmpty
         // Binding: when every finding is a proof gap QA judged the code correct, so its unpassed acceptance checks are the same
         // gaps; the proof gate makes the free device run for them and gives the owner the rest, with no debug or verify step.
@@ -553,17 +556,20 @@ public enum Workflow {
             let missed = Look.missed(data)
             if missed.isEmpty { try AppState.dropFollowUp(p["slug"].s, Look.later(wid)) } else { try AppState.addFollowUps(p["slug"].s, wid, [Look.followUp(wid, missed)]) }
         }
-        let blocking = plain + left + (gapsOnly ? [] : defects.filter { ["P0", "P1"].contains($0["severity"].s) || (fixing && $0["explains_report"].truthy) }
-            + accFindings.filter { f in !accGaps.contains(f) })
-        let passed = (data["verdict"].s == "pass" || (defects.isEmpty && (!all.isEmpty || gone > 0 || awaitingObservation))) && blocking.isEmpty
-        let titles = { (f: [JSON]) in Set(f.map { Verification.norm($0["title"].s) }) }
+        var blocking = plain + left + (gapsOnly ? [] : defects.filter { blocks($0, w) } + accFindings.filter { f in !accGaps.contains(f) })
+        if !pick.recheck, data["verdict"].s != "pass" || !blocking.isEmpty { blocking += minor }
+        let passed = blocking.isEmpty && (data["verdict"].s == "pass" || !all.isEmpty || gone > 0 || awaitingObservation)
+        let silent = unnamed(data, earlier)                      // a full review names only what still holds, a re-check has to answer for each
+        for f in data["findings"].arr.filter({ $0["kind"].s == "fixed" }) + (pick.recheck ? [] : silent) { try AppState.dropFollowUp(p["slug"].s, f["title"].s) }
+        try keepMinor((passed || pick.recheck ? minor : []) + (pick.recheck ? silent.filter { !blocks($0, w) } : []), p, wid)
+        let titles = { (f: [JSON]) in Set(f.filter { blocks($0, w) }.map { Verification.norm($0["title"].s) }) }
         let repeated = !passed && s["qa"]["passed"] == .bool(false) && s["qa"]["commit"].s != candidate && !blocking.isEmpty
             && titles(blocking) == titles(s["qa"]["findings"].arr)
         try Experts.outcome(r["id"].optInt, "verified", passed ? "pass" : "fail")
         s["qa"] = ["passed": .bool(passed), "provider": r["provider"], "findings": .array(blocking), "acceptance_checks": data["acceptance_checks"],
-                   "proof_gaps": .array(inScope.filter { $0["kind"].s == "proof-gap" } + accGaps), "follow_ups": .array(outOfScope),
+                   "proof_gaps": .array(gaps + accGaps), "follow_ups": .array(outOfScope),
                    "look": looks ? data["look"] : s["qa"]["look"],
-                   "gaps_only": .bool(gapsOnly), "commit": J(candidate), "head": J(qaHead), "cause": J(cause), "recheck": .bool(pick.recheck),
+                   "gaps_only": .bool(!gaps.isEmpty && !defects.contains { blocks($0, w) }), "commit": J(candidate), "head": J(qaHead), "cause": J(cause), "recheck": .bool(pick.recheck),
                    "doubts": .array(changed ? [] : open)]        // the same code again: the owner has the last word on what an earlier review found in it
         s["verify"] = ["ok": .bool(passed), "results": .array(blocking)]
         if passed { Lessons.confirm(&s, p["slug"].s, "qa") }
@@ -750,8 +756,15 @@ public enum Workflow {
     /// QA findings that debugging cannot fix (device, store or business checks only the owner can do) become open failure
     /// records. A product still gets a reviewable package whose manifest lists them as unresolved; other kinds stop as blocked.
     static func qaUnresolved(_ s: inout JSON) throws -> String? {
-        let (w, p) = try ctx(s), wid = s["work_id"].int
-        let ids = try Array(Set(s["qa"]["findings"].arr.map { f in
+        let (w, p) = try ctx(s), wid = s["work_id"].int, found = s["qa"]["findings"].arr, serious = found.filter { blocks($0, w) }
+        let settled = try serious.isEmpty && !found.isEmpty && !pending(p, s)            // edits that nobody has checked are the owner's to look at
+        if settled || !serious.isEmpty { try keepMinor(found.filter { !blocks($0, w) }, p, wid) }
+        if settled {                                             // a repair has changed nothing about a minor defect: nobody has to be asked for that
+            s["qa"]["findings"] = []; s["qa"]["passed"] = true
+            s["verify"] = ["ok": true, "results": []]
+            return "acceptance_gate"
+        }
+        let ids = try Array(Set((serious.isEmpty ? found : serious).map { f in
             try Scheduler.recordFailure(p["slug"].s, wid, "QA \(f["severity"].s): \(f["title"].s)", f["detail"].s,
                                         attempts: J(["debug rounds: \(s["debug_round"].int)"]).dump(), verification: "independent QA", next: "owner check or decision")
         })).sorted()

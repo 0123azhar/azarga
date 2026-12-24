@@ -32,7 +32,12 @@ final class MCPTests: Base {
         XCTAssertTrue(qa.call("ui_tap", ["label": "Save"]).contains("ui_launch first"))
         XCTAssertTrue(qa.call("ui_launch", ["platform": "windows"]).hasPrefix("FAIL"))
         XCTAssertTrue(qa.call("ui_quit").contains("nothing was running"))
-        XCTAssertTrue(OwnerMCP().call("app_ui", ["app": "demo", "action": "view"]).contains("no app running"))
+        for more in [[:], ["platform": "macos", "text": "x"]] as [JSON] {                         // app_ui has them for other actions
+            var args = more
+            args["app"] = "demo"; args["action"] = "view"
+            XCTAssertTrue(OwnerMCP().call("app_ui", args).contains("no app running"), more.dump())
+        }
+        XCTAssertTrue(OwnerMCP().call("app_ui", ["app": "demo", "action": "view", "element": 3]).contains("unknown argument 'element'"))
         let r = qa.handle(["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "ui_view"]])!
         XCTAssertEqual(r["result"]["content"].arr.count, 1)                        // no screenshot without an app
     }
