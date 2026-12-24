@@ -53,6 +53,9 @@ public enum Apple {
          "The device is not reachable. Reconnect it (cable or same Wi-Fi), unlock it, then resume."),
     ]
     static let errorRx = Rx("error:|\\*\\* .* FAILED \\*\\*|Testing failed|failed -|XCTAssert|Expectation failed|Fatal error|Assertion failure|xcodebuild: error")
+    /// What looks like an error and is none: a line that the running app logs, unless it says why the app ended, and the code that the compiler
+    /// quotes below each error, with the same message once more.
+    static let quotedRx = Rx("^\\d{4}-\\d\\d-\\d\\d [\\d:.+-]+ .+\\[\\d+:\\d+\\] (?!.*(Fatal error|Assertion failure))|^\\d*\\s*\\|")
 
     static func sh(_ args: [String], timeout: Double = 1800, cwd: String? = nil) -> (Int32, String) {
         let r = Sh.run(args, cwd: cwd, timeout: timeout)
@@ -228,7 +231,7 @@ public enum Apple {
         var seen = Set<String>(), out: [String] = []
         for line in log.lines {
             let s = line.trimmed
-            if errorRx.test(s), !seen.contains(s) {
+            if errorRx.test(s), !quotedRx.test(s), !seen.contains(s) {
                 seen.insert(s)
                 out.append(s.cut(300))
                 if out.count >= cap { break }

@@ -37,6 +37,23 @@ final class ProofTests: WorkflowBase {
         }
     }
 
+    /// Macs log "Unable to get remoteObjectProxy, error: …" in nearly every test run. An agent was told to repair that, and it took the place of
+    /// the real error in the summary. The compiler also repeats each error below the line of code it is about.
+    func testWhatARunningAppLogsIsNoError() {
+        let log = """
+        2026-11-17 18:25:06.153090+0800 Sample[25576:3318775] [Connection] Unable to get remoteObjectProxy, error: Error Domain=NSCocoaErrorDomain Code=4097
+        /a/App/View.swift:12:5: error: cannot find 'x' in scope
+        12 |     x.reload(error: nil)
+           |     `- error: cannot find 'x' in scope
+        2026-11-17 18:25:07.000000+0800 Sample[25576:3318775] Fatal error: Index out of range
+        /a/Tests/T.swift:9: error: -[T testA] : XCTAssertEqual failed: ("1") is not equal to ("2")
+        ** TEST FAILED **
+        """
+let found = Apple.errorsOf(log), ends = ["cannot find 'x' in scope", "Fatal error: Index out of range", "is not equal to (\"2\")", "** TEST FAILED **"]
+        XCTAssertEqual(found.count, ends.count, found.joined(separator: "\n"))
+        for (line, end) in zip(found, ends) { XCTAssertTrue(line.hasSuffix(end), line) }
+    }
+
     /// Pilot app #28 asked its owner to "prove the reported behavior works; do not merely hide an error, swallow a failure …".
     func testTheOwnerIsAskedInTheWordsOfTheReport() throws {
         try Config.set("learn.needs.enabled", false)
