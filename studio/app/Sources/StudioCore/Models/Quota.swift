@@ -252,7 +252,8 @@ public enum Quota {
     static func codexAfterRun() throws -> JSON? {
         let r = DirectUsage.read("codex", auto: true)
         if r.why == nil { return r.snap }
-        return try fallback("codex", r.why!, force: false) == "fallback" ? try readCodex() : nil
+        guard try fallback("codex", r.why!, force: false) == "fallback" else { return nil }
+        return try readCodex()
     }
 
     public static let fallbackModes = ["ask", "always", "never"]

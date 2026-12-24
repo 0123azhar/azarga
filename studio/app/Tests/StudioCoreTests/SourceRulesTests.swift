@@ -40,6 +40,13 @@ enum SourceRules {
         }
     }
 
+    /// JSON has a null of its own that `nil` also stands for: in `c ? nil : x` with a JSON x, `nil` is that null, and the result is never missing.
+    static func nullViolations(file: String, _ source: String) -> [String] {
+        functions(source).filter { $0.body[0].contains("-> JSON?") }.flatMap { f in
+            f.body.enumerated().compactMap { n, line in match("(?:\\breturn\\b|\\{)[^(]*(?:\\([^()]*\\)[^(]*)*(\\?\\s*nil\\s*:|\\?[^?:]+:\\s*nil\\b)", line).isEmpty ? nil : "\(file):\(f.line + n) \(f.name)" }
+        }
+    }
+
     static func storedStateViolations(file: String, _ source: String) -> [String] {
         let key = "((?:[^(),]|\\([^()]*\\))+)"
         return functions(source).flatMap { f -> [String] in
@@ -72,6 +79,23 @@ final class SourceRulesTests: XCTestCase {
         XCTAssertEqual(found.filter { v in !SourceRules.reviewed.keys.contains { v.hasSuffix(" " + $0) } }, [],
                        "use DB.kvChange, or add the function to SourceRules.reviewed with the reason")
         for known in SourceRules.reviewed.keys.sorted() { XCTAssertTrue(found.contains { $0.hasSuffix(" " + known) }, "\(known) is no longer needed") }
+    }
+
+    func testAMissingValueIsNoNull() throws {
+        XCTAssertEqual(try sources().flatMap { SourceRules.nullViolations(file: $0.path, $0.text) }, [], "write `guard … else { return nil }`")
+        let source = """
+        func a() -> JSON? { load().flatMap { old($0) ? nil : $0 } }
+        func b() -> JSON? {
+            return ready ? value : nil
+        }
+        func c() -> JSON? { guard ready else { return nil }; return value ?? other }
+        func d() -> String? { ready ? "x" : nil }
+        func e() -> JSON? {
+            try mark(until == 0 ? nil : until)
+            return value
+        }
+        """
+        XCTAssertEqual(SourceRules.nullViolations(file: "X.swift", source), ["X.swift:1 a", "X.swift:3 b"])
     }
 
     func testSourcesAreSmallFilesInFeatureFolders() throws {

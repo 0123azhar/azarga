@@ -167,10 +167,11 @@ public final class MCPServer {
     /// The device a selector names: exact name or UDID first, then model ("iPhone 13 Pro"), then the only available device when empty.
     static func pickDevice(_ devs: [JSON], _ sel: String) -> JSON? {
         let k = sel.trimmed.lowercased()
-        if k.isEmpty { let up = devs.filter { $0["available"].truthy }; return up.count == 1 ? .some(up[0]) : nil }        // `? up[0] : nil` would be an empty JSON
+        if k.isEmpty { let up = devs.filter { $0["available"].truthy }; guard up.count == 1 else { return nil }; return up[0] }
         if let d = devs.first(where: { [$0["name"].s, $0["udid"].s, $0["core_id"].s].contains { $0.lowercased() == k } }) { return d }
         let byModel = devs.filter { $0["model"].s.lowercased() == k }
-        return byModel.count == 1 ? .some(byModel[0]) : nil
+        guard byModel.count == 1 else { return nil }
+        return byModel[0]
     }
 
     /// The recorded device attempt as {result, summary, blocker, ts}, or nil. Older entries were a bare result string: their
@@ -485,7 +486,8 @@ public final class MCPServer {
                  params: [i("id", anyInt), s("label", required: false), i("x", coord), i("y", coord)]) { [unowned self] a in
                 try uiLook(try UIDrive.tap(project, id: a["id"].optInt, label: a["label"].s, x: a["x"].optInt, y: a["y"].optInt), "")
             },
-            Tool(name: "ui_type", desc: "Type text (at most 1000 characters), optionally into an element (id or label) first. Returns the new screen.",
+            Tool(name: "ui_type", desc: "Type text (at most 1000 characters), optionally into an element (id or label) first. In a simulator a picker wheel "
+                 + "takes the value that it shall show, and a slider a number from 0 to 100. Returns the new screen.",
                  params: [s("text"), i("id", anyInt), s("label", required: false)]) { [unowned self] a in
                 try uiLook(try UIDrive.type(project, a["text"].s, id: a["id"].optInt, label: a["label"].s), "")
             },

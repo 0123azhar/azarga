@@ -335,7 +335,7 @@ public enum Apple {
                 + (team.isEmpty ? [] : ["DEVELOPMENT_TEAM=\(team)"])
             (kind, target, os, sdk, devName) = ("real-device", "\(d["type"].s) (\(d["model"].s))", d["os"].s, tc["sdks"]["iphoneos"].s, d["name"].s)
         case "ios-sim":
-            try SimulatorDisplay.restore(d["udid"].s)
+            if action == "test" { try SimulatorDisplay.prepare(d["udid"].s) } else { try SimulatorDisplay.restore(d["udid"].s) }
             args += ["-destination", "platform=iOS Simulator,id=\(d["udid"].s)"]
             (kind, target, os, sdk, devName) = ("simulator", "Simulator \(d["name"].s)", d["runtime"].s, tc["sdks"]["iphonesimulator"].s, d["name"].s)
         default: throw StudioError.value("unknown platform \(platform)")

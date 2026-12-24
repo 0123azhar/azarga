@@ -652,7 +652,7 @@
             "openWorldHint": false,
             "readOnlyHint": false
           },
-          "description": "Type text (at most 1000 characters), optionally into an element (id or label) first. Returns the new screen.",
+          "description": "Type text (at most 1000 characters), optionally into an element (id or label) first. In a simulator a picker wheel takes the value that it shall show, and a slider a number from 0 to 100. Returns the new screen.",
           "inputSchema": {
             "properties": {
               "id": {

@@ -43,11 +43,15 @@ public enum Privacy {
     }
 
     // ---------------------------------------------------------------- session + stop
+    /// Why no app may be operated right now, or nil: the owner pressed Stop.
+    static func stopped() -> String? {
+        guard let until = Double(Files.read(stopPath)?.trimmed ?? ""), now() < until else { return nil }
+        return "the owner stopped screen access; do not retry before \(fmtTime(until, "HH:mm"))"
+    }
+
     /// Why the screen may not be used right now, or nil: the owner pressed Stop, or a protected app is open.
     public static func blocked() -> String? {
-        if let until = Double(Files.read(stopPath)?.trimmed ?? ""), now() < until {
-            return "the owner stopped screen access; do not retry before \(fmtTime(until, "HH:mm"))"
-        }
+        if let why = stopped() { return why }
         let protected = Set(Config.get("privacy.protected_apps").strings)
         let open = onScreenApps().filter { protected.contains($0.id) }.map(\.name)
         if !open.isEmpty {

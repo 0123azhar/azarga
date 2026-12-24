@@ -415,7 +415,7 @@ public enum Projects {
         let families = p["platforms"].strings.map(Projects.family)
         let platform = families.contains("macos") ? "macos" : families.contains(where: { ["ios", "ipados"].contains($0) }) ? "ios-sim" : ""
         guard !platform.isEmpty else { throw StudioError.value("this app has no macOS, iOS, or iPadOS target to preview") }
-        let r = try UIDrive.launch(slug, nil, platform)
+        let r = try UIDrive.launch(slug, nil, platform, window: true)
         return ["ok": .bool(r["result"].s == "pass"), "message": J(r["result"].s == "pass" ? "Rebuilt and relaunched \(p["name"].s)." : "Could not relaunch \(p["name"].s): \(r["summary"].s)")]
     }
 

@@ -33,6 +33,19 @@ enum SimulatorDisplay {
         return try seen.get()
     }
 
+    /// The commands after which apps in this simulator tell what is on their screen. A new simulator has this off, and Apple's test tool switches it
+    /// off at the end of a UI test: an app's own tests that read its screen then find nothing on it.
+    static func readable(_ udid: String) -> [[String]] {
+        ["ApplicationAccessibilityEnabled", "AccessibilityEnabled"].map { ["xcrun", "simctl", "spawn", udid, "defaults", "write", "com.apple.Accessibility", $0, "-bool", "true"] }
+    }
+
+    /// Make a simulator ready for the tests of an app: nothing else runs in it, and it looks the same each time.
+    static func prepare(_ udid: String) throws {
+        SimulatorDriver.stop(udid)                                         // two test runs in one simulator disturb each other
+        try restore(udid)
+        for c in readable(udid) { _ = sh(c) }
+    }
+
     /// Give the simulator its own settings back, if a look has changed them.
     static func restore(_ udid: String) throws {
         let own = try DB.kvGet(key(udid)).obj

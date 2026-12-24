@@ -101,13 +101,14 @@ final class LockedScreenTests: Base {
 
 /// Dark mode and the largest text size, which every screen is judged in, could not be shown at all.
 final class ShownAsTests: Base {
-    private var set: [String: String] = [:], calls: [[String]] = [], broken = false
+    private var set: [String: String] = [:], calls: [[String]] = [], written: [String] = [], broken = false
 
     override func setUpWithError() throws {
         try super.setUpWithError()
         addTeardownBlock { [was = SimulatorDisplay.sh] in SimulatorDisplay.sh = was }
         SimulatorDisplay.sh = { [unowned self] a in
             calls.append(a)
+            if Array(a.prefix(7)) == ["xcrun", "simctl", "spawn", "U", "defaults", "write", "com.apple.Accessibility"], Array(a.suffix(2)) == ["-bool", "true"] { written.append(a[7]); return (0, "") }
             XCTAssertEqual(Array(a.prefix(4)), ["xcrun", "simctl", "ui", "U"])
             if broken { return (1, "Unable to boot") }
             if a.count == 6 { set[a[4]] = a[5]; return (0, "") }
@@ -146,6 +147,17 @@ final class ShownAsTests: Base {
         broken = false
         try shown(appearance: "dark") { XCTAssertEqual(self.set["content_size"], "small") }
         XCTAssertEqual(set, ["appearance": "light", "content_size": "small"])
+    }
+
+    /// A screen test of an app found "0 labels" on every simulator that nobody had looked into yet.
+    func testAnAppsTestsFindTheSimulatorReadable() throws {
+        set = ["appearance": "light", "content_size": "small"]
+        XCTAssertThrowsError(try shown(textSize: "largest") { self.broken = true })
+        broken = false
+        calls = []
+        try SimulatorDisplay.prepare("U")
+        XCTAssertEqual(set["content_size"], "small", "what a stopped look left")
+        XCTAssertEqual(written, ["ApplicationAccessibilityEnabled", "AccessibilityEnabled"])
     }
 
     func testAPlainLookAsksTheSimulatorNothing() throws {
