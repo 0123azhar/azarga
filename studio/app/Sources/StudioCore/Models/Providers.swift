@@ -131,6 +131,8 @@ public enum Providers {
 
     /// Test hook: how retry waits are slept (seconds).
     static var retrySleep: (Double) -> Void = { usleep(useconds_t(min($0, 600) * 1_000_000)) }
+    /// Test hook: what a simulated agent is asked.
+    static var simAsked: ((RunSpec) -> Void)?
 }
 
 extension Providers {
@@ -172,7 +174,7 @@ extension CodexBackend { public init(name: String = "codex") { self.init(name: n
 extension GeminiBackend { public init(name: String = "gemini") { self.init(name: name, host: Wiring.backendHost) } }
 extension RetryingBackend { init(_ inner: Provider) { self.init(inner, host: Wiring.backendHost) } }
 extension SimBackend {
-    public init(name: String) { self.init(name: name, host: Wiring.backendHost, store: Wiring.store, shape: { Providers.simShape($0, &$1) }) }
+    public init(name: String) { self.init(name: name, host: Wiring.backendHost, store: Wiring.store, shape: { Providers.simAsked?($0); Providers.simShape($0, &$1) }) }
 }
 
 /// What the backends read from the studio: Config, Connections, the work table, the activity log, Quota and the `Providers` test hooks.

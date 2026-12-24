@@ -155,6 +155,10 @@ final class WorkflowCostTests: WorkflowBase {
         XCTAssertThrowsError(try Experts.checkBudget(row, w, "qa", 1, continuing: false), "a full review after the item was reopened")
         try spent(w, "qa:1", 300)
         XCTAssertThrowsError(try Experts.checkBudget(row, w, "qa", 2, continuing: false, recheck: true), "900 of 1,000 are spent")
+        for key in ["qa:1+", "qa:0+.12"] { try spent(w, key, 5) }                                  // a review that went on is no cheap review
+        for n in 6...9 { try spent(old, "qa:\(n)+", 5) }
+        XCTAssertEqual(try Experts.usualReview(slug, recheck: true), 300)
+        XCTAssertThrowsError(try Experts.checkBudget(row, w, "qa", 2, continuing: false, recheck: true), "910 of 1,000, and a review costs 300")
     }
 
     /// The same item, a day later: its criteria read differently, so it had to be reviewed in full again, and stopped at once.

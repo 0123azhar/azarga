@@ -61,6 +61,156 @@ final class ReviewTests: WorkflowBase {
         XCTAssertEqual(Workflow.unanswered([f("x", "fixed")], []), [])
     }
 
+    static let twice = "A script draws every icon file, and running it again gives the same images.", rings = "A system alarm rings at the set time on an iPhone"
+    private func check(_ c: String, _ passed: Bool, _ method: String = "artifact", _ evidence: String = "e") -> JSON {
+        ["criterion": J(c), "method": J(method), "passed": .bool(passed), "evidence": J(evidence)]
+    }
+
+    /// Pilot app #30: "I did not run the script twice", "I did not open the Home Screen", and the owner was asked to do both.
+    func testWhatAReviewLeavesOpenAndCouldSettleItself() {
+        let acc = [Self.twice, Self.rings], w: JSON = ["kind": "feature", "title": "An app icon"]
+        func open(_ checks: [JSON], _ findings: [JSON] = []) -> [String] { Workflow.undone(["acceptance_checks": .array(checks), "findings": .array(findings)], w, acc).map { $0["id"].s } }
+        let no = [check(Self.twice, false), check(Self.rings, false, "simulator")]
+        XCTAssertEqual(open(no), ["AC1"], "a real iPhone is not for it")
+        XCTAssertEqual(open([check(Self.rings, true, "real-device")]), ["AC1"], "left out altogether")
+        XCTAssertEqual(open([check(Self.twice, true), check(Self.rings, false, "simulator")]), [])
+        XCTAssertEqual(open([check(Self.twice, false, "owner", "only a person can say")]), [], "it says that it cannot")
+        XCTAssertEqual(open(no, [lost]), [], "a repair comes first, and another review after it")
+        XCTAssertEqual(open(no, [["title": "No proof", "kind": "proof-gap"], ["title": "Old", "kind": "fixed"], ["title": "Else", "kind": "defect", "scope": "out-of-scope"]]), ["AC1"])
+        let text = Workflow.finishPrompt(Workflow.undone(["acceptance_checks": .array(no)], w, acc), ["summary": "Looks right."])
+        for part in ["Looks right.", "- AC1: \(Self.twice) [you wrote: e]", "give it the method real-device or owner"] { XCTAssertTrue(text.contains(part), text) }
+
+        let first: JSON = ["verdict": "fail", "acceptance_checks": .array(no), "look": [["mark": "craft"]],
+                           "findings": [["title": "No proof", "kind": "proof-gap"], ["title": "Old", "kind": "fixed"]]]
+        let second: JSON = ["verdict": "pass", "acceptance_checks": [check(Self.twice, true, "automated", "same sums"), check(Self.rings, true, "simulator", "looks fine")], "findings": [], "look": []]
+        let all = Workflow.finished(first, second, Workflow.undone(first, w, acc), acc)
+        XCTAssertEqual(all["acceptance_checks"].arr.map { $0["evidence"].s }, ["same sums", "e"], "only what was open gets a new answer")
+        XCTAssertEqual(all["verdict"].s, "pass"); XCTAssertEqual(all["look"].arr.count, 1)
+        XCTAssertFalse(text.contains("fixed when nothing of it is open any more"), "there was no finding to answer")
+        XCTAssertTrue(Workflow.finishPrompt([], first).contains("fixed when nothing of it is open any more, otherwise proof-gap with what is still missing.\n-  No proof [proof-gap]\n"), Workflow.finishPrompt([], first))
+
+        // A finding without an answer stands: without "needs a real iPhone" the start of the app counted as the proof that an alarm rings.
+        XCTAssertEqual(all["findings"].arr.map { $0["title"].s }, ["No proof", "Old"])
+        var answered = second
+        answered["findings"] = [["title": "No proof", "kind": "fixed"], ["title": "Crash", "kind": "defect"]]
+        let settled = Workflow.finished(first, answered, Workflow.undone(first, w, acc), acc)["findings"].arr
+        XCTAssertEqual(settled.map { "\($0["title"].s) \($0["kind"].s)" }, ["No proof fixed", "Crash defect", "Old fixed"])
+    }
+
+    /// The second turn looks at one thing and sees another one fail: that is newer than the first look.
+    func testWhatTheSecondTurnSeesFailIsNoLongerPassed() {
+        let shows = "The list shows two alarms by time", acc = [Self.twice, shows], w: JSON = ["kind": "feature", "title": "An app icon"]
+        let first: JSON = ["acceptance_checks": [check(Self.twice, false), check(shows, true, "simulator", "seen")]]
+        func after(_ now: JSON) -> JSON { Workflow.finished(first, ["acceptance_checks": [check(Self.twice, true), now]], Workflow.undone(first, w, acc), acc)["acceptance_checks"].arr[1] }
+        XCTAssertEqual(after(check(shows, false, "simulator", "one is missing")), check(shows, false, "simulator", "one is missing"))
+        for now in [check(shows, false, "simulator", ""), check(shows, false, "owner", "not looked at again"), check(shows, true, "simulator", "again")] {
+            XCTAssertEqual(after(now)["evidence"].s, "seen", now.dump())
+        }
+    }
+
+    /// The first review is paid for and complete: it must not wait for a second turn that cannot come.
+    func testWithoutItsSecondTurnAReviewStillCounts() throws {
+        let id = try Projects.enqueue(slug, "feature", "An app icon", payload: ["acceptance": [J(Self.twice)]]), w = try XCTUnwrap(DB.work(id))
+        let first: JSON = ["verdict": "fail", "acceptance_checks": [check(Self.twice, false)], "findings": []], r: JSON = ["id": 7, "from": ["provider": "claude", "specialist": "qa", "id": "sim-1"]]
+        try OwnerEdits.begin(p, work: id)
+        for (n, why) in [StudioError.blocked("qa token budget: stopped"), .runtime("agent task 'qa' failed twice"), .waitForQuota(until: now() + 60, reason: "limit"), .paused].enumerated() {
+            var session: JSON?
+            let turn = { () throws -> (JSON, JSON) in
+                try Workflow.finish(first, r, w, self.p, [Self.twice]) { _, s in
+                    session = s
+                    throw why
+                }
+            }
+            if n < 2 {
+                let (answer, route) = try turn()
+                XCTAssertEqual(answer, first); XCTAssertEqual(route, r)
+                XCTAssertTrue(Activity.tail(id).contains("its first report counts"), Activity.tail(id))
+            } else { XCTAssertThrowsError(try turn(), "\(why): this ends by itself") }
+            XCTAssertEqual(session?["id"].s, "sim-1", "a review from before a restart goes on, too")
+        }
+    }
+
+    func testAReviewGoesOnUntilItsOwnChecksAreDone() throws {
+        for settles in [true, false] {
+            func answer(_ done: Bool) throws {
+                let data: JSON = ["qa": ["verdict": done ? "pass" : "fail", "findings": done ? [] : [["severity": "P3", "title": "No proof", "detail": "d", "file": "", "kind": "proof-gap"]],
+                                         "acceptance_checks": [check(Self.twice, done)]]]
+                try DB.kvSet("sim", ["claude": ["used_pct": 10, "delay_s": 0.6, "data": data], "codex": ["used_pct": 30, "delay_s": 0.6, "data": data]])
+            }
+            try answer(false)
+            let w = try Projects.enqueue(slug, "feature", "An app icon \(settles)", payload: ["acceptance": [J(Self.twice)]])
+            let next = Thread { [settles] in
+                for _ in 0..<600 where !Thread.current.isCancelled {
+                    if (try? DB.one("SELECT 1 FROM steps WHERE work_id=? AND key='qa:0' AND state='running'", w)) ?? nil != nil { usleep(200_000); try? answer(settles); return }
+                    usleep(30_000)
+                }
+            }
+            next.start()
+            _ = try? Workflow.run(w)
+            let rows = try DB.q("SELECT key, session_id FROM steps WHERE work_id=? AND node='qa' ORDER BY id", w)
+            XCTAssertEqual(rows.map { $0["key"].s }, ["qa:0", "qa:0+"], "once, and no more"); XCTAssertEqual(Set(rows.map { $0["session_id"].s }).count, 1, "it knows the code already")
+            let st = try XCTUnwrap(JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", w)?["state"].str))
+            XCTAssertEqual(st["verification"]["status"].s, settles ? "passed" : "human-needed", st["blocked"].s)
+            XCTAssertTrue(Activity.tail(w).contains("QA left AC1 open"), Activity.tail(w))
+        }
+    }
+
+    /// The first turn adds a test, the second one is changing it when its agent fails for good. And the first one had no answer to an earlier finding.
+    func testAFailedSecondTurnLeavesTheTestsOfTheFirst() throws {
+        let file = Files.join(p["workdir"].s, "Tests/IconTests.swift"), other = Files.join(p["workdir"].s, "Tests/HalfTests.swift")
+        let data: JSON = ["qa": ["verdict": "fail", "findings": [["severity": "P3", "title": "No proof", "detail": "d", "file": "", "kind": "proof-gap"]], "acceptance_checks": [check(Self.twice, false)]]]
+        try DB.kvSet("sim", ["claude": ["used_pct": 10, "delay_s": 0.6, "data": data], "codex": ["used_pct": 30, "delay_s": 0.6, "data": data]])
+        let w = try Projects.enqueue(slug, "feature", "An app icon", payload: ["acceptance": [J(Self.twice)]])
+        let agent = Thread {
+            func running(_ key: String) -> Bool { (try? DB.one("SELECT 1 FROM steps WHERE work_id=? AND key=? AND state='running'", w, key)) ?? nil != nil }
+            func wait(_ key: String) { for _ in 0..<900 where !running(key) { usleep(30_000) } }
+            wait("qa:0"); usleep(100_000)
+            try? Files.write(file, "a test")
+            try? DB.kvSet("sim", ["claude": ["used_pct": 10, "delay_s": 0.6, "fail_times": 9], "codex": ["used_pct": 30, "delay_s": 0.6, "fail_times": 9]])
+            wait("qa:0+")
+            try? Files.write(file, "a test, and half a te"); try? Files.write(other, "half a te")
+        }
+        agent.start()
+        assertBlocked(w)
+        XCTAssertTrue(Activity.tail(w).contains("QA could not go on"), Activity.tail(w))
+        XCTAssertEqual(Files.read(file), "a test"); XCTAssertFalse(Files.exists(other))
+        XCTAssertEqual(Git.run(p["workdir"].s, "show", "HEAD:Tests/IconTests.swift").trimmed, "a test")
+        XCTAssertEqual(try DB.q("SELECT DISTINCT state FROM steps WHERE work_id=? AND key='qa:0+'", w).map { $0["state"].s }, ["failed"])
+    }
+
+    func testAFindingWithoutAnAnswerStaysOpenAfterTheSecondTurn() throws {
+        let w = try Projects.enqueue(slug, "feature", "An app icon", payload: ["acceptance": [J(Self.twice)]])
+        _ = try? Workflow.run(w)
+        var st = try XCTUnwrap(JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", w)?["state"].str))
+        st["qa"] = ["passed": false, "commit": "", "head": "", "findings": [], "doubts": [lost, ["severity": "P1", "title": "Too small", "detail": "d", "file": ""]]]
+        st["debug_round"] = 1; st["qa_runs"] = .null; st["proof_failure"] = .null
+        let fixed: JSON = ["severity": "P1", "title": "Too small", "detail": "larger", "file": "", "kind": "fixed"]
+        func say(_ done: Bool) throws {
+            let data: JSON = ["qa": ["verdict": done ? "pass" : "fail", "findings": done ? [] : [fixed], "acceptance_checks": [check(Self.twice, done)]]]
+            try DB.kvSet("sim", ["claude": ["used_pct": 10, "data": data], "codex": ["used_pct": 30, "data": data]])
+        }
+        try say(false)
+        var turns = 0
+        Providers.simAsked = { _ in turns += 1; try? say(true) }
+        defer { Providers.simAsked = nil }
+        XCTAssertEqual(try Workflow.qa(&st), "debug"); XCTAssertEqual(turns, 2)
+        XCTAssertEqual(st["qa"]["findings"].arr.map { $0["title"].s }, ["Deletes all data"], "neither turn has said what became of it")
+    }
+
+    /// A restart, or a limit, between the two turns: the first one's session goes on, and somebody else hears what the review is about.
+    func testTheSecondTurnKnowsWhatItIsAbout() throws {
+        var asked: [String] = []
+        Providers.simAsked = { asked.append($0.prompt) }
+        defer { Providers.simAsked = nil }
+        let w = try Projects.enqueue(slug, "feature", "An app icon")
+        let ask = { (part: String, session: JSON?) in try Experts.dispatch(w, "qa", "qa", "QA", "Look.", Schemas.qaReport, continueSession: session, part: part, fresh: part.isEmpty ? "" : "THE TASK") }
+        let first = try ask("", nil).1["session"], again = try ask("", nil).1
+        XCTAssertTrue(again["reused"].truthy); XCTAssertEqual(again["from"]["id"], first["id"]); XCTAssertFalse(first["id"].s.isEmpty)
+        XCTAssertEqual(try ask("+", again["from"]).1["session"]["id"], first["id"])
+        _ = try ask("+2", ["provider": "gone", "specialist": first["specialist"], "id": "sim-0"])
+        XCTAssertEqual(asked.map { $0.contains("THE TASK") }, [false, false, true], asked.joined(separator: "\n---\n"))
+    }
+
     /// Findings of the checks and of the proof gate are none of a review: those run again.
     func testOnlyAReviewLeavesDoubts() {
         XCTAssertEqual(Workflow.doubts(["qa": ["passed": false, "findings": [lost], "doubts": [lost]]]).count, 1)
