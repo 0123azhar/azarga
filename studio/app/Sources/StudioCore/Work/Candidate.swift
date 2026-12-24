@@ -82,6 +82,10 @@ extension Workflow {
     /// Deterministic verification: build and test on every target platform. `workflow.checks = sim` reads kv `sim_checks`.
     /// It takes minutes: when the owner stops the work meanwhile, no further check starts, and nothing is committed or undone on the results.
     public static func runChecks(_ workId: Int, _ p: JSON) throws -> JSON {
+        let before = try lastEvidence(workId)
+        defer {                                                              // what `Proof.ledger` takes as one
+            _ = try? DB.x("UPDATE evidence SET detail=json_set(CASE WHEN json_valid(detail) THEN detail ELSE '{}' END, '$.round', ?) WHERE work_id=? AND id>?", randomHex(6), workId, before)
+        }
         let results = try check(workId, p) { if let why = try Experts.halted(workId).why { throw why } }
         try Experts.goOn(workId)
         return results

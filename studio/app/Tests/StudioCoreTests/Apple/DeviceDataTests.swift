@@ -16,6 +16,9 @@ final class DeviceDataTests: GitEnvBase {
         var unsaved: String?
         /// The device goes away before a copy to it begins, or is away and answers nothing.
         var refuses = false, gone = false
+        var installs = true
+        /// Its tests change nothing but settings.
+        var tidy = false
         /// What happens on the device before a command, once.
         var before: [String: () -> Void] = [:]
         var prefs: String { Files.join(container, "Library/Preferences/app.plist") }
@@ -34,6 +37,7 @@ final class DeviceDataTests: GitEnvBase {
         func runTests() {
             installed = true
             try? Files.write(prefs, "test alarm"); remembered = "test alarm"
+            if tidy { return }
             try? Files.write(Files.join(container, "Library/Sounds/test.caf"), "t"); try? Files.write(Files.join(container, "Library/New/\(calls.count).txt"), "x")
             try? FileManager.default.removeItem(atPath: Files.join(container, "Documents/notes/a.m4a"))
         }
@@ -85,7 +89,9 @@ final class DeviceDataTests: GitEnvBase {
                     for entry in Files.ls(from) { try? fm.removeItem(atPath: Files.join(to, entry)); try fm.copyItem(atPath: Files.join(from, entry), toPath: Files.join(to, entry)) }
                     return (0, "")
                 } catch { return (1, "\(error)") }
-            case "install app": installed = true; remembered = nil; return (0, "")
+            case "install app":
+                if !installs { return (1, "no space left") }
+                installed = true; remembered = nil; return (0, "")
             case "uninstall app":
                 guard args.last == Self.bundle else { return (1, "no such app") }
                 installed = false; try? fm.removeItem(atPath: container); return (0, "")
@@ -220,7 +226,8 @@ final class DeviceDataTests: GitEnvBase {
 
     /// The device went away after the tests. When it is back, its owner has used the app: what they have entered is worth more than the copy.
     func testALateReturnSparesWhatTheOwnerHasEntered() throws {
-        for (i, away) in Self.away.enumerated() {
+        for (i, away) in (Self.away + Self.away).enumerated() {
+            device.tidy = i >= Self.away.count
             let kept = try DeviceData.keep(ipad, "com.example.app", "demo")
             device.runTests()
             away(device, true)
@@ -230,7 +237,7 @@ final class DeviceDataTests: GitEnvBase {
             XCTAssertNil(DeviceData.resume("0001", "com.example.app"))
             XCTAssertEqual(device.seen, "alarm 08:0\(i)"); XCTAssertFalse(Files.exists(kept.folder))
         }
-        XCTAssertEqual(aside("Library/Preferences/app.plist").sorted(), ["alarm 07:00", "alarm 08:00", "alarm 08:01", "alarm 08:02"], "what the owner had before each run is still on the Mac")
+        XCTAssertEqual(aside("Library/Preferences/app.plist").sorted(), ["alarm 07:00"] + (0..<7).map { "alarm 08:0\($0)" }, "what the owner had before each run is still on the Mac")
         XCTAssertTrue(try notes().contains("aside-"))
     }
 
@@ -270,6 +277,23 @@ final class DeviceDataTests: GitEnvBase {
         try died(kept)
         XCTAssertNil(DeviceData.resume()); XCTAssertEqual(device.seen, "alarm 07:00")
         XCTAssertEqual(aside("Library/Preferences/app.plist"), ["alarm 08:00"]); XCTAssertTrue(try notes().contains("aside-"))
+    }
+
+    /// The data is back, and only the app could not be installed again. From then on it is its owner's, and nothing is written over it.
+    func testDataThatIsBackIsNotPutBackAgain() throws {
+        for used in [false, true] {
+            let kept = try DeviceData.keep(ipad, "com.example.app", "demo")
+            device.runTests()
+            device.installs = false
+            XCTAssertNotNil(kept.putBack(ran: true)); XCTAssertEqual(Files.read(device.prefs), "alarm 07:00")
+            if used { device.enter("alarm 08:00") }
+            device.calls = []
+            if !used { XCTAssertNotNil(DeviceData.resume(), "the system still remembers the settings of the tests") }
+            device.installs = true
+            XCTAssertNil(DeviceData.resume())
+            XCTAssertEqual(device.seen, used ? "alarm 08:00" : "alarm 07:00"); XCTAssertFalse(device.calls.contains("copy to")); XCTAssertFalse(Files.exists(kept.folder))
+            XCTAssertEqual(aside("Library/Preferences/app.plist"), used ? ["alarm 07:00"] : [])
+        }
     }
 
     /// The studio has ended in the middle of the tests. Nobody saw their end, so only what was written soon after their last line is theirs.

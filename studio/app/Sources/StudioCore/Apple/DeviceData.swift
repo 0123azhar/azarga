@@ -120,8 +120,8 @@ enum DeviceData {
         let built: String, log: String
         /// Whether tests ran, when they were over and what they had left. nil where nobody could see it.
         fileprivate(set) var ran: Bool?, ended: Double?, after: [String: String]?
-        /// The app has been emptied for the return of its data, or was about to be.
-        fileprivate(set) var emptied = false
+        /// The app has been emptied for the return of its data, or was about to be. Then the data was `back`, and only the app has to be installed again.
+        fileprivate(set) var emptied = false, back = false
         var hold: Hold?
 
         var data: String { Files.join(folder, "data") }
@@ -136,13 +136,13 @@ enum DeviceData {
             (udid, bundle, name, project, self.folder, installed) = (j["udid"].s, j["bundle"].s, j["name"].s, j["project"].s, folder, j["installed"].truthy)
             content = Content(files: j["files"].obj.mapValues(\.int), marks: j["before"].obj.mapValues(\.s))
             (ts, built, log, self.hold) = (j["ts"].dbl, j["built"].s, j["log"].s, hold)
-            (ran, ended, emptied) = (j["ran"].isNull ? nil : j["ran"].truthy, j["ended"].optDbl, j["emptied"].truthy)
+            (ran, ended, emptied, back) = (j["ran"].isNull ? nil : j["ran"].truthy, j["ended"].optDbl, j["emptied"].truthy, j["back"].truthy)
             after = j["after"].isNull ? nil : j["after"].obj.mapValues(\.s)
         }
         fileprivate func store() throws {
             let j: JSON = ["udid": J(udid), "bundle": J(bundle), "name": J(name), "project": J(project), "installed": .bool(installed), "ts": .double(ts), "built": J(built), "log": J(log),
                            "files": .object(content.files.mapValues { .int($0) }), "before": .object(content.marks.mapValues { .string($0) }), "ran": ran.map { .bool($0) } ?? .null,
-                           "ended": ended.map { .double($0) } ?? .null, "after": after.map { .object($0.mapValues { .string($0) }) } ?? .null, "emptied": .bool(emptied)]
+                           "ended": ended.map { .double($0) } ?? .null, "after": after.map { .object($0.mapValues { .string($0) }) } ?? .null, "emptied": .bool(emptied), "back": .bool(back)]
             try Files.write(Files.join(folder, "kept.json"), j.dump())
         }
         fileprivate func drop() { try? FileManager.default.removeItem(atPath: folder) }
@@ -231,6 +231,13 @@ enum DeviceData {
         if Sh.run(["ps", "-axww", "-o", "command="]).out.lines.contains(where: { $0.contains("test-without-building") && $0.contains(products) }) { return busy }
         guard let app = find(k.udid, k.bundle) else { return k.stays }
         guard app.there, app.readable else { return setAside(k) }        // its owner has removed it, or has it from the App Store by now
+        if k.back {                                                      // from then on it is its owner's
+            guard content(k.udid, k.bundle) != nil else { return k.stays }
+            guard same(k) else { return setAside(k) }
+            guard install(k) else { return k.stays }
+            k.drop()
+            return nil
+        }
         var now = Content()
         for ended in [false, true] {                                     // whoever uses the app now is not interrupted
             guard !ended || stop(k.udid, k.bundle), let there = content(k.udid, k.bundle) else { return k.stays }
@@ -242,9 +249,11 @@ enum DeviceData {
         return now.marks == k.after || saved(k, now) ? k.finish() : k.stays
     }
 
-    /// Whether a return has emptied the app before it was cut off. If it was cut off sooner, something is still there that only the tests had made.
+    /// Whether a return has emptied the app before it was cut off. If it was cut off sooner, all that the tests had left is still there, or, when
+    /// the owner has deleted something since, a part of it that only the tests had made.
     private static func emptied(_ k: Kept, _ there: Content) -> Bool {
-        k.emptied && !(k.after ?? [:]).contains { there.marks[$0.key] == $0.value && k.content.marks[$0.key] != $0.value }
+        guard k.emptied, let after = k.after else { return k.emptied }
+        return !after.keys.allSatisfy { there.marks[$0] != nil } && !after.contains { there.marks[$0.key] == $0.value && k.content.marks[$0.key] != $0.value }
     }
 
     /// Whether anything was written in the app after its tests: by what they had left, or by the time of the last change. The system may write
@@ -321,10 +330,15 @@ extension DeviceData {
     /// Everything at once: `--remove-existing-content` empties all of the app's folders, whatever the destination is, so a folder at a time
     /// would leave only the last one (seen on an iPad). What was not kept, the caches, is gone with it, and the app makes it again.
     fileprivate static func restore(_ k: Kept) -> Bool {
-        guard whole(k.content.files, k.data), files(k) != nil || install(k) && files(k) != nil else { return false }          // a locked device still installs
+        guard whole(k.content.files, k.data), !k.app.isEmpty, files(k) != nil || install(k), let there = content(k.udid, k.bundle) else { return false }     // a locked device still installs
+        k.after = k.after ?? there.marks
         k.emptied = true
         guard (try? k.store()) != nil else { return false }              // a return that is cut off now must be known for one
-        if ctl(["copy", "to"] + container(k.udid, k.bundle) + ["--source", k.data, "--destination", "/", "--remove-existing-content", "true"]).0 == 0 { return install(k) && same(k) }
+        if ctl(["copy", "to"] + container(k.udid, k.bundle) + ["--source", k.data, "--destination", "/", "--remove-existing-content", "true"]).0 == 0 {
+            k.back = true
+            try? k.store()
+            return install(k) && same(k)
+        }
         if let after = k.after, content(k.udid, k.bundle)?.marks == after {                     // it had not begun
             k.emptied = false
             try? k.store()

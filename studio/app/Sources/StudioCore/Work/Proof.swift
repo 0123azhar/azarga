@@ -108,14 +108,13 @@ public enum Proof {
         let rows = try DB.q("SELECT id, kind, check_name, target, device, result, summary, detail FROM evidence WHERE work_id=? AND commit_sha=? "
             + "ORDER BY id DESC", w["id"], candidate)
         let checks = rows.filter { checkKinds.contains($0["kind"].s) && $0["check_name"].s != "launch" }
-        // Checks run side by side, so the last one to end says nothing about the others: the latest of every target has to pass, and also its
-        // latest test, because a later compile can coexist with completed suites. A compile of other code is no result for this one: what an
-        // agent could not build on its way does not come back, as the studio repeats only the checks of the app's own list.
-        func latest(_ rows: [JSON]) -> [JSON] { var seen = Set<[String]>(); return rows.filter { seen.insert([$0["kind"].s, $0["target"].s]).inserted } }
-        func code(_ r: JSON) -> String { (JSON.parse(r["detail"].str) ?? [:])["code"].s }
-        let tests = latest(checks.filter { $0["check_name"].s == "test" }), newest = checks.first.map(code) ?? ""
-        let current = latest(checks).filter { $0["check_name"].s == "test" || newest.isEmpty || ["", newest].contains(code($0)) }
-        let checksPass = !checks.isEmpty && (current + tests).allSatisfy { $0["result"].s == "pass" }
+        // A later compile can coexist with completed suites for this candidate. Keep each target's latest test result.
+        var seenTests = Set<[String]>()
+        let tests = checks.filter { $0["check_name"].s == "test" && seenTests.insert([$0["kind"].s, $0["target"].s]).inserted }
+        // The studio's checks run side by side, so the last one to end says nothing about the others: every one of the last round has to pass.
+        let rounds = checks.map { (JSON.parse($0["detail"].str) ?? [:])["round"].s }, last = rounds.first { !$0.isEmpty }
+        let round = zip(checks, rounds).filter { last != nil && $0.1 == last }.map(\.0)
+        let checksPass = checks.first?["result"].s == "pass" && (tests + round).allSatisfy { $0["result"].s == "pass" }
         let citations = tests.isEmpty ? Array(checks.prefix(1)) : tests
         var hw: [String: JSON] = [:], probes: [String: JSON] = [:], owner: [JSON] = []
         for r in rows {                                          // newest first: keep the newest result per check

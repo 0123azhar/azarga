@@ -35,7 +35,8 @@ final class TestRunsTests: GitEnvBase {
         };
         """)
         XCTAssertEqual(TestRuns.only(" TimerTests, ListTests/testAdd,App Tests/EditTests ", root, "App.xcodeproj", "App"),
-                       ["-only-testing:App Tests/TimerTests", "-only-testing:App Tests/ListTests/testAdd", "-only-testing:App Tests/EditTests"])
+                       ["-only-testing:App Tests/TimerTests", "-only-testing:App Tests/ListTests/testAdd", "-only-testing:App Tests/EditTests", "-only-testing:App Tests/App Tests/EditTests"],
+                       "a class can have the name of its target")
         XCTAssertEqual(TestRuns.only("", root, "App.xcodeproj", "App"), [])
     }
 
@@ -105,24 +106,38 @@ final class TestRunsTests: GitEnvBase {
     private func checksPass() throws -> Bool {
         try Proof.ledger(try XCTUnwrap(DB.work(w)), criteria: [], report: [:], candidate: Git.head(root))["checks_pass"].truthy
     }
-    private func compiled(_ result: String, _ code: String? = nil) throws {
-        try Apple.record(slug, w, "build-only", "build", "iOS (compile only, unsigned)", result, "compiled", detail: ["code": J(try code ?? Git.tree(root))])
+    /// The studio checks the app in the simulator settings of `ios-build`: these are the results, and the compile ends first.
+    private func round(compile: String, tests: String) throws {
+        Workflow.xcode = { [slug, w] _, _, plat, act in
+            if plat == "macos" { usleep(200_000) }
+            let mac = plat == "macos", result = mac ? tests : compile
+            try Apple.record(slug, w, mac ? "mac" : "build-only", act, mac ? "macOS" : "iOS (compile only, unsigned)", result, "")
+            return ["result": J(result), "target": J(plat)]
+        }
+        _ = try Workflow.runChecks(w, try XCTUnwrap(DB.project(slug)))
     }
 
     /// The compile for iOS fails at once, and the tests on the Mac end after it.
     func testAFailedCompileIsNotHiddenByTestsThatEndLater() throws {
-        try compiled("fail")
-        try passed()
+        try Config.set("apple.simulator", "off")
+        try DB.x("UPDATE projects SET platforms='[\"ios\"]' WHERE slug=?", slug)
+        try round(compile: "fail", tests: "pass")
         XCTAssertFalse(try checksPass())
-        try compiled("pass")
+        try round(compile: "pass", tests: "pass")
         XCTAssertTrue(try checksPass())
     }
 
-    /// What an agent could not compile while it worked is no defect of the code that it has left.
-    func testACompileOfOtherCodeSaysNothing() throws {
-        try compiled("fail", "an earlier state")
-        try passed()
-        XCTAssertTrue(try checksPass())
+    /// What an agent could not compile on its way, or a command that the owner has corrected since, is never repeated. It holds nothing up.
+    func testOnlyTheLastRoundCounts() throws {
+        try Apple.record(slug, w, "build-only", "build", "iOS (compile only, unsigned)", "fail", "no space left")
+        func check(_ commands: [[String]]) throws -> Bool {
+            let policy: JSON = ["checks": J(commands.map { ["name": J($0[0]), "cmd": J(Array($0.dropFirst()))] as JSON })]
+            try DB.x("UPDATE projects SET policy=? WHERE slug=?", policy.dump(), slug)
+            _ = try Workflow.runChecks(w, try XCTUnwrap(DB.project(slug)))
+            return try checksPass()
+        }
+        XCTAssertFalse(try check([["lint", "/usr/bin/false"], ["unit", "/usr/bin/true"]]))
+        XCTAssertTrue(try check([["lint", "/usr/bin/true", "--all"], ["unit", "/usr/bin/true"]]))
     }
 
     /// Two runs in one folder of products disturb each other. A check in the simulator becomes a compile for iOS when no simulator is ready.
@@ -176,6 +191,26 @@ final class TestRunsTests: GitEnvBase {
         XCTAssertTrue(args.contains("-only-testing:AppTests/TimerTests")); XCTAssertFalse(args.contains("OldTests"), args)
         try FileManager.default.removeItem(atPath: scheme)
         XCTAssertTrue(try some("TimerTests", "exit 1").args.contains("-only-testing:OldTests/TimerTests"), "without a shared scheme Xcode tests all targets")
+    }
+
+    /// An app can have a test that takes longer than most.
+    func testTheOwnerSetsHowLongOneTestMayTake() throws {
+        XCTAssertTrue(try some("", "exit 1").args.contains("-default-test-execution-time-allowance 120"))
+        try Config.set("xcode_test_s", 300)
+        XCTAssertTrue(try some("", "exit 1").args.contains("-default-test-execution-time-allowance 300"))
+        try Config.set("xcode_test_s", 0)
+        XCTAssertFalse(try some("", "exit 1").args.contains("-test-timeouts-enabled"))
+    }
+
+    /// The tests were taken over, so nothing was built for them. What lies there can be from a state that the agent only tried.
+    func testTheMacAppIsBuiltBeforeItIsLaunched() throws {
+        let app = Files.join(Config.artifacts(slug), "DerivedData-macos/Build/Products/Debug/App.app/Contents/MacOS/App")
+        try Files.write(app, "#!/bin/sh\nsleep 60\n")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: app)
+        try Files.write(Files.join(root, "App.xcodeproj/project.pbxproj"), "")
+        try fakeXcode("echo 'a.swift:1:1: error: no'; exit 65")
+        let r = try DeviceRun.mac(try XCTUnwrap(DB.project(slug)), w)
+        XCTAssertEqual(r["result"].s, "fail"); XCTAssertTrue(r["summary"].s.contains("macOS build"), r["summary"].s)
     }
 
     func testWhyNoTestRan() throws {

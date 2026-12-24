@@ -5,8 +5,12 @@
 import Foundation
 
 enum TestRuns {
-    /// No diagnostics: the result bundle has the failures. A test that hangs is ended after two minutes and named, and the others go on.
-    static let quick = ["-collect-test-diagnostics", "never", "-test-timeouts-enabled", "YES", "-default-test-execution-time-allowance", "120"]
+    /// No diagnostics: the result bundle has the failures. A test that hangs is ended after `xcode_test_s` seconds (config, default 120, 0 = never)
+    /// and named, and the others go on.
+    static var quick: [String] {
+        let limit = Config.get("xcode_test_s").optDbl ?? 120
+        return ["-collect-test-diagnostics", "never"] + (limit > 0 ? ["-test-timeouts-enabled", "YES", "-default-test-execution-time-allowance", "\(Int(limit))"] : [])
+    }
     /// The kind of evidence that a run of some tests makes. It is not among `Proof.checkKinds`, so it proves nothing about a change.
     static let some = "some-tests"
     /// A Mac with less memory checks one platform after the other.
@@ -18,7 +22,8 @@ enum TestRuns {
         if wanted.isEmpty { return [] }
         let tested = schemeTargets(root, project, scheme), targets = tested.isEmpty ? testTargets(Files.read(Files.join(root, project, "project.pbxproj")) ?? "") : tested
         return wanted.flatMap { name in
-            (targets.isEmpty || targets.contains(String(name.prefix { $0 != "/" })) ? [name] : targets.map { "\($0)/\(name)" }).map { "-only-testing:" + $0 }
+            let parts = name.components(separatedBy: "/"), named = targets.contains(parts[0]), whole = named && parts.count != 2       // a class can have the name of its target
+            return ((targets.isEmpty || named ? [name] : []) + (whole ? [] : targets.map { "\($0)/\(name)" })).map { "-only-testing:" + $0 }
         }
     }
     /// The targets that a shared scheme tests, itself or by its test plans. xcodebuild refuses any other, and then runs none of the tests.

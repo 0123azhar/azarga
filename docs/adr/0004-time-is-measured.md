@@ -26,8 +26,8 @@ to see one, twice in each repair, and the studio ran them again on the same code
    Xcode. The studio's own tool has recorded it, so it is not the agent's word. Asking for the checks again starts a new run, which takes nothing over.
 2. **Agents run the tests at hand** (`apple_test` with `only`). Such a run is kept as `some-tests` and proves nothing about a change.
 3. **Platforms are checked side by side** on a Mac with 16 GB or more, the checks of one platform one after the other. The last check to end says nothing about the
-   others, so the latest one of every target has to pass.
-4. **No diagnostics, and a limit of two minutes for one test.** A test that hangs is named instead of ending the whole run after ten silent minutes.
+   others, so every check of the last round has to pass.
+4. **No diagnostics, and a limit of two minutes for one test** (`xcode_test_s`). A test that hangs is named instead of ending the whole run after ten silent minutes.
 5. **Finished work that waits for its owner is called that,** not "blocked".
 6. **`studio runs` says how many minutes an item takes and how much of that is tests**, and an item's progress line says where its own time went. A change of the
    workflow is judged by these, by the defects found, and by the tokens.
