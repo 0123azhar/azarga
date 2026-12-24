@@ -152,6 +152,7 @@ enum SimulatorDriverProject {
             let end = Date().addingTimeInterval(2)
             while Date() < end {
                 pause(0.3)
+                guard app.state == .runningForeground else { return false }                                  // Return opened a link: see `away`
                 let now = keyboard(app)
                 if !now.shown || now.field { return false }
             }
