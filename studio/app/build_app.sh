@@ -11,7 +11,7 @@ SCRATCH="$(mktemp -d)"; trap 'rm -rf "$SCRATCH"' EXIT
 SWILCHAIN_PATH="${SWILCHAIN_PATH:-}"; RESOLVE=""
 if [ -z "$SWILCHAIN_PATH" ]; then
   RESOLVE="--disable-automatic-resolution"
-  swift package resolve $RESOLVE > "$SCRATCH/resolve.log" 2>&1 || { tail -5 "$SCRATCH/resolve.log"
+  ./resolve.sh > "$SCRATCH/resolve.log" 2>&1 || { tail -5 "$SCRATCH/resolve.log"
     echo "FAIL: cannot get the pinned SwilChain (needs GitHub access, or the SwiftPM cache from an earlier online build)"; exit 1; }
 else
   echo "note: building against the local SwilChain at $SWILCHAIN_PATH, not the pinned release"
