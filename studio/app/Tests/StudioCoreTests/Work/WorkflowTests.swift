@@ -389,7 +389,7 @@ final class WorkflowTests: WorkflowBase {
         let r = try fixRun("Editor overlaps", qa: ["verdict": "fail", "findings": [fixed]], debug: ["files_changed": ["A.swift"], "fix_summary": "fixed"])
         XCTAssertFalse(r.keys.contains("debug:1"), "\(r.keys)")
         XCTAssertEqual(r.state["qa"]["findings"], [])
-        XCTAssertTrue(Workflow.recheckPrompt(["findings": [fixed]], since: "abc", acc: []).contains("kind fixed"))
+        XCTAssertTrue(Workflow.recheckPrompt(["findings": [fixed]], since: "abc", acc: []).contains("kind: fixed"))
     }
 
     /// A fix whose simulated QA and debug answers are `qa` and `debug`, run once: its model steps in order and its saved run state.

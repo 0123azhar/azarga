@@ -159,13 +159,16 @@ final class SimulatorDriverTests: Base {
     /// A SwiftUI menu is a button with a name around one without. A reviewer reported the inner one as "an extra button with no label".
     func testAMenuIsOneButton() throws {
         try session(shown([part(9, "Sound", "Built-in tone", 1, [20, 100, 360, 52]), part(9, "", "", 2, [40, 116, 320, 20]), part(48, "Sound", "", 3, [40, 116, 49, 20]),
-                           part(75, "Row", "", 1, [20, 200, 360, 52]), part(9, "", "", 2, [330, 210, 40, 30]), part(9, "", "", 1, [20, 300, 40, 40])]))
+                           part(75, "Row", "", 1, [20, 200, 360, 52]), part(9, "", "", 2, [330, 210, 40, 30]), part(9, "", "", 1, [20, 300, 40, 40]),
+                           part(9, "Card", "", 1, [20, 400, 360, 80]), part(9, "", "", 2, [340, 405, 30, 30])]))
         XCTAssertEqual(UIDrive.view("demo").1, """
         0 Button "Sound" = "Built-in tone" @200,126
         1 Button @350,225
         2 Cell "Row" @200,226
         3 Button @40,320
-        """, "a button without a name in a row, or by itself, is a fault to be seen")
+        4 Button @355,420
+        5 Button "Card" @200,440
+        """, "a button without a name in a row, on a card or by itself is a fault to be seen")
     }
 
     /// The test in the simulator, for `ask`: a process that runs, and a folder that nobody reads.
@@ -245,6 +248,9 @@ final class SimulatorDriverTests: Base {
         steps = []
         XCTAssertEqual(try UIDrive.scroll("demo", dy: 200, id: nil, label: "Hour"), "scrolled 200")
         XCTAssertEqual(steps.map { [$0["y"].dbl, $0["to"].dbl] }, [[555, 345]], "in one drag: it stops at a row after each")
+        steps = []
+        XCTAssertEqual(try UIDrive.scroll("demo", dy: -400, id: nil, label: "Hour"), "scrolled -400")
+        XCTAssertEqual(steps.map { [$0["y"].dbl, $0["to"].dbl] }, [[508, 799], [555, 684]], "it begins on the wheel, whatever the way")
         XCTAssertEqual(SimulatorDriver.drag(100, nil, SimulatorDriver.screen(shown([part(39, "", "7", 1, [0, 0, 390, 800])]))).x, 394, "a wheel everywhere: beside it")
         XCTAssertThrowsError(try { self.shows = [shown([], ["w": 0, "h": 0])]; _ = try UIDrive.scroll("demo", dy: 100, id: nil, label: "") }())
     }

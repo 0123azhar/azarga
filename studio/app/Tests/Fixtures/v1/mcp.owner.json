@@ -234,7 +234,7 @@
             "openWorldHint": false,
             "readOnlyHint": false
           },
-          "description": "Edit a work item from list_work: title, details, acceptance (one per line, replaces), priority (only while queued, paused or blocked), and/or action pause | resume | cancel | remove (remove: deletes work you added that has not started, e.g. waiting for quota).",
+          "description": "Edit a work item from list_work: title, details, acceptance (one per line, replaces), priority (only while queued, paused or blocked), and/or action pause | resume | cancel | remove | ask-again (remove: deletes work you added that has not started, e.g. waiting for quota; ask-again: on finished work, takes back the owner's mistaken \"it works\", and the studio asks again).",
           "inputSchema": {
             "properties": {
               "acceptance": {

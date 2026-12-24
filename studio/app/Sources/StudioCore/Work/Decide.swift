@@ -443,6 +443,7 @@ public enum AppState {
         for p in all {
             var work = try DB.q("SELECT * FROM work WHERE project=? ORDER BY id DESC LIMIT 30", p["slug"])
             if cutOff { for i in work.indices where work[i]["state"].s == "running" { work[i]["state"] = "queued" } }     // a start queues it again
+            let confirmed = (try? Workflow.confirmed(p["slug"].s)) ?? []
             let cur = current(work), until = p["state"].s == "paused" ? "you reactivate the app" : paused ? "you press Resume everything" : ""
             func words(_ st: String) -> String { st == "queued" && !until.isEmpty ? "queued until \(until)" : stateWords[st] ?? st }
             var nowText = "No work queued yet."
@@ -486,7 +487,7 @@ public enum AppState {
                                     "id": w["id"], "kind": w["kind"], "state": w["state"], "stage": w["stage"], "title": w["title"], "blocker": w["blocker"], "progress": J(progress(w)),
                                     "wait": J(Quota.waitText(w)), "priority": w["priority"], "os": J(Projects.family(pl["platform"].s)), "when": J(when(w["updated"].dbl)),
                                     "current": .bool(w["id"].int == cur?["id"].int), "pipeline": .array(pipeline(w)), "loop": fixLoop(w),
-                                    "by": pl["by"], "attempts": w["attempts"], "provider": J(pl["provider"].s), "model": J(pl["model"].s), "effort": J(pl["effort"].s)]
+                                    "confirmed": .bool(w["state"].s == "done" && confirmed.contains(w["id"].int)), "by": pl["by"], "attempts": w["attempts"], "provider": J(pl["provider"].s), "model": J(pl["model"].s), "effort": J(pl["effort"].s)]
                         })])
         }
         return out
@@ -804,7 +805,8 @@ public enum AppState {
     }
 
     /// Edit a work item: title, details (agent instructions), acceptance criteria and priority while it is not running or finished;
-    /// action pause | resume | cancel any time; remove deletes owner-added work that has not started yet. Audited.
+    /// action pause | resume | cancel any time; remove deletes owner-added work that has not started yet;
+    /// ask-again takes back the owner's "it works" on finished work. Audited.
     public static func updateWork(_ id: Int, title: String? = nil, details: String? = nil, acceptance: [String]? = nil,
                                   priority: Int? = nil, action: String? = nil) -> JSON {
         do {
@@ -822,6 +824,10 @@ public enum AppState {
                 f["payload"] = pl.dump()
                 try DB.workSet(id, f)
                 try DB.audit("work.edited", project: w["project"].str, work: id, ["fields": J(done)])
+            }
+            if action == "ask-again" {
+                try Workflow.takeBack(id, actor: "owner")
+                return ["ok": true, "message": J("#\(id): your “it works” counts no longer. The studio asks you again." + ((try? Decide.maybeStart(w["project"].s)) ?? ""))]
             }
             if let a = action, !a.isEmpty { done.append("now \(try Projects.setWorkState(id, a))") }
             guard !done.isEmpty else { throw StudioError.value("nothing to change") }

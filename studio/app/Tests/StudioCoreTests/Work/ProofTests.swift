@@ -299,6 +299,33 @@ let found = Apple.errorsOf(log), ends = ["cannot find 'x' in scope", "Fatal erro
         XCTAssertEqual(try DB.q("SELECT key FROM steps WHERE work_id=?", w).count, before, "no model step after owner proof")
     }
 
+    /// The owner clicked "it works" by mistake, and the Undo of the first seconds was over (or did not exist yet). A second run changed nothing: the
+    /// answer still counted.
+    func testAnAnswerOnRecordCanBeTakenBack() throws {
+        let w = try Projects.enqueue(slug, "fix", "Alarm did not ring on time", payload: ["acceptance": ["A system alarm rings at the set time on an iPhone"]])
+        assertBlocked(w)
+        XCTAssertFalse(AppState.updateWork(w, action: "ask-again")["ok"].truthy, "nothing to take back yet")
+        try Workflow.ownerVerification(w, passed: true, actor: "test")
+        XCTAssertEqual(try Workflow.run(w)["verification"]["status"].s, "passed")
+        try DB.workSet(w, ["state": "done"])
+        func listed() throws -> Bool { try AppState.apps(git: false).flatMap { $0["work"].arr }.first { $0["id"].int == w }?["confirmed"].truthy ?? false }
+        XCTAssertTrue(try listed())
+        let fact = try Rag.ingestText("shared", "lesson:fact-work-\(w)", "Platform fact: a system alarm rings through silent mode", "lesson", title: "lesson", ttlDays: 30)
+        XCTAssertEqual(fact, "added")
+
+        let r = AppState.updateWork(w, action: "ask-again")
+        XCTAssertTrue(r["ok"].truthy && r["message"].s.contains("asks you again"), r.dump())
+        XCTAssertEqual(try DB.work(w)?["state"].s, "queued"); XCTAssertFalse(try listed())
+        assertBlocked(w)
+        let st = try state(w)
+        XCTAssertEqual(st["verification"]["ids"].strings, ["AC1"], st.dump())
+        XCTAssertNil(try steps(w)["debug:1"], "a question, not a fault")
+        XCTAssertEqual(try count("SELECT COUNT(*) n FROM evidence WHERE work_id=? AND kind='owner-withdrawn' AND result='withdrawn'", w), 1, "the record stays")
+        XCTAssertFalse(try Lessons.list(slug).contains { $0["source"].s == "lesson:fact-work-\(w)" }, "that answer was its proof")
+        try Workflow.ownerVerification(w, passed: true, actor: "test")
+        XCTAssertEqual(try Workflow.run(w)["verification"]["status"].s, "passed")
+    }
+
     func testNonProofBlockWithoutAnyBuildOffersOnlyRetry() throws {
         let w = try Projects.enqueue(slug, "fix", "Wake-up alarm", payload: ["acceptance": ["The alarm rings while the phone is locked"]])
         try DB.x("INSERT INTO wf(work_id,next,state,updated) VALUES(?,?,?,?)", w, "build", (["work_id": J(w), "blocked": "token budget"] as JSON).dump(), now())

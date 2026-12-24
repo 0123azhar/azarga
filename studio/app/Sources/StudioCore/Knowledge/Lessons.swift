@@ -58,6 +58,13 @@ public enum Lessons {
         + "\\b(?!Info\\.plist)[\\w+-]+\\.(swift|m|mm|h|json|plist|xcconfig|entitlements|xcprivacy|x?cstrings|strings|storyboard|xib|xcodeproj|pbxproj|storekit|caf|wav|aiff?|m4a|mp3|mov|mp4|"
         + "png|jpe?g|heic|svg|pdf|md|txt|csv|sqlite|db|py|sh|gd|tscn)\\b")
 
+    /// The owner's answer about the work was a mistake. A fact that has no other proof is shared no longer.
+    static func withdraw(_ workId: Int) throws {
+        guard try DB.one("SELECT 1 FROM evidence WHERE work_id=? AND result='pass' AND " + observed + " LIMIT 1", workId) == nil,
+              let d = try DB.one("SELECT id FROM rag_docs WHERE source=? AND kind='lesson'", "lesson:fact-work-\(workId)") else { return }
+        try forget(d["id"].int)
+    }
+
     /// Whether a text names a part of the app that it comes from: its name, identifier or code, or something that `particular` finds. It would mean
     /// nothing in another app and tells what this one is about, so it stays here. When that cannot be told, it does too.
     static func namesApp(_ text: String, _ p: JSON?, devices: [String] = []) -> Bool {

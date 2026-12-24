@@ -256,6 +256,24 @@ final class OwnerStopsTests: WorkflowBase {
         }
     }
 
+    // The checks of a repair ran for a minute, and the owner saved a file meanwhile. The repair's commit took that in, and it counted as checked.
+    func testWhatIsSavedWhileARepairIsCheckedIsCheckedToo() throws {
+        for edits in [false, true] {
+            newChecks()
+            try slowChecks(passes: "[ $i -gt 1 ]"); try Files.write(at("go.1"), "")
+            let w = try smallFix(["pipeline": "full"])
+            try whileRunning(w) {
+                try check(2)
+                if edits { try write("docs/sim/debug.md", "by the owner\n") }
+            }
+            try openChecks()
+            try Scheduler(maxParallel: 1).drain()
+            XCTAssertEqual(checks(), edits ? 3 : 2, Activity.tail(w))
+            let st = try state(w)
+            XCTAssertEqual(st["verified_sha"].s, st["candidate_sha"].s)
+        }
+    }
+
     // The owner throws away what the agents did, before or after the studio has committed it. The item was done without any fix, or its small fix
     // became a whole build. Now the agent does the step again.
     func testAStepWhoseChangesItsOwnerThrowsAwayIsDoneAgain() throws {

@@ -21,7 +21,10 @@ extension Workflow {
                 + "at its severity:\n" + lines(open) + "\n")
     }
     private static func lines(_ findings: [JSON]) -> String {
-        findings.prefix(8).map { "- \($0["severity"].s) \($0["title"].s.cut(160))" + ($0["file"].s.isEmpty ? "" : " (\($0["file"].s))") }.joined(separator: "\n")
+        findings.prefix(20).map { f in
+            let marks = [f["kind"].s, f["explains_report"].truthy ? "explains_report" : ""].filter { !$0.isEmpty }
+            return "- \(f["severity"].s) \(f["title"].s.cut(160))" + (f["file"].s.isEmpty ? "" : " (\(f["file"].s))") + (marks.isEmpty ? "" : " [\(marks.joined(separator: ", "))]")
+        }.joined(separator: "\n")
     }
 
     /// Lines and files changed between two commits (numstat; binary files count as one line).
@@ -50,10 +53,11 @@ extension Workflow {
             + "Review only `git diff \(since.cut(12))..HEAD`; do not re-read the rest of the change.\nEarlier open findings:\n"
             + (open.isEmpty ? "- none" : lines(open)) + "\n"
             + "Earlier acceptance checks:\n" + (checks.isEmpty ? "- none\n" : checks.joined(separator: "\n") + "\n")
-            + "List each earlier finding again: kind fixed when the diff fixes it, its earlier kind when it is still open. Besides these, report only new defects the diff introduces. The studio's build and tests "
+            + "Answer each earlier finding with a finding of the same title. Its kind: fixed when the diff fixes it; proof-gap when the repair looks right and only a device or the owner can confirm it; "
+            + "otherwise kind and explains_report as before. Besides these, report only new defects the diff introduces. The studio's build and tests "
             + "already passed at this commit: do not rerun the full suite; run only a test that covers the diff when it needs fresh evidence. "
             + "Re-check with fresh evidence only the acceptance criteria this diff can affect; copy every other check from the earlier report unchanged, "
-            + "its evidence prefixed 'carried from QA at \(prior["commit"].s.cut(10)):'. A simulator is not real-device evidence. Mark each other finding kind "
+            + "its evidence prefixed 'carried from QA at \(prior["commit"].s.cut(10)):'. A simulator is not real-device evidence. Mark each new finding kind "
             + "defect or proof-gap, and explains_report when it alone could cause the reported problem."
     }
 }

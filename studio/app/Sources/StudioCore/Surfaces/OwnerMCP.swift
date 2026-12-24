@@ -186,7 +186,8 @@ public final class OwnerMCP {
                 }))
             },
             .init(name: "update_work", desc: "Edit a work item from list_work: title, details, acceptance (one per line, replaces), priority (only while queued, "
-                  + "paused or blocked), and/or action pause | resume | cancel | remove (remove: deletes work you added that has not started, e.g. waiting for quota).",
+                  + "paused or blocked), and/or action pause | resume | cancel | remove | ask-again (remove: deletes work you added that has not started, e.g. waiting for quota; "
+                  + "ask-again: on finished work, takes back the owner's mistaken \"it works\", and the studio asks again).",
                   params: [i("work", anyInt), s("title", required: false), s("details", required: false), s("acceptance", required: false),
                            i("priority", anyInt, required: false), s("action", required: false)]) { a in
                 OwnerMCP.ok(AppState.updateWork(a["work"].int, title: a["title"].str, details: a["details"].str,
