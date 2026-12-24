@@ -43,7 +43,7 @@ case "$MODE" in
   pinned)
     resolved_current
     unset SWILCHAIN_PATH
-    swift package resolve --disable-automatic-resolution > "$LOG" 2>&1 || fail "cannot get the pinned SwilChain (needs GitHub access, or the SwiftPM cache from an earlier online build)"
+    ./resolve.sh > "$LOG" 2>&1 || fail "cannot get the pinned SwilChain (needs GitHub access, or the SwiftPM cache from an earlier online build)"
     GAME_STUDIO_HOME="$HOME_DIR/gshome" swift test --parallel --disable-automatic-resolution > "$LOG" 2>&1 || { resolved_unchanged "pinned test"; fail "Studio tests against the pinned SwilChain"; }
     resolved_unchanged "pinned test"
     echo "studio against swilchain $(pin): $(passed)"
