@@ -57,7 +57,7 @@ studio bench mark <run> held|broke
 studio bench report
 ```
 
-Repeat both modes for `device` and `feature`. Run queued Studio items with `studio run --drain`; single mode runs immediately and requires a clean project checkout. Mark each result only after trying it on the device. The report is one table comparing tokens, wall time, owner interventions, tool failures and whether the result held. Results are bounded to the newest 50 by default under `$GAME_STUDIO_HOME/bench/`.
+Repeat both modes for `device` and `feature`. Run queued Studio items with `studio run --drain`; single mode runs immediately and requires a clean project checkout. Mark each result only after trying it on the device. The report is one table comparing tokens, wall time, owner interventions, tool failures and whether the result held. A ratio between the two counts from three finished runs of each on, and only when their ranges do not overlap; until then the report says so. Results are bounded to the newest 50 by default under `$GAME_STUDIO_HOME/bench/`.
 
 ## 4. Respond from your phone
 

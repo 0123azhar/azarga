@@ -76,6 +76,24 @@ final class XcodeMCPTests: Base {
         XCTAssertEqual(XcodeBridge.workspaceId("Opened workspace. Workspace identifier: ABC-123"), "ABC-123")
     }
 
+    /// Each agent that tried waited a minute for the same no, and was told to retry.
+    func testAgentsAskAnUnapprovedXcodeOnce() throws {
+        approved = false
+        func opened() -> Int { calls.filter { $0["params"]["name"].s == "XcodeOpenWorkspace" }.count }
+        let first = try MCPServer(role: "qa", project: "demo").call("xcode_BuildProject")
+        XCTAssertTrue(first.hasPrefix("FAIL") && first.contains("apple_test") && !first.contains("retry"), first)
+        XCTAssertTrue(try MCPServer(role: "engineer", project: "demo").call("xcode_BuildProject").contains("apple_test"))
+        XCTAssertEqual(opened(), 1)
+        approved = true                                          // the owner approves, and the owner's next call finds that out for all
+        XCTAssertTrue(OwnerMCP().call("xcode_GetTopCrashIssues", ["app": "demo"]).hasPrefix("OK"))
+        XcodeBridge.shared.reset()
+        XCTAssertTrue(try MCPServer(role: "qa", project: "demo").call("xcode_BuildProject").hasPrefix("OK"))
+        XCTAssertEqual(opened(), 3)
+        try DB.kvSet("xcode_refused", .double(now()))            // another agent was refused before that; this one has the project open
+        XCTAssertTrue(OwnerMCP().call("xcode_GetTopCrashIssues", ["app": "demo"]).hasPrefix("OK"))
+        XCTAssertEqual(try DB.kvGet("xcode_refused").dbl, 0)
+    }
+
     func testStudioSelfQARejectsNonMacPlatforms() throws {
         _ = try project("game-producer", kind: "tool", workdir: tmp)
         let result = try Apple.xcode("game-producer", nil, "ios-build")

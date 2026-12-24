@@ -113,6 +113,16 @@ public enum Bench {
         try save(runs)
     }
 
+    /// The ratio of the medians, and whether it says anything: two runs of one task never cost the same, so a ratio counts only
+    /// from three runs of each on, and when the two ranges do not overlap. Nil without a run on both sides.
+    static func compare(_ a: [Double], _ b: [Double]) -> String? {
+        func median(_ v: [Double]) -> Double { let s = v.sorted(), n = s.count; return n % 2 == 1 ? s[n / 2] : (s[n / 2 - 1] + s[n / 2]) / 2 }
+        guard let low = a.min(), let high = a.max(), let low2 = b.min(), let high2 = b.max(), median(a) > 0, median(b) > 0 else { return nil }
+        let ratio = String(format: "%.1fx", median(a) / median(b)), runs = min(a.count, b.count)
+        if runs < 3 { return "\(ratio) (too few runs to tell: \(a.count) and \(b.count), 3 of each needed)" }
+        return low > high2 || low2 > high ? ratio : "\(ratio) (no clear difference: the runs overlap)"
+    }
+
     /// One table: a row per run, then per task the studio/single ratio of fresh tokens and wall time.
     public static func report() throws -> [String] {
         let runs = load().map(refresh)
@@ -125,15 +135,12 @@ public enum Bench {
         }
         for task in Set(runs.map { $0["task"].s }).sorted() {
             let done = runs.filter { $0["task"].s == task && $0["state"].s == "done" }
-            func avg(_ m: String, _ f: String) -> Double {
-                let v = done.filter { $0["mode"].s == m }.map { $0[f].dbl }
-                return v.isEmpty ? 0 : v.reduce(0, +) / Double(v.count)
-            }
-            let (sf, gf, sw, gw) = (avg("studio", "fresh"), avg("single", "fresh"), avg("studio", "wall_s"), avg("single", "wall_s"))
-            guard sf > 0, gf > 0 else { continue }
+            func values(_ m: String, _ f: String) -> [Double] { done.filter { $0["mode"].s == m }.map { $0[f].dbl } }
             let held = { (m: String) in done.filter { $0["mode"].s == m && $0["device"].s == "held" }.count }
-            out.append(String(format: "%@: studio uses %.1fx the fresh tokens and %.1fx the time of a single agent; held on device studio %d, single %d",
-                              task, sf / gf, gw > 0 ? sw / gw : 0, held("studio"), held("single")))
+            guard let tokens = compare(values("studio", "fresh"), values("single", "fresh")) else { continue }
+            let time = compare(values("studio", "wall_s"), values("single", "wall_s"))
+            out.append("\(task): studio vs a single agent: fresh tokens \(tokens)" + (time.map { ", time \($0)" } ?? "")
+                       + "; held on device studio \(held("studio")), single \(held("single"))")
         }
         return out
     }
