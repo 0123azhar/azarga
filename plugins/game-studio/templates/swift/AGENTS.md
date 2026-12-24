@@ -16,5 +16,14 @@ Apple-platform app (iOS, iPadOS, macOS) made with the game-studio toolkit. Works
 - When the studio runs you as an agent: change files only where the task allows, **do not commit** (the studio commits after checking your work), and return the requested result.
 - Project state lives in `.game/` and is changed only with `.game/gs`.
 
+## Platform facts
+From Apple's documentation; the page is named in brackets.
+- **An alarm is an AlarmKit alarm** (iOS and iPadOS 26 or later, not macOS): it overrides silent mode and Focus ("Scheduling an alarm with AlarmKit"). A local notification is no substitute: only a `.critical` one ignores the mute switch, with an entitlement that Apple has to approve, and people can turn off `.timeSensitive` ones (`UNNotificationInterruptionLevel`).
+- AlarmKit schedules nothing while `NSAlarmKitUsageDescription` is missing or empty (`Config/Info.plist`). An alarm with a countdown needs a widget extension, or the system may dismiss it without alerting.
+- **A notification sound** is an aiff, wav or caf file with Linear PCM, MA4, µLaw or aLaw audio, shorter than 30 seconds (a longer one plays the default sound), in the app's bundle or in `Library/Sounds` of its container (`UNNotificationSound`). AAC, which voice recordings often are, is not on that list: convert it first. AlarmKit looks for its sounds in the same two places.
+- **The path of the app's container changes** with an update. Save file names relative to `Documents` or `Library` and build the URL at run time; a saved absolute path or URL stops working (TN2285).
+- **What the app has scheduled stays scheduled**: a repeating notification until the app cancels it ("Scheduling a notification locally from your app"), an alarm until it is stopped or cancelled (`AlarmManager`; a one-time alarm that has gone off is no longer in its list). At launch, compare `pendingNotificationRequests()` and `AlarmManager.shared.alarms` with what the app wants now and cancel the rest, or what an earlier version scheduled may still go off.
+- **The app identifier** (`PRODUCT_BUNDLE_IDENTIFIER` in `Config/App.xcconfig`) cannot change after the first upload to App Store Connect (`CFBundleIdentifier`). One that starts with `com.example.` is a placeholder: the owner sets the real one with `studio bundle`, never you.
+
 ## Human gates (always ask the owner first)
 Money, accounts and agreements, privacy and age-rating answers, App Review submission, public release, deleting builds, anything public.

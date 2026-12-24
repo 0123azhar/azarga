@@ -13,11 +13,13 @@ import pathlib
 import re
 import subprocess
 import sys
+import unicodedata
 
 TOOLKIT = pathlib.Path(__file__).resolve().parent.parent
 HOME = pathlib.Path(os.environ.get("GAME_STUDIO_HOME", str(pathlib.Path.home() / ".game-studio")))
 PHASES = ["concept", "design", "prototype", "production", "polish", "release-prep", "publishing", "live"]
 PLATFORMS = ["steam-win", "steam-mac", "steam-linux", "ios", "ipados", "macos-appstore", "macos-direct"]
+KINDS = ["game", "app", "tool"]
 SEV = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
 
 # Standard tasks seeded when a phase starts: (title, owner)
@@ -85,7 +87,7 @@ HELP = """gs — game-studio state CLI
   tools                          list available scripts/tools
   portfolio                      all registered projects
   config [KEY [VALUE]]           global config (~/.game-studio/config.json)
-  init --name N [--slug s] [--engine godot] [--platforms a,b] [--bundle id]
+  init --name N [--slug s] [--engine godot] [--kind game|app|tool] [--platforms a,b] [--bundle id]
   root                           print toolkit path"""
 
 
@@ -254,8 +256,15 @@ def flag(args, name):
     return False
 
 
+def latin(name):
+    """The name with plain letters for accented ones: 'Café Straße' -> 'Cafe Strasse'."""
+    name = name.translate(str.maketrans({"ß": "ss", "æ": "ae", "Æ": "AE", "œ": "oe", "Œ": "OE", "ø": "o", "Ø": "O", "ł": "l", "Ł": "L",
+                                         "đ": "d", "Đ": "D", "ð": "d", "Ð": "D", "þ": "th", "Þ": "Th", "ı": "i"}))
+    return "".join(c for c in unicodedata.normalize("NFKD", name) if not unicodedata.combining(c))
+
+
 def slug_of(name):
-    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or die(f"no letter a-z or digit in '{name}': add --slug my-game")
+    return re.sub(r"[^a-z0-9]+", "-", latin(name).lower()).strip("-") or die(f"no letter a-z or digit in '{name}': add --slug my-game")
 
 
 def version_of(v):
@@ -273,7 +282,14 @@ def find_task(s, tid):
     die(f"no task {tid}")
 
 
+def kind_of(kind):
+    """What the project is; everything made before there was a choice is a game."""
+    return kind if kind in KINDS else "game" if not kind else die(f"--kind must be one of {','.join(KINDS)}")
+
+
 def seed(s, phase):
+    if s.get("kind", "game") != "game" and PHASES.index(phase) < PHASES.index("release-prep"):
+        return  # these tasks are about making a game; from release-prep on they fit any app
     for title, owner in PHASE_TASKS.get(phase, []):
         s["next_id"] += 1
         s["tasks"].append({"id": f"T{s['next_id']}", "title": title, "owner": owner, "status": "todo", "phase": phase})
@@ -289,11 +305,12 @@ def cmd_init(a):
     if bad:
         die(f"unknown platforms {bad}; valid: {','.join(PLATFORMS)}")
     engine, bundle = opt(a, "--engine", "godot"), opt(a, "--bundle", "")
+    kind = kind_of(opt(a, "--kind"))
     r = pathlib.Path(a[0] if a else ".").resolve()
     if (r / ".game" / "state.json").exists():
         die(f"already initialised: {r}")
     (r / ".game").mkdir(parents=True, exist_ok=True)
-    s = {"name": name, "slug": slug, "engine": engine, "platforms": plats,
+    s = {"name": name, "slug": slug, "engine": engine, "kind": kind, "platforms": plats,
          "bundle_id": bundle, "version": "0.1.0", "build": 1, "phase": "concept",
          "next_id": 0, "tasks": [], "blockers": [], "decisions": [], "release": {}, "created": now()}
     seed(s, "concept")
@@ -371,10 +388,11 @@ def cmd_phase(r, s, a):
                 f.write(json.dumps(t) + "\n")
     s["tasks"] = [t for t in s["tasks"] if t["status"] != "done"]
     s["phase"] = target
+    before = len(s["tasks"])
     seed(s, target)
     save(r, s)
     append_log(r, f"phase -> {target}")
-    print(f"phase {target}; seeded {len(PHASE_TASKS.get(target, []))} tasks")
+    print(f"phase {target}; seeded {len(s['tasks']) - before} tasks")
 
 
 def cmd_version(r, s, a):

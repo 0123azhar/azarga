@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Scaffold a new game repo, or --adopt an existing one: new_project.py DIR --name "Name" [--slug s] [--platforms a,b] [--bundle id] [--engine godot|swift] [--adopt --phase P --version X]"""
+"""Scaffold a new game repo, or --adopt an existing one: new_project.py DIR --name "Name" [--slug s] [--platforms a,b] [--bundle id] [--engine godot|swift] [--kind game|app|tool] [--adopt --phase P --version X]"""
 import os
 import pathlib
 import re
@@ -23,11 +23,24 @@ echo "gs: toolkit not found - install game-studio (Claude plugin or scripts/inst
 """
 
 
-def product_name(name):
-    """A valid Swift module / executable name: 'Pocket Pomodoro 2' -> 'PocketPomodoro2'."""
-    words = re.findall(r"[A-Za-z0-9]+", name)
+# Modules that an app may import: one with the same name could only import itself. "Tests" is the app's own test target.
+TAKEN_MODULES = set("""Accelerate Accessibility Accounts Charts Cinematic Combine Contacts Foundation Intents Matter Messages Metal Network Observation
+    Photos Quartz Security Social Speech Swift Symbols Synchronization System Testing Tests Translation Vision""".split())
+
+
+def product_name(name, slug=""):
+    """A valid Swift module / executable name: 'Pocket Pomodoro 2' -> 'PocketPomodoro2'. A name without Latin letters takes the slug's."""
+    words = re.findall(r"[A-Za-z0-9]+", gstate.latin(name)) or re.findall(r"[a-z0-9]+", slug)
     out = "".join(w[:1].upper() + w[1:] for w in words) or "App"
-    return out if out[0].isalpha() else "App" + out
+    out = out if out[0].isalpha() else "App" + out
+    return out + "App" if out in TAKEN_MODULES or re.search(r"[a-z](Kit|UI)$", out) else out
+
+
+def escaped(value, suffix):
+    """Free text (the app's name) as a file of this type needs it: inside a quoted string, or in a build setting, where // starts a comment."""
+    if suffix in (".swift", ".godot", ".cfg", ".tscn"):
+        return value.replace("\\", "\\\\").replace('"', '\\"')
+    return re.sub("/(?=/)", "/$()", value) if suffix == ".xcconfig" else value
 
 
 def godot_version():
@@ -65,7 +78,7 @@ ADOPT_BLOCK = """
 """
 
 
-def adopt(root, name, slug, engine, plats, bundle, phase, version):
+def adopt(root, name, slug, engine, kind, plats, bundle, phase, version):
     """Bring an existing repo under game-studio without touching its code or existing docs."""
     src = TK / "templates" / "project"
     subs = {"{{NAME}}": name, "{{PLATFORMS}}": plats}
@@ -89,7 +102,7 @@ def adopt(root, name, slug, engine, plats, bundle, phase, version):
     if add:
         with open(gi, "a") as f:
             f.write(("\n" if have and have[-1] else "") + "# game-studio\n" + "\n".join(add) + "\n")
-    gstate.cmd_init(["--name", name, "--slug", slug, "--engine", engine, "--platforms", plats, "--bundle", bundle, str(root)])
+    gstate.cmd_init(["--name", name, "--slug", slug, "--engine", engine, "--kind", kind, "--platforms", plats, "--bundle", bundle, str(root)])
     s = gstate.load(root)
     s.update(tasks=[], phase=phase, version=version)  # existing project: no generic seed tasks
     gstate.save(root, s)
@@ -103,8 +116,9 @@ def main(argv):
     version = gstate.version_of(gstate.opt(a, "--version", "0.1.0"))
     if phase not in gstate.PHASES:
         gstate.die(f"--phase must be one of {','.join(gstate.PHASES)}")
-    name = gstate.opt(a, "--name") or gstate.die("--name required")
+    name = " ".join((gstate.opt(a, "--name") or "").split()) or gstate.die("--name required")
     engine = gstate.opt(a, "--engine", "godot")
+    kind = gstate.kind_of(gstate.opt(a, "--kind"))
     plats = gstate.opt(a, "--platforms", "steam-win,steam-mac,ios,ipados")
     bad = [p for p in plats.split(",") if p and p not in gstate.PLATFORMS]
     if bad:  # validate before scaffolding: cmd_init would reject them only after templates were written
@@ -112,6 +126,8 @@ def main(argv):
     slug = gstate.opt(a, "--slug") or gstate.slug_of(name)
     prefix = gstate.jload(gstate.HOME / "config.json", {}).get("bundle_prefix", "com.example")
     bundle = gstate.opt(a, "--bundle") or f"{prefix}.{slug.replace('-', '')}"
+    if not re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+", bundle):
+        gstate.die(f"'{bundle}' is no app identifier: use letters, digits, hyphens and periods, like com.yourcompany.app")
     if not a:
         gstate.die("target DIR required")
     root = pathlib.Path(a[0]).expanduser().resolve()
@@ -119,12 +135,12 @@ def main(argv):
         gstate.die(f"{root} already has .game/")
     root.mkdir(parents=True, exist_ok=True)
     if adopting:
-        adopt(root, name, slug, engine, plats, bundle, phase, version)
+        adopt(root, name, slug, engine, kind, plats, bundle, phase, version)
         install_shim(root)
         print(f"adopted '{name}' ({engine}, {plats}) at phase {phase}; added .game/, CLAUDE.md/AGENTS.md block, .codex hook")
         return
 
-    subs = {"{{NAME}}": name, "{{SLUG}}": slug, "{{BUNDLE}}": bundle, "{{PRODUCT}}": product_name(name),
+    subs = {"{{NAME}}": name, "{{SLUG}}": slug, "{{BUNDLE}}": bundle, "{{PRODUCT}}": product_name(name, slug),
             "{{GODOT_VER}}": godot_version() if engine == "godot" else "", "{{PLATFORMS}}": plats}
     # engine template first: where both define a file (e.g. .gitignore), the engine's version wins
     srcs = ([TK / "templates" / engine] if (TK / "templates" / engine).exists() else []) + [TK / "templates" / "project"]
@@ -133,6 +149,8 @@ def main(argv):
             if f.is_dir():
                 continue
             rel = f.relative_to(src)
+            if kind != "game" and rel.as_posix() == "docs/gdd.md":
+                continue  # docs/ is read as the app's requirements: an empty game design document misleads
             dst = root.joinpath(*(p[3:] if p.startswith("dot.") else p for p in rel.parts))
             if dst.exists():
                 continue
@@ -140,12 +158,12 @@ def main(argv):
             if f.suffix in TEXT_EXT or f.suffix == ".json" or f.name.startswith("dot."):
                 txt = f.read_text()
                 for k, v in subs.items():
-                    txt = txt.replace(k, v)
+                    txt = txt.replace(k, escaped(v, f.suffix) if k == "{{NAME}}" else v)
                 dst.write_text(txt)
             else:
                 shutil.copy2(f, dst)
 
-    gstate.cmd_init(["--name", name, "--slug", slug, "--engine", engine, "--platforms", plats, "--bundle", bundle, str(root)])
+    gstate.cmd_init(["--name", name, "--slug", slug, "--engine", engine, "--kind", kind, "--platforms", plats, "--bundle", bundle, str(root)])
     install_shim(root)
     if not (root / ".git").exists():
         subprocess.run(["git", "init", "-q", str(root)], check=False)

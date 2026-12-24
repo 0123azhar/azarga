@@ -8,17 +8,21 @@ m() { case "$seen" in *"|$1|"*) return;; esac; seen="$seen|$1|"; echo "MISSING: 
 has() { command -v "$1" >/dev/null 2>&1; }
 IDS="$(security find-identity -v -p codesigning 2>/dev/null || true)"
 
-[ -n "$GODOT_BIN" ] || m "godot -> brew install --cask godot"
-if [ -n "$GODOT_BIN" ]; then
-  V="$("$GODOT_BIN" --version 2>/dev/null | sed -E 's/^([0-9]+\.[0-9]+(\.[0-9]+)?)\.([a-z]+[0-9]*).*/\1.\3/')"
-  [ -d "$HOME/Library/Application Support/Godot/export_templates/$V" ] || m "Godot export templates $V -> Editor > Manage Export Templates (or download .tpz)"
+ID="$($GS get bundle_id)"
+[ -n "$ID" ] || m "bundle_id -> gs set bundle_id com.you.game"
+if [ "$($GS get engine)" != swift ]; then  # an Xcode project needs neither Godot nor its presets and icon files
+  [ -n "$GODOT_BIN" ] || m "godot -> brew install --cask godot"
+  if [ -n "$GODOT_BIN" ]; then
+    V="$("$GODOT_BIN" --version 2>/dev/null | sed -E 's/^([0-9]+\.[0-9]+(\.[0-9]+)?)\.([a-z]+[0-9]*).*/\1.\3/')"
+    [ -d "$HOME/Library/Application Support/Godot/export_templates/$V" ] || m "Godot export templates $V -> Editor > Manage Export Templates (or download .tpz)"
+  fi
+  [ -f export_presets.cfg ] || m "export_presets.cfg (copy from template / create in editor)"
+  [ -f assets/icons/icon_1024.png ] || m "assets/icons/icon_1024.png -> gs run make_icons <1024 master>"
 fi
-[ -f export_presets.cfg ] || m "export_presets.cfg (copy from template / create in editor)"
-[ -n "$($GS get bundle_id)" ] || m "bundle_id -> gs set bundle_id com.you.game"
-[ -f assets/icons/icon_1024.png ] || m "assets/icons/icon_1024.png -> gs run make_icons <1024 master>"
 
 apple=0; for p in $PLATS; do case $p in ios|ipados|macos-*) apple=1;; esac; done
 if [ $apple -eq 1 ]; then
+  case "$ID" in com.example.*) m "your own app identifier instead of the placeholder $ID (it cannot change after the first upload) -> studio bundle <app> <id>, or gs set bundle_id and the project's build settings";; esac
   xcodebuild -version >/dev/null 2>&1 || m "Xcode (full app, not CLT) -> App Store, then sudo xcode-select -s /Applications/Xcode.app"
   for v in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_PATH APPLE_TEAM_ID; do [ -n "${!v:-}" ] || m "Apple account not connected ($v) -> gs run apple_auth <issuer-id>"; done
   [ -n "${ASC_KEY_PATH:-}" ] && [ ! -f "${ASC_KEY_PATH}" ] && m "file \$ASC_KEY_PATH not found"
