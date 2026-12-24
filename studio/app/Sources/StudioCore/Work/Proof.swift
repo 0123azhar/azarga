@@ -74,7 +74,7 @@ public enum Proof {
                         "why": J(why), "qa": q ?? .null])
         }
         // The report itself needs hardware or a person (rules on the title and instructions) but no criterion carries it.
-        let work = Verification.inferredMethods(Verification.text(w))
+        let work = Verification.inferredMethods(Verification.report(w))      // the criteria have been asked one by one
         let dev = work.contains("real-device") && !anyDevice, own = work.contains("owner") && !anyOwner
         if dev || own {
             let reported = Verification.brief(w)

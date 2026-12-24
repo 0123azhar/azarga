@@ -327,6 +327,11 @@ final class ProofTests: WorkflowBase {
         let named = ["A unit test shows that a recorded note is linked to the second alarm.", "A UI check in the iOS Simulator shows both alarms in the list."]
         let needs = Proof.requirements(w, named + ["The recorded note is heard."], .null).map { $0["needs"].strings }
         XCTAssertEqual(needs, [["automated"], ["automated"], ["automated", "real-device", "owner"]])
+        let asked: JSON = ["id": 1, "kind": "feature", "title": "Notes", "payload": ["acceptance": J(named)]]
+        XCTAssertEqual(Proof.requirements(asked, named, .null).map { $0["id"].s }, ["AC1", "AC2"], "the same words asked for a phone as the reported behaviour, AC0")
+        XCTAssertEqual(Verification.inferredMethods(asked, named), [])
+        let there = "An integration test verifies on a physical iPhone that the recording survives a restart."
+        XCTAssertEqual(Proof.requirements(w, [there], .null)[0]["needs"].strings, ["automated", "real-device", "owner"], "this test needs the phone")
         let qa: JSON = ["acceptance_checks": [["criterion": "AC1: a note is linked", "method": "real-device", "passed": false, "evidence": "the test uses a fake recorder"]]]
         XCTAssertEqual(Proof.requirements(w, named, qa)[0]["needs"].strings, ["automated", "real-device"])
     }

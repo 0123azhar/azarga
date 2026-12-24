@@ -168,23 +168,51 @@ final class WorkflowCostTests: WorkflowBase {
         XCTAssertTrue(Verification.repeats(w, files: ["App/A.swift", "App/B.swift", "App/Alarm.swift"]).isEmpty, "under half the files shared")
     }
 
-    /// Nearly every fix of a small app changes its one big file. Pilot app #19 was linked to four fixes that had only that file in common; the
-    /// one before it that changed the same schedule was the real repeat of #20.
-    func testAFileThatEveryFixChangesMakesNoRepeat() throws {
-        func item(_ kind: String, _ title: String, _ files: [String], done: Bool = true) throws -> Int {
-            let id = try Projects.enqueue(slug, kind, title)
-            try DB.x("INSERT INTO steps(work_id,project,node,key,state,result) VALUES(?,?,?,?,?,?)", id, slug, "build", "build:0", "done",
-                     (["files_changed": J(files)] as JSON).dump())
-            if done { try DB.workSet(id, ["state": "done"]) }
-            return id
+    /// A finished fix or feature with the files that its build changed.
+    private func finished(_ kind: String, _ title: String, _ files: [String] = [], _ payload: JSON = [:]) throws -> Int {
+        let id = try Projects.enqueue(slug, kind, title, payload: payload)
+        if !files.isEmpty {
+            try DB.x("INSERT INTO steps(work_id,project,node,key,state,result) VALUES(?,?,?,?,?,?)", id, slug, "build", "build:0", "done", (["files_changed": J(files)] as JSON).dump())
         }
-        _ = try item("fix", "Label is cut off", ["App/Main.swift"])
-        _ = try item("feature", "Dark colours", ["App/Main.swift", "App/Theme.swift"])
-        _ = try item("fix", "Picker opens slowly", ["App/Main.swift"])
-        let schedule = try item("fix", "Rings an hour late", ["App/Main.swift", "App/Schedule.swift"])
-        let list = try item("fix", "Cancelled entry stays", ["App/Main.swift"], done: false)
-        XCTAssertEqual(Verification.repeats(list, files: ["App/Main.swift"]).map { $0["id"].int }, [])
-        XCTAssertEqual(Verification.repeats(list, files: ["App/Main.swift", "App/Schedule.swift"]).map { $0["id"].int }, [schedule])
+        try DB.workSet(id, ["state": "done"])
+        return id
+    }
+
+    /// Nearly every fix of a small app changes its one big file. A fix was linked to every earlier one that had only that file in common.
+    func testAFileThatEveryFixChangesMakesNoRepeat() throws {
+        let main = "App/Main.swift"
+        _ = try finished("fix", "Label is cut off", [main])
+        _ = try finished("feature", "Dark colours", [main, "App/Theme.swift"])
+        let picker = try finished("fix", "Picker opens slowly", [main])
+        let schedule = try finished("fix", "Rings an hour late", [main, "App/Schedule.swift"])
+        let w = try Projects.enqueue(slug, "fix", "Cancelled entry stays")
+        XCTAssertEqual(Verification.repeats(w, files: [main]).map { $0["id"].int }, [])
+        XCTAssertEqual(Verification.repeats(w, files: [main, "App/Schedule.swift"]).map { $0["id"].int }, [schedule])
+        XCTAssertEqual(Verification.repeats(w, files: [main, "App/Store.swift", "App/List.swift", "App/Schedule.swift", "App/Row.swift"]).map { $0["id"].int }, [],
+                       "one telling file of five")
+        // Pilot app #19 and #17 had "alarm" and the big file in common, and the cause: with a telling word, that file counts.
+        let again = try Projects.enqueue(slug, "fix", "Picker is empty")
+        XCTAssertEqual(Verification.repeats(again, files: [main]).map { $0["id"].int }, [picker])
+    }
+
+    func testTheSymptomIsFoundUnderAnyTitle() throws {
+        let tone = try finished("fix", "Alarm rings the default tone instead of the recorded voice note")
+        let vague = try Projects.enqueue(slug, "fix", "Fix this bug again", payload: ["instructions": "It rings the default tone, not the recorded note."])
+        XCTAssertEqual(Verification.repeats(vague).map { $0["id"].int }, [tone])
+        _ = try finished("fix", "Fix alarm", [], ["instructions": "It is scheduled an hour late after the clocks change."])
+        XCTAssertEqual(Verification.repeats(try Projects.enqueue(slug, "fix", "Alarm label is cut off")).map { $0["title"].s }, [], "one word in common")
+    }
+
+    /// After enough reports of one symptom its words are the everyday words of the app.
+    func testTheFifthReportInTheSameWordsIsStillARepeat() throws {
+        for _ in 0..<4 { _ = try finished("fix", "Alarm rings twice") }
+        for title in ["Dark colours", "Bigger buttons"] { _ = try finished("feature", title) }
+        let w = try Projects.enqueue(slug, "fix", "The alarm rings twice again")
+        XCTAssertEqual(Verification.repeats(w).count, 4)
+        XCTAssertEqual(Verification.risk(w, kind: "fix"), "high")
+        let correction = try Projects.enqueue(slug, "fix", "The alarm rings twice", payload: ["delivery": "d1"])
+        XCTAssertEqual(Verification.risk(correction, kind: "fix"), "low", "a correction repeats nothing")
+        XCTAssertFalse(Verification.fixCriteria(correction).contains { $0.contains("earlier attempt") })
     }
 
     /// pilot app #25 fixed "Alarm rings the default tone on time instead of the recorded voice note". A new feature of the same app shares

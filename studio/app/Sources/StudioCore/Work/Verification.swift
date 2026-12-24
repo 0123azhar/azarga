@@ -20,10 +20,13 @@ public enum Verification {
         return parts.joined(separator: "\n")
     }
 
+    /// What was reported, without the criteria.
+    static func report(_ w: JSON) -> String {
+        w["payload"]["by"].s == "factory" ? w["title"].s : brief(w)             // the issues of one repository share the words of its template
+    }
+
     static func text(_ w: JSON) -> String {
-        let p = w["payload"]
-        if p["by"].s == "factory" { return w["title"].s }                       // the issues of one repository share the words of its template
-        return ([w["title"].s, p["instructions"].s, p["details"].s, p["idea"].s] + p["acceptance"].strings).joined(separator: " ")
+        w["payload"]["by"].s == "factory" ? w["title"].s : ([brief(w)] + w["payload"]["acceptance"].strings).joined(separator: " ")
     }
 
     static func terms(_ text: String) -> Set<String> {
@@ -33,8 +36,8 @@ public enum Verification {
         }.filter { !stop.contains($0) })
     }
 
-    /// An earlier item of the same app: the words of its title, and those of all its text.
-    private typealias Earlier = (row: JSON, title: Set<String>, text: Set<String>)
+    /// An earlier item of the same app: the words of its symptom, and those of all its text.
+    private typealias Earlier = (row: JSON, symptom: Set<String>, text: Set<String>)
 
     private static func earlier(than workId: Int, _ cur: JSON) -> [Earlier] {
         let rows = (try? DB.q("SELECT * FROM work WHERE project=? AND id<? AND kind IN ('feature','fix') AND payload NOT LIKE '%\"delivery\":%' ORDER BY id DESC LIMIT 40",
@@ -42,8 +45,14 @@ public enum Verification {
         return rows.map { row in
             var w = row
             w["payload"] = JSON.parse(row["payload"].s) ?? [:]
-            return (row, terms(row["title"].s), terms(text(w)))
+            return (row, symptom(w), terms(text(w)))
         }
+    }
+
+    /// The words that say what is wrong: those of the title, or of the description under a title like "Fix this bug again".
+    private static func symptom(_ w: JSON) -> Set<String> {
+        let title = terms(w["title"].s)
+        return title.count > 1 ? title : terms(report(w))
     }
 
     /// Words in every other item are what the app is about ("alarm" in an alarm clock). They say nothing unless a rarer one is shared too.
@@ -64,13 +73,15 @@ public enum Verification {
         }.map(\.row).prefix(limit))
     }
 
-    /// Earlier problems with the same symptom, in any state: their titles share at least half of the words of the shorter one. A whole
+    /// Earlier problems with the same symptom, in any state: two words in common, and at least half of those of the shorter one. A whole
     /// description does not tell: with a careful one, any two items of an app have a few words in common, and pilot app #28 "repeated" five.
     static func sameSymptom(_ workId: Int, _ cur: JSON) -> [JSON] {
-        let mine = terms(cur["title"].s), old = earlier(than: workId, cur), everyday = everyday(mine, old)
+        guard cur["payload"]["delivery"].isNull else { return [] }                 // a correction repeats nothing
+        let mine = symptom(cur), old = earlier(than: workId, cur), everyday = everyday(mine, old)
         return old.filter { o in
-            let common = mine.intersection(o.title), shorter = min(mine.count, o.title.count)
-            return reportsProblem(o.row) && !common.subtracting(everyday).isEmpty && common.count >= min(2, shorter) && common.count * 2 >= shorter
+            let common = mine.intersection(o.symptom), sizes = (min(mine.count, o.symptom.count), max(mine.count, o.symptom.count))
+            guard reportsProblem(o.row), common.count >= 2 || (!mine.isEmpty && mine == o.symptom), common.count * 2 >= sizes.0 else { return false }
+            return !common.subtracting(everyday).isEmpty || common.count * 4 >= sizes.1 * 3          // the fifth report in the same words, too
         }.map(\.row)
     }
 
@@ -98,17 +109,20 @@ public enum Verification {
     }
 
     /// Earlier items closed as done that this one repeats: the same symptom (`sameSymptom`), or an earlier fix that changed at least half of
-    /// the files this fix changed. A repeat means the earlier fix did not hold: pilot app #15–#22 closed the same alarm symptom six
-    /// times on simulator proof while a repeating notification left by the first build kept firing. [{id, title, root_cause, files}]
+    /// the files this fix changed. When those are files that every fix changes, a telling word has to be shared as well. A repeat means the
+    /// earlier fix did not hold: pilot app #15–#22 closed the same alarm symptom six times on simulator proof while a repeating
+    /// notification left by the first build kept firing. [{id, title, root_cause, files}]
     public static func repeats(_ workId: Int, files: [String] = []) -> [JSON] {
         guard let cur = try? DB.work(workId), reportsProblem(cur), cur["payload"]["delivery"].isNull else { return [] }
         var rows = sameSymptom(workId, cur).filter { $0["state"].s == "done" }
-        let mine = files.isEmpty || cur["kind"].s != "fix" ? [] : Set(files).subtracting(filesOfEveryFix(before: workId, cur["project"]))
-        if !mine.isEmpty {
-            let seen = Set(rows.map { $0["id"].int })
-            for r in (try? DB.q("SELECT * FROM work WHERE project=? AND id<? AND state='done' AND kind='fix' AND payload NOT LIKE '%\"delivery\":%' ORDER BY id DESC LIMIT 20",
-                                cur["project"], workId)) ?? [] where !seen.contains(r["id"].int) {
-                if Double(filesChanged(r["id"].int).intersection(mine).count) >= Double(mine.count) / 2 { rows.append(r) }
+        let mine = Set(files)
+        if cur["kind"].s == "fix", !mine.isEmpty {
+            let seen = Set(rows.map { $0["id"].int }), usual = filesOfEveryFix(before: workId, cur["project"]), telling = mine.subtracting(usual)
+            let words = symptom(cur), old = earlier(than: workId, cur), everyday = everyday(words, old)
+            for o in old where o.row["state"].s == "done" && o.row["kind"].s == "fix" && !seen.contains(o.row["id"].int) {
+                let shared = filesChanged(o.row["id"].int).intersection(mine), told = shared.subtracting(usual)
+                guard shared.count * 2 >= mine.count else { continue }
+                if !told.isEmpty && told.count * 2 >= telling.count || !words.intersection(o.symptom).subtracting(everyday).isEmpty { rows.append(o.row) }
             }
         }
         return rows.sorted { $0["id"].int < $1["id"].int }.suffix(5).map { r in
@@ -166,7 +180,7 @@ public enum Verification {
     }
 
     static func inferredMethods(_ w: JSON, _ criteria: [String]) -> Set<String> {
-        inferredMethods(text(w) + " " + criteria.joined(separator: " "))
+        inferredMethods(([report(w)] + criteria.filter { !asksAutomated($0) }).joined(separator: " "))
     }
 
     /// Prose only: quoted strings, `code` and dotted/camelCase identifiers ("sample.alarm", alarmEnabled) never imply hardware or a person.
@@ -181,7 +195,8 @@ public enum Verification {
     /// The criterion itself asks for an automated test ("A unit test shows …", "A UI check in the iOS Simulator shows …"): its words add no
     /// device/owner need. QA, which has read the test, and the audit still can.
     static func asksAutomated(_ c: String) -> Bool {
-        Rx("^\\s*(an? )?(unit|ui|automated|regression|integration)? ?(tests?|(tests?|checks?) in the (ios |ipados |watchos |tvos |visionos )?simulator) "
+        if Rx("\\b(real|physical|actual) (\\w+ )?(iphone|ipad|device|phone|watch|hardware)", ci: true).test(c) { return false }        // a test that runs there
+        return Rx("^\\s*(an? )?(unit|ui|automated|regression|integration)? ?(tests?|(tests?|checks?) in the (ios |ipados |watchos |tvos |visionos )?simulator) "
             + "(shows?|proves?|verif(y|ies)|asserts?|confirms?|checks?)\\b", ci: true).test(c)
     }
 
