@@ -164,7 +164,7 @@ public enum ChatBot {
         do {
             switch text.trimmed {
             case "/status":
-                let st = try AppState.state()
+                let st = try AppState.overview()
                 let dec = st["decisions"].arr.count
                 return try reply(st["status"].s + (dec > 0 ? "\n\n\(dec) item(s) need your decision." : "\n\nNothing needs you."))
             case "/new", "/reset":

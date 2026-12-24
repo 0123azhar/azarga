@@ -11,7 +11,7 @@ final class FrameworkBoundaryTests: Base {
 
     func testStudioPinsTheFrameworkRelease() throws {
         var vars = environment()
-        vars.removeValue(forKey: "SWILCHAIN_PATH")
+        for key in ["SWILCHAIN_PATH", "SWIFTPM_BUILD_DIR"] { vars.removeValue(forKey: key) }     // the second one wins over --scratch-path, and the tests hold its lock
         let dump = Sh.run(["swift", "package", "--scratch-path", Files.join(tmp, "manifest"), "dump-package"], cwd: Self.root.path, env: vars)
         XCTAssertTrue(dump.ok, dump.err)
         let manifest = try XCTUnwrap(JSON.parse(dump.out))

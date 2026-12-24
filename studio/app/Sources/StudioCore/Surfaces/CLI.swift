@@ -250,7 +250,25 @@ public enum CLI {
                 pos: 1...1) { a, o in
             let p = try Projects.new(a.pos[0], kind: a["kind"] ?? "app", platforms: (a["platforms"] ?? "ios,ipados").split(separator: ",").map(String.init),
                                      bundleId: a["bundle"], parent: a["parent"], scaffold: !a.has("no-scaffold"), github: a["github"])
-            o.set(true, "created \(p["slug"].s) at \(p["workdir"].s)", ["workspace: \(p["workspace"].s)"])
+            let slug = p["slug"].s, id = p["bundle_id"].s, apple = p["platforms"].strings.contains { Projects.apple.contains(Projects.family($0)) }
+            o.set(true, "created \(slug) at \(p["workdir"].s)", ["workspace: \(p["workspace"].s)"] + (!apple ? [] : !Projects.isPlaceholder(id) ? ["identifier: \(id)"]
+                : ["identifier: \(id) is a placeholder: Apple may refuse it on your own iPhone, and it cannot change after the first upload",
+                   "  set yours: studio bundle \(slug) com.yourname.\(id.split(separator: ".").last ?? "app")   for all new apps: studio bundle --prefix com.yourname"]))
+        },
+        Command(name: "bundle", usage: "[<app> [<id>]] [--prefix P]", help: "the identifier Apple knows each app by: list or change it (before the first upload); --prefix is what new ones start with",
+                pos: 0...2) { a, o in
+            if let prefix = a["prefix"] {
+                guard a.pos.isEmpty else { throw StudioError.value("--prefix is for all new apps; leave the app out") }
+                try Projects.setBundlePrefix(prefix)
+                return o.set(true, "new apps are called \(prefix).<name>")
+            }
+            if a.pos.count == 2 {
+                let files = try Projects.setBundle(a.pos[0], a.pos[1])
+                return o.set(true, "\(a.pos[0]) is \(a.pos[1])", files.map { "changed \($0)" })
+            }
+            let apps = try a.pos.isEmpty ? DB.q("SELECT slug, bundle_id FROM projects WHERE state<>'deleted' ORDER BY slug") : [project(a.pos[0])]
+            o.set(true, "new apps are called \(Projects.bundlePrefix ?? "com.example (a placeholder; set yours with --prefix com.yourname)").<name>",
+                  apps.map { "\($0["slug"].s): \(firstNonEmpty($0["bundle_id"].s, "no identifier"))" + (Projects.isPlaceholder($0["bundle_id"].s) ? " (placeholder)" : "") })
         },
         Command(name: "adopt", usage: "<repo> <name> [--kind app] [--platforms ios,ipados] [--bundle ID] [--base BRANCH] [--check]", help: "adopt an existing repo (worked on in a worktree); --check only reports",
                 pos: 2...2) { a, o in
@@ -274,17 +292,20 @@ public enum CLI {
             }
             o.set(true, "policy for \(a.pos[0])", p["policy"].dump(indent: 1).lines)
         },
-        Command(name: "suggest", usage: "<project> [--os ios|ipados|macos] [--queue N]",
-                help: "where the app stands in its life cycle and the work that moves it forward, best first; --queue N queues suggestion N", pos: 1...1) { a, o in
+        Command(name: "suggest", usage: "<project> [--os ios|ipados|macos] [--queue N] [--refresh]",
+                help: "where the app stands in its life cycle and the work that moves it forward, best first; --queue N queues suggestion N of the last list; "
+                    + "--refresh reads the app's GitHub issues for the next list and waits for them", pos: 1...1) { a, o in
+            if a.has("refresh") { let r = try AppState.readIssues(a.pos[0]); return o.set(r.ok, r.what) }
             let r = try AppState.advise(a.pos[0], a["os"] ?? ""), sug = r["suggestions"].arr
             if let q = a["queue"] {
-                guard let n = Int(q), n >= 1, n <= sug.count else { throw StudioError.value("--queue takes 1...\(sug.count)") }
-                let s = sug[n - 1]
+                let s = try AppState.suggestion(q, of: sug, a.pos[0], a["os"] ?? "")
                 let res = AppState.enqueue(a.pos[0], s["kind"].s, s["title"].s, os: s["os"].s, details: s["details"].s, start: s["start"].s)
                 return o.set(res["ok"].truthy, res["message"].s)
             }
             var rows = r["lifecycle"].arr.map { (AppState.platformNames[$0["os"].s].map { "\($0): " } ?? "") + $0["summary"].s }
             for l in r["lifecycle"].arr { rows += l["attention"].strings.map { "  needs you: \($0)" } }
+            if !r["github"].s.isEmpty { rows.append(r["github"].s) }
+            try AppState.remember(shown: sug, a.pos[0], a["os"] ?? "")
             rows += sug.enumerated().map { i, s in "\(i + 1). [\(s["kind"].s)\(s["os"].s.isEmpty ? "" : " · \(s["os"].s)")] \(s["title"].s)  (\(s["why"].s))" }
             o.set(true, "\(sug.count) suggestion(s) for \(a.pos[0])", rows)
         },
@@ -445,12 +466,10 @@ public enum CLI {
             o.set(lines[0].hasPrefix("OK") && d.missing.isEmpty, String(lines[0].drop { $0 != " " }.dropFirst()) + (d.missing.isEmpty ? "" : " (not in the guide: \(d.missing.joined(separator: ", ")))"), Array(lines.dropFirst()))
         },
         Command(name: "doctor", usage: "", help: "readiness checks without provider calls", pos: 0...0) { _, o in
-            var rows: [String] = [], ok = true
-            for b in ["claude", "codex", "code", "git"] {
-                let path = Config.findBin(b)
-                rows.append("bin \(b): \(path.isEmpty ? "MISSING" : path)")
-                ok = ok && (!path.isEmpty || b == "code")
-            }
+            Setup.invalidate()
+            _ = Setup.report(wait: true)
+            let setup = Setup.verdict()
+            var ok = setup.ok, rows = ["claude", "codex", "code", "git"].map { b in "bin \(b): \(firstNonEmpty(Config.findBin(b), "MISSING"))" }
             let chain = try DB.auditVerify()
             rows.append("audit chain: \(chain.ok ? "ok" : "BROKEN") (\(chain.rows) rows)")
             ok = ok && chain.ok
@@ -469,8 +488,13 @@ public enum CLI {
                 rows.append("app \(slug): \(line)")
                 ok = ok && !active
             }
+            let unnamed = try DB.q("SELECT slug, platforms FROM projects WHERE state='active' AND bundle_id LIKE 'com.example.%' ORDER BY slug")
+                .filter { (JSON.parse($0["platforms"].s) ?? []).strings.contains { Projects.apple.contains(Projects.family($0)) } }.map { $0["slug"].s }
+            if !unnamed.isEmpty {
+                rows.append("app identifier: \(unnamed.prefix(5).joined(separator: ", ")) still \(unnamed.count == 1 ? "has" : "have") the placeholder com.example.… → studio bundle APP ID, before the first upload")
+            }
             rows += Setup.missingLines()
-            o.set(ok, "doctor (no provider calls)", rows)
+            o.set(ok, "doctor (no provider calls)" + (setup.note.isEmpty || ok != setup.ok ? "" : ": \(setup.note)"), rows)
         },
         Command(name: "apple", usage: "connect --issuer ID [--key AuthKey_X.p8] [--key-id ID] [--team TEAMID] | status | disconnect",
                 help: "sign in to App Store Connect with an API key (verified with Apple, then used for uploads)", pos: 1...1) { a, o in

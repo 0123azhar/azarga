@@ -162,7 +162,7 @@
             "openWorldHint": false,
             "readOnlyHint": false
           },
-          "description": "Where an app stands in its life cycle (idea, building, stabilizing, testing, ready to release, released, preparing an update) and the work that moves it forward, best first with the reason: failing checks, unresolved failures, checks never run, changes without QA, release or update due, features the plan deferred, QA follow-ups found outside a change, open GitHub issues. os (optional): ios | ipados | macos; omitted = every OS the app builds for. Queue one with queue_work (pass its kind, title, details, os and start).",
+          "description": "Where an app stands in its life cycle (idea, building, stabilizing, testing, ready to release, released, preparing an update) and the work that moves it forward, best first with the reason: failing checks, unresolved failures, checks never run, changes without QA, release or update due, features the plan deferred, QA follow-ups found outside a change, open GitHub issues (github says how old they are). os (optional): ios | ipados | macos; omitted = every OS the app builds for. Queue one with queue_work (pass its kind, title, details, os and start).",
           "inputSchema": {
             "properties": {
               "app": {

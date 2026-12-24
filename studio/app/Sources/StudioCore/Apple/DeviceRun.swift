@@ -130,7 +130,7 @@ public enum DeviceRun {
     static func launch(_ p: JSON, _ wid: Int, _ d: JSON, prior: [Int]) throws -> JSON {
         let slug = p["slug"].s, app = Apple.appPath(slug, "ios-device"), udid = d["udid"].s, name = d["name"].s
         guard !app.isEmpty else { return ["result": "fail", "summary": "no device build to install", "device": J(name), "evidence": J(prior)] }
-        let bundle = firstNonEmpty(plistValue(Files.join(app, "Info.plist"), "CFBundleIdentifier"), p["bundle_id"].s)
+        let bundle = Apple.bundleId(app, p)
         let exe = firstNonEmpty(plistValue(Files.join(app, "Info.plist"), "CFBundleExecutable"), ((app as NSString).lastPathComponent as NSString).deletingPathExtension)
         let art = Config.artifacts(slug, wid), stamp = fmtTime(now(), "HHmmss"), log = Files.join(art, "device-run-\(stamp).log")
         let tc = try Apple.toolchain(), target = "\(d["type"].s) (\(d["model"].s))"

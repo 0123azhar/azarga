@@ -39,7 +39,8 @@ extension Factory {
             try? DB.kvSet("factory.next", .double(now() + max(10, Config.get("factory.poll_s").dbl)))
             try? DB.leaseRelease("factory", holder)
         }
-        for p in try apps() where slug == nil || p["slug"].s == slug {
+        for app in try apps() where slug == nil || app["slug"].s == slug {
+            let p = Sync.settled(app)
             guard try allowed(p), try mine() else { continue }
             var why = ""
             do { try round(p, mine) } catch { why = "\(error)".cut(300) }

@@ -168,7 +168,107 @@ final class ScaffoldTests: Base {
     }
 
     func testBadPlatformFailsCleanly() throws {
-        XCTAssertThrowsError(try Projects.new("Bad", platforms: ["macos"], parent: tmp))
+        XCTAssertThrowsError(try Projects.new("Bad", platforms: ["xbox"], parent: tmp))
+        XCTAssertThrowsError(try Projects.new("Bad", kind: "ap", parent: tmp)) { XCTAssertEqual("\($0)", "kind must be app, game or tool, not ap") }
         XCTAssertNil(try DB.project("bad"))
+        XCTAssertFalse(Files.exists(Files.join(tmp, "bad")))
+    }
+
+    /// The window and the Studio agent say "macos"; the scaffold knew only macos-appstore and macos-direct, so neither could make a Mac app.
+    func testAMacAppCanBeCreatedByTheNameOfItsSystem() throws {
+        XCTAssertEqual(try Projects.new("Clock", platforms: ["macos"], parent: tmp)["platforms"].strings, ["macos-appstore"])
+        XCTAssertEqual(try Projects.new("Ruler", kind: "tool", platforms: ["macos"], parent: tmp)["platforms"].strings, ["macos-direct"])
+        let r = CLI.main(["new", "Tide", "--platforms", "iOS, iPadOS,macOS,ios", "--parent", tmp])
+        XCTAssertEqual(r.code, 0, r.out)
+        XCTAssertEqual(try DB.project("tide")?["platforms"].strings, ["ios", "ipados", "macos-appstore"])
+        let m = OwnerMCP(), out = m.call("create_app", ["name": "Agenda", "platforms": "macos", "kind": "tool"])
+        XCTAssertFalse(out.contains("unknown platforms"), out)
+    }
+
+    func testAnAppThatIsNoGameGetsNoGameDocuments() throws {
+        let app = try Projects.new("Tide", parent: tmp)["workdir"].s
+        XCTAssertFalse(Files.exists(Files.join(app, "docs/gdd.md")))
+        XCTAssertEqual(JSON.parse(Files.read(Files.join(app, ".game/state.json")))?["tasks"].arr.count, 0)
+        let game = try Projects.new("Star Trip", kind: "game", parent: tmp)["workdir"].s
+        XCTAssertTrue(Files.exists(Files.join(game, "docs/gdd.md")))
+    }
+
+    /// "Café Übung" became caf-bung, and a name without Latin letters was refused. Folder, branch and identifier need plain letters; the app's
+    /// own name stays as it is.
+    func testANameInAnyScriptMakesAReadableFolder() throws {
+        XCTAssertEqual(["Café Übung", "Straße", "Smørrebrød", "Погода", "Tiny  Timer 2", "Bob's “Tea”", "!!!"].map(Projects.slugify),
+                       ["cafe-ubung", "strasse", "smorrebrod", "pogoda", "tiny-timer-2", "bob-s-tea", ""])
+        let p = try Projects.new("Café Übung", parent: tmp), config = try XCTUnwrap(Files.read(Files.join(p["workdir"].s, "Config/App.xcconfig")))
+        XCTAssertEqual([p["name"].s, p["slug"].s, p["bundle_id"].s], ["Café Übung", "cafe-ubung", "com.example.cafeubung"])
+        XCTAssertTrue(config.contains("PRODUCT_NAME = CafeUbung\n") && config.contains("CFBundleDisplayName = Café Übung\n"), config)
+        XCTAssertEqual(JSON.parse(Files.read(Files.join(p["workdir"].s, ".game/state.json")))?["slug"].s, "cafe-ubung")
+    }
+}
+
+/// The identifier that Apple knows an app by. It cannot change after the first upload, so the owner hears of a placeholder when it is made.
+final class IdentifierTests: Base {
+    private func git(_ dir: String, _ args: String...) -> String { Sh.run(["git", "-C", dir] + args).out.trimmed }
+
+    func testNewAppsTakeTheOwnersPrefix() throws {
+        XCTAssertNil(Projects.bundlePrefix)
+        XCTAssertEqual(try Projects.new("Tide", parent: tmp, scaffold: false)["bundle_id"].s, "com.example.tide")
+        // as `gs config bundle_prefix com.me` writes it; `studio new` ignored it
+        let settings = Files.join(Config.gsHome(), "config.json")
+        try Files.write(settings, #"{"bundle_prefix": "com.me", "other": 1}"#)
+        let p = try Projects.new("Moon Phase", parent: tmp)
+        XCTAssertEqual(p["bundle_id"].s, "com.me.moonphase")
+        XCTAssertTrue(try XCTUnwrap(Files.read(Files.join(p["workdir"].s, "Config/App.xcconfig"))).contains("PRODUCT_BUNDLE_IDENTIFIER = com.me.moonphase\n"))
+        XCTAssertEqual(try Projects.new("Own", bundleId: "org.other.own", parent: tmp, scaffold: false)["bundle_id"].s, "org.other.own")
+
+        try Projects.setBundlePrefix("org.me")
+        XCTAssertEqual(JSON.parse(Files.read(settings)), ["bundle_prefix": "org.me", "other": 1])
+        XCTAssertEqual(try Projects.new("Sun", parent: tmp, scaffold: false)["bundle_id"].s, "org.me.sun")
+        for bad in ["", "me", "com.my company", "com..me", "com.exämple"] { XCTAssertThrowsError(try Projects.setBundlePrefix(bad), bad) }
+        XCTAssertThrowsError(try Projects.new("Bad", bundleId: "com.my company.app", parent: tmp)) {
+            XCTAssertTrue("\($0)".contains("letters, digits, hyphens and periods"), "\($0)")
+        }
+        XCTAssertFalse(Files.exists(Files.join(tmp, "bad")))
+        try Files.write(settings, "{broken")
+        XCTAssertThrowsError(try Projects.setBundlePrefix("com.me"))
+        XCTAssertEqual(Files.read(settings), "{broken")                                 // never written over
+    }
+
+    func testTheOwnerHearsOfAPlaceholderWhenTheAppIsMade() throws {
+        let r = CLI.main(["new", "Tide", "--parent", tmp, "--no-scaffold"]).out
+        XCTAssertTrue(r.hasPrefix("OK: created tide at "), r)
+        XCTAssertTrue(r.contains("com.example.tide is a placeholder"), r)
+        XCTAssertTrue(r.contains("studio bundle tide com.yourname.tide"), r)
+        XCTAssertTrue(CLI.main(["bundle", "--prefix", "com.me"]).out.hasPrefix("OK: new apps are called com.me."))
+        let next = CLI.main(["new", "Moon", "--parent", tmp, "--no-scaffold"]).out
+        XCTAssertTrue(next.contains("identifier: com.me.moon\n"), next)
+        XCTAssertFalse(next.contains("placeholder"), next)
+        let all = CLI.main(["bundle"]).out
+        XCTAssertTrue(all.contains("tide: com.example.tide (placeholder)") && all.contains("moon: com.me.moon\n"), all)
+    }
+
+    func testChangingTheIdentifierChangesItEverywhereInOneCommit() throws {
+        let p = try Projects.new("Tide", parent: tmp), root = p["workdir"].s
+        try Files.write(Files.join(root, "App/Refresh.swift"), "let task = \"com.example.tide.refresh\", other = \"com.example.tidepool\"\n")
+        try Files.write(Files.join(root, "notes.txt"), "com.example.tide\n")
+        checkedGit(root, "add", "-A"); checkedGit(root, "commit", "-qm", "more")
+        try Files.write(Files.join(root, "wip.txt"), "the owner's own edit\n")
+
+        let r = CLI.main(["bundle", "tide", "com.me.tide"])
+        XCTAssertEqual(r.code, 0, r.out)
+        XCTAssertEqual(try DB.project("tide")?["bundle_id"].s, "com.me.tide")
+        XCTAssertTrue(Files.read(Files.join(root, "Config/App.xcconfig"))!.contains("PRODUCT_BUNDLE_IDENTIFIER = com.me.tide\n"))
+        XCTAssertTrue(Files.read(Files.join(root, "Config/Tests.xcconfig"))!.contains("PRODUCT_BUNDLE_IDENTIFIER = com.me.tide.tests\n"))
+        XCTAssertEqual(Files.read(Files.join(root, "App/Refresh.swift")), "let task = \"com.me.tide.refresh\", other = \"com.example.tidepool\"\n")
+        XCTAssertEqual(JSON.parse(Files.read(Files.join(root, ".game/state.json")))?["bundle_id"].s, "com.me.tide")
+        XCTAssertEqual(git(root, "status", "--porcelain"), "?? wip.txt")                 // committed, and the owner's file left alone
+        XCTAssertEqual(git(root, "log", "-1", "--format=%s"), "chore: app identifier com.me.tide")
+
+        XCTAssertTrue(CLI.main(["bundle", "tide", "tide"]).out.hasPrefix("FAIL"))
+        try Files.write(Files.join(root, "Config/App.xcconfig"), Files.read(Files.join(root, "Config/App.xcconfig"))! + "// mine\n")
+        XCTAssertThrowsError(try Projects.setBundle("tide", "com.me.tide2")) { XCTAssertTrue("\($0)".contains("Config/App.xcconfig"), "\($0)") }
+        XCTAssertEqual(try DB.project("tide")?["bundle_id"].s, "com.me.tide")
+        checkedGit(root, "checkout", "--", "Config/App.xcconfig")
+        XCTAssertTrue(try DB.leaseAcquire("repo:tide", "work:1"))
+        XCTAssertThrowsError(try Projects.setBundle("tide", "com.me.tide2")) { XCTAssertTrue("\($0)".contains("work is running on tide"), "\($0)") }
     }
 }

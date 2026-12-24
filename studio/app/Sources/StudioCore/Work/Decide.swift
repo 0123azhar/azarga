@@ -88,6 +88,7 @@ public enum Decide {
             } else if ["blocked", "failed"].contains(w["state"].s) {
                 var text = [head, "THE STUDIO IS STUCK (\(w["state"].s)):  \(firstNonEmpty(w["blocker"].s, w["last_result"].s, "no reason recorded").cut(400))",
                             w["next_action"].truthy ? "What it needs:  \(w["next_action"].s.cut(300))" : ""].filter { !$0.isEmpty }
+                if Workflow.needsCheck(w) { text = [head, "THE STUDIO ASKS YOU TO CHECK:  \(Question.ask(w["next_action"].s))"] }      // the checks follow, one by one
                 // Works / Still fails whenever a criterion lacks owner or real-device evidence, whatever stopped the run (work 22:
                 // verified on the phone, but blocked by the token budget). Other blocks keep try again and cancel.
                 let pend: JSON? = (try? Workflow.ownerPending(w["id"].int)) ?? nil, verify = pend?["gate"].truthy ?? false
@@ -276,7 +277,9 @@ public enum AppState {
         if let i = keys.firstIndex(of: stage) { at = i }
         else if stage.isEmpty, !["done", "cancelled"].contains(st) { at = -1 }       // not started yet: every step is still to do
         else { return [] }
-        let first = keys.firstIndex(of: Workflow.entry(w)) ?? 2
+        // A short fix has one step that does the work of Build. Whether a fix is one takes the models of what criteria need, which the chart does not.
+        let chosen = (JSON.parse(w["payload"].str) ?? w["payload"])["start"].s, plain = w["kind"].s == "fix" && Workflow.nodes[chosen] == nil
+        let first = keys.firstIndex(of: plain ? "build" : Workflow.entry(w)) ?? 2
         let ran = at < 0 ? [:] : stageRuns(w["id"].int)
         return pipe.enumerated().map { i, step in
             let s: String
@@ -422,17 +425,21 @@ public enum AppState {
     }
 
     /// One section per project: what it is doing now, the workflow step, and progress per platform it is built for.
-    public static func apps() throws -> [JSON] {
+    /// With `git` false, what git says about their folders is left out and only the studio's own database is read.
+    public static func apps(git: Bool = true) throws -> [JSON] {
         let cutOff = !Scheduler.isRunning(), paused = try DB.kvGet("paused_all").truthy
+        let all = try DB.q("SELECT slug FROM projects WHERE state != 'deleted' ORDER BY created").compactMap { try DB.project($0["slug"].str) }
+        // Git looks at all folders at the same time: one after another, a disk that is slow or busy made this take seconds.
+        if git { _ = together(all.flatMap { p -> [() -> Void] in [{ _ = repos(p) }, { _ = syncInfo(p) }] }) }
         var out: [JSON] = []
-        for row in try DB.q("SELECT slug FROM projects WHERE state != 'deleted' ORDER BY created") {
-            guard let p = try DB.project(row["slug"].str) else { continue }
+        for p in all {
             var work = try DB.q("SELECT * FROM work WHERE project=? ORDER BY id DESC LIMIT 30", p["slug"])
             if cutOff { for i in work.indices where work[i]["state"].s == "running" { work[i]["state"] = "queued" } }     // a start queues it again
             let cur = current(work), until = p["state"].s == "paused" ? "you reactivate the app" : paused ? "you press Resume everything" : ""
             func words(_ st: String) -> String { st == "queued" && !until.isEmpty ? "queued until \(until)" : stateWords[st] ?? st }
             var nowText = "No work queued yet."
-            if let c = cur {
+            if let c = cur, Workflow.needsCheck(c) { nowText = "Now: #\(c["id"].int) “\(c["title"].s.cut(90))” is built and tested, and needs your check." }
+            else if let c = cur {
                 let st = c["state"].s, open = !["done", "cancelled"].contains(st)
                 nowText = "\(open ? "Now" : "Last"): #\(c["id"].int) “\(c["title"].s.cut(90))” is \(words(st))"
                     + (c["blocker"].truthy && st != "done" ? " (\(c["blocker"].s.cut(160)))" : (try Workflow.advisedAgainst(c["id"].int)).map { ": \($0)" } ?? "") + "."
@@ -456,7 +463,9 @@ public enum AppState {
                         "repo": p["repo"], "adopted": .bool(Sync.adopted(p)), "trouble": trouble,
                         "choices": .array(Projects.apple.map { ["family": J($0), "name": J(platformNames[$0]!), "on": .bool(fams.contains($0))] }),
                         "building": J(plats.isEmpty ? "No platforms set" : "Building for: " + plats.map { $0["name"].s }.joined(separator: ", ")),
-                        "pipeline": .array(cur.map(pipeline) ?? []), "platforms": .array(plats), "repos": repos(p), "factory": try Factory.view(p), "sync": { var y = syncInfo(p); y["in_progress"] = .bool(work.contains { !["done", "cancelled"].contains($0["state"].s) }); return y }(), "git_checked": J(gitCheckedAt()),
+                        "pipeline": .array(cur.map(pipeline) ?? []), "platforms": .array(plats), "factory": try Factory.view(p),
+                        "repos": git ? repos(p) : .null, "git_checked": J(git ? gitCheckedAt() : ""),
+                        "sync": { var y = git ? syncInfo(p) : [:]; y["in_progress"] = .bool(work.contains { !["done", "cancelled"].contains($0["state"].s) }); return y }(),
                         "work": .array(work.map { w in
                             let pl = JSON.parse(w["payload"].str) ?? [:]
                             let steps = (try? DB.q("SELECT role,provider,model,effort,tokens FROM steps WHERE work_id=? ORDER BY id", w["id"])) ?? []
@@ -475,8 +484,9 @@ public enum AppState {
         return out
     }
 
-    public static func state() throws -> JSON {
-        let remote = try Remote.status(), apps = try apps()
+    /// What the studio does now and what it needs from the owner. With `git` false it asks no other program, so it is there at once.
+    static func overview(git: Bool = false) throws -> JSON {
+        let apps = try apps(git: git)
         let dec = try Decide.items(), ids = Set(dec.map { $0["work"]["id"].int })
         let told = Set(dec.map { $0["work"] }.filter { $0["blocker"].s.hasPrefix(AppFolder.blocker) }.map { $0["project"].s })
         let lost = apps.filter { $0["state"].s == "active" && !$0["trouble"].isNull && !told.contains($0["slug"].s) }
@@ -484,20 +494,39 @@ public enum AppState {
         let running = Scheduler.isRunning(), paused = try DB.kvGet("paused_all").truthy
         return ["running": .bool(running), "status": J(try Decide.statusLine()), "queued": .int(try Decide.queued()),
                 "paused_all": .bool(paused), "can_start": .bool(try !running && !paused && Decide.left() > 0),
-                "decisions": .array(dec.map { ["work": $0["work"]["id"], "text": $0["text"], "options": $0["options"]] }),
+                "decisions": .array(dec.map { ["work": $0["work"]["id"], "app": $0["work"]["project"], "text": $0["text"], "options": $0["options"]] }),
                 "waits": .array((Config.damage().map { [J("Settings: \($0)")] } ?? []) + lost + (try Notify.waiting()).filter { !ids.contains(Int($0["key"].s.split(separator: ":").first ?? "") ?? -1) }.map { $0["line"] }),
-                "apps": .array(apps),
-                "models": Models.state(), "remote": remote, "links": OwnerMCP.links(remote: remote), "unknown_clients": J(Connections.unmatched()), "setup": Setup.report(), "chat": ChatBot.status(),
-                "usage": .array(try Quota.grouped { r in
-                    ["pool": r["pool"], "win": r["win"], "used": J(r["used_pct"].isNull ? "?" : "\(Int(r["used_pct"].dbl.rounded()))%"),
-                     "pct": r["used_pct"], "resets": J(when(r["resets_at"].optDbl)), "label": r["label"], "throttle": r["throttle"],
-                     "billing": r["billing"], "members": r["members"], "source": r["source"]]
-                }), "usage_ask": Quota.pendingAsks(), "reserve": Config.get("reserve")]
+                "apps": .array(apps)]
     }
 
-    /// The studio working copy and its remotes, for the app page. Local git only
-    /// (no fetch); cached until the owner presses Refresh, because the app state is polled.
-    private static var repoCache: [String: (Date, JSON)] = [:]
+    public static func state() throws -> JSON {
+        // `gh` and launchd are asked while git looks at the folders.
+        let setup = Beside { Setup.report() }, chat = Beside { ChatBot.status() }
+        var s = try overview(git: true)
+        let remote = try Remote.status()
+        s["models"] = Models.state()
+        s["remote"] = remote
+        s["links"] = OwnerMCP.links(remote: remote)
+        s["unknown_clients"] = J(Connections.unmatched())
+        s["usage"] = try usage()
+        s["usage_ask"] = Quota.pendingAsks()
+        s["reserve"] = Config.get("reserve")
+        s["setup"] = setup.value
+        s["chat"] = chat.value
+        return s
+    }
+
+    /// Plan usage per account and window, for people to read.
+    static func usage() throws -> JSON {
+        .array(try Quota.grouped { r in
+            ["pool": r["pool"], "win": r["win"], "used": J(r["used_pct"].isNull ? "?" : "\(Int(r["used_pct"].dbl.rounded()))%"),
+             "pct": r["used_pct"], "resets": J(when(r["resets_at"].optDbl)), "label": r["label"], "throttle": r["throttle"],
+             "billing": r["billing"], "members": r["members"], "source": r["source"]]
+        })
+    }
+
+    /// The studio working copy and its remotes, for the app page. Local git only (no fetch).
+    private static let folders = Lately(), syncs = Lately()
     private static let repoLock = NSLock()
     static func repos(_ p: JSON) -> JSON {
         func row(_ path: String, _ label: String, _ note: String, locked: Bool = false) -> JSON {
@@ -506,26 +535,25 @@ public enum AppState {
         guard Sync.adopted(p) else {
             return [row(p["workdir"].s, "App folder", "The studio and you share this folder. Don't edit while work runs; what you leave uncommitted gets a commit of its own first.")]
         }
-        return [row(p["repo"].s, "Your checkout · edit here",
-                    "Your own clone on your base branch. Edit, commit and run your Claude/Codex chats here."),
-                row(p["workdir"].s, "Studio worktree · do not edit",
+        return .array(together([{ row(p["repo"].s, "Your checkout · edit here",
+                    "Your own clone on your base branch. Edit, commit and run your Claude/Codex chats here.") },
+                { row(p["workdir"].s, "Studio worktree · do not edit",
                     "The studio's private copy on branch \(Sync.branch(p)). Its agents edit and commit here. Don't open it in an editor or start chats in it; stray edits are committed automatically before the next work item.",
-                    locked: true)]
+                    locked: true) }]))
     }
 
-    /// Local git status is re-read at most this often per folder, so every app stays current without hammering git on each poll.
-    static let gitTTL: TimeInterval = 60
+    /// Local git status is read again after this time, or at once after Refresh and a sync action, so every app stays current without hammering
+    /// git on each poll. The window shows the last one meanwhile, with its time. One older than `gitOld`, as after a sleep, is not shown.
+    static var gitTTL: TimeInterval = 60
+    static let gitOld: TimeInterval = 300
 
-    /// Studio branch vs base for adopted apps (cached up to gitTTL, or until Refresh / a sync action).
-    private static var syncCache: [String: (Date, JSON)] = [:]
+    /// Studio branch vs base for adopted apps.
     static func syncInfo(_ p: JSON) -> JSON {
         let slug = p["slug"].s
-        repoLock.lock(); defer { repoLock.unlock() }
-        if let (t, j) = syncCache[slug], Date().timeIntervalSince(t) < gitTTL { return j }
-        let j = (try? Sync.status(slug)) ?? ["adopted": false]
-        syncCache[slug] = (Date(), j)
-        return j
+        return syncs.value(slug, due: gitTTL, old: gitOld) { before in (try? Sync.status(slug)) ?? before ?? ["adopted": false] }
     }
+
+    private static func forgetFolders() { folders.forget(); syncs.forget() }
 
     /// An app whose folder the studio cannot use: {kind, why, fix, found: folders that hold its repository now}; null while it can.
     private static var troubleCache: [String: (Date, JSON)] = [:]
@@ -554,21 +582,21 @@ public enum AppState {
         } catch { return ["ok": false, "message": J("The folder was not changed: \(error).")] }
     }
 
-    /// Git status is read only on demand (Refresh button, a sync action, first view); never on the poll timer.
+    /// The next state waits for git.
     public static func refreshGit() -> JSON {
-        repoLock.lock(); syncCache = [:]; repoCache = [:]; troubleCache = [:]; repoLock.unlock()
+        forgetFolders()
+        repoLock.withLock { troubleCache = [:] }
         return ["ok": true, "message": "Folder and sync status refreshed."]
     }
     static func gitCheckedAt() -> String {
-        repoLock.lock(); defer { repoLock.unlock() }
-        guard let t = (repoCache.values.map(\.0) + syncCache.values.map(\.0)).min() else { return "" }
+        guard let t = [folders.oldest, syncs.oldest].compactMap({ $0 }).min() else { return "" }
         let f = DateFormatter(); f.dateFormat = "HH:mm:ss"; return f.string(from: t)
     }
 
     /// Sync from the app: one-line result for the status bar; refreshes the cached git views.
     /// Commit the owner's changes, merge both ways (see Sync.combine); the app then rebuilds and relaunches.
     public static func combine(_ slug: String) -> JSON {
-        defer { repoLock.lock(); syncCache = [:]; repoCache = [:]; repoLock.unlock() }
+        defer { forgetFolders() }
         do {
             let (changed, what, lines) = try Sync.combine(slug)
             let ok = changed || what.contains("already")
@@ -580,7 +608,7 @@ public enum AppState {
 
     /// Switch an app between the shared folder and a separate studio copy (see Sync.setShared).
     public static func setShared(_ slug: String, _ shared: Bool) -> JSON {
-        defer { repoLock.lock(); syncCache = [:]; repoCache = [:]; repoLock.unlock() }
+        defer { forgetFolders() }
         do {
             let (changed, what, lines) = try Sync.setShared(slug, shared)
             return ["ok": .bool(changed), "message": J(what.prefix(1).uppercased() + what.dropFirst() + ". " + lines.joined(separator: "; "))]
@@ -590,7 +618,7 @@ public enum AppState {
     }
 
     public static func sync(_ slug: String, _ mode: Sync.Mode) -> JSON {
-        defer { repoLock.lock(); syncCache = [:]; repoCache = [:]; repoLock.unlock() }
+        defer { forgetFolders() }
         do {
             let (changed, what, lines) = try Sync.run(slug, mode)
             let ok = changed || what.contains("up to date")
@@ -601,36 +629,43 @@ public enum AppState {
     }
 
     static func repoInfo(_ path: String, label: String) -> JSON {
-        repoLock.lock(); defer { repoLock.unlock() }
-        let prev = repoCache[path]
-        if let (t, j) = prev, Date().timeIntervalSince(t) < gitTTL { return j }
-        func git(_ a: [String]) -> String { Sh.run(["git", "-C", path] + a, timeout: 10).out.trimmingCharacters(in: .whitespacesAndNewlines) }
+        folders.value(path, due: gitTTL, old: gitOld) { readFolder(path, label: label, $0) }
+    }
+
+    /// Under load (builds, agents holding the index) git can fail or take too long. That is not "no changes" and "no remote": what it could not
+    /// say stays as `before`, or is left out.
+    private static func readFolder(_ path: String, label: String, _ before: JSON?) -> JSON {
         var j: JSON = ["label": J(label), "path": J(path), "exists": .bool(Files.exists(path))]
-        if Files.exists(path), Sh.run(["git", "-C", path, "rev-parse", "--git-dir"], timeout: 10).code == 0 {
-            let branch = git(["branch", "--show-current"])
-            j["git"] = true
-            j["branch"] = J(branch.isEmpty ? "detached" : branch)
-            j["head"] = J(git(["log", "-1", "--format=%h %s · %cr"]))
-            j["changes"] = .int(git(["status", "--porcelain"]).split(separator: "\n").count)
-            let up = git(["rev-parse", "--abbrev-ref", "@{upstream}"])
-            j["upstream"] = J(up)
-            if !up.isEmpty {
-                let ab = git(["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]).split(whereSeparator: { $0 == "\t" || $0 == " " })
-                if ab.count == 2 { j["ahead"] = .int(Int(ab[0]) ?? 0); j["behind"] = .int(Int(ab[1]) ?? 0) }
+        guard Files.exists(path) else { return j }
+        let asked = [["status", "--porcelain=v2", "--branch"], ["log", "-1", "--format=%h %s · %cr"], ["remote", "-v"]]
+        let said = together(asked.map { a in { Sh.run(["git", "-C", path] + a, timeout: 20) } }), status = said[0], log = said[1], remotes = said[2]
+        guard said.contains(where: { $0.ok }) else { return status.code == 124 ? before ?? j : j }
+        j["git"] = true
+        if status.ok {
+            var about: [String: String] = [:], changes = 0
+            for line in status.out.lines where !line.isEmpty {
+                guard line.hasPrefix("# ") else { changes += 1; continue }
+                let f = line.dropFirst(2).split(separator: " ", maxSplits: 1).map(String.init)
+                if f.count == 2 { about[f[0]] = f[1] }
             }
-            // Under load (builds, agents holding the index) git can time out; an empty answer then is not "no remote",
-            // so keep the last known remotes instead of flashing "No remote".
-            let rem = Sh.run(["git", "-C", path, "remote"], timeout: 20)
-            if rem.code != 0, let old = prev?.1["remotes"], !old.arr.isEmpty { j["remotes"] = old } else {
-            j["remotes"] = .array(rem.out.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n").map { r in
-                let url = git(["remote", "get-url", String(r)])
-                var web = ""
-                if let s = GitHubBridge.slug(url) { web = "https://github.com/\(s)" }
-                else if url.hasPrefix("https://") { web = url.hasSuffix(".git") ? String(url.dropLast(4)) : url }
-                return ["name": J(String(r)), "url": J(url), "web": J(web), "github": J(GitHubBridge.slug(url) ?? "")]
-            }) }
+            let branch = about["branch.head"] ?? "", apart = (about["branch.ab"] ?? "").split(separator: " ").compactMap { Int($0) }     // "+1 -2"
+            j["branch"] = J(branch == "(detached)" ? "detached" : branch)
+            j["changes"] = .int(changes)
+            j["upstream"] = J(about["branch.upstream"] ?? "")
+            if apart.count == 2 { j["ahead"] = .int(apart[0]); j["behind"] = .int(-apart[1]) }
+        } else {
+            for k in ["branch", "changes", "upstream", "ahead", "behind"] { if let v = before?[k], !v.isNull { j[k] = v } }
         }
-        repoCache[path] = (Date(), j)
+        j["head"] = log.code == 124 ? before?["head"] ?? "" : J(log.out.trimmed)
+        guard remotes.ok else { j["remotes"] = before?["remotes"] ?? .null; return j }
+        var known: Set<String> = []
+        j["remotes"] = .array(remotes.out.lines.compactMap { line in                // "origin<tab>URL (fetch)", then the same for push
+            let f = line.components(separatedBy: "\t"), rest = f.dropFirst().joined(separator: "\t")
+            guard !f[0].isEmpty, known.insert(f[0]).inserted else { return nil }
+            let url = rest.range(of: " (", options: .backwards).map { String(rest[..<$0.lowerBound]) } ?? rest, hub = GitHubBridge.slug(url)
+            let web = hub.map { "https://github.com/\($0)" } ?? (url.hasPrefix("https://") ? url.hasSuffix(".git") ? String(url.dropLast(4)) : url : "")
+            return ["name": J(f[0]), "url": J(url), "web": J(web), "github": J(hub ?? "")]
+        })
         return j
     }
 
@@ -749,21 +784,6 @@ public enum AppState {
         } catch {
             return ["ok": false, "message": J("Not queued: \(error).")]
         }
-    }
-
-    /// Up to 3 open GitHub issues for the app through the GitHub MCP bridge (empty if unavailable). Cached 5 min.
-    private static var issueCache: [String: (Date, [JSON])] = [:]
-    static func githubIssues(_ p: JSON) -> [JSON] {
-        let slug = p["slug"].s
-        if let (t, v) = repoLock.withLock({ issueCache[slug] }), Date().timeIntervalSince(t) < 300 { return v }
-        var v: [JSON] = []
-        if GitHubBridge.status() == "on", let (owner, repo) = try? GitHubBridge.repo(p),
-           let (text, err) = try? GitHubBridge.shared.call("list_issues", ["owner": J(owner), "repo": J(repo), "state": "OPEN", "perPage": 3], timeout: 30), !err {
-            let j = JSON.parse(text) ?? [:]
-            v = Array((j.arr.isEmpty ? j["issues"].arr : j.arr).filter { $0["pull_request"].isNull }.prefix(3))
-        }
-        repoLock.withLock { issueCache[slug] = (Date(), v) }
-        return v
     }
 
     /// An app's work items (open only unless all), newest first, for chats and editors.

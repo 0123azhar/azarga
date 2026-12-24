@@ -11,6 +11,9 @@ public enum Simulator {
     static let systemRunner: Runner = { args, timeout in Sh.run(args, timeout: timeout) }
     static var runner: Runner = systemRunner
 
+    /// Installs the newest iOS runtime (Apple: "Downloading and installing additional Xcode components"). About 9 GB, so only the owner runs it.
+    static let download = "xcodebuild -downloadPlatform iOS"
+
     private enum Command {
         case list
         case boot(String)
@@ -50,15 +53,24 @@ public enum Simulator {
                 return ["name": d["name"], "udid": d["udid"], "runtime": J(name), "state": d["state"]]
             }
         }.sorted { a, b in
-            let ar = a["runtime"].s, br = b["runtime"].s
-            return ar == br ? a["name"].s < b["name"].s : ar < br
+            let order = (a["runtime"].s as NSString).compare(b["runtime"].s, options: .numeric)      // the newest first: iOS-9-3 < iOS-26-0 < iOS-27-10
+            return order == .orderedSame ? a["name"].s < b["name"].s : order == .orderedDescending
         }
         guard !devices.isEmpty else {
             return ["state": "unavailable", "reason": "no-ios-runtime",
-                    "detail": "No available iOS Simulator runtime or device is installed. Add one in Xcode > Settings > Components.", "devices": []]
+                    "detail": J("No available iOS Simulator runtime or device is installed. Run `\(download)` in Terminal (about 9 GB), or add one in "
+                              + "Xcode > Settings > Components."), "devices": []]
         }
         return ["state": "ready", "reason": "ready", "detail": "\(devices.count) available iOS Simulator device\(devices.count == 1 ? "" : "s").",
                 "devices": .array(devices)]
+    }
+
+    /// Which Simulator an app is checked on when neither the caller nor `apple.simulator` names one: an app for the iPad alone does not belong
+    /// on an iPhone, which is what any other app gets ("").
+    static func wanted(_ p: JSON, _ named: String = "") -> String {
+        let systems = p["platforms"].strings
+        guard named.trimmed.isEmpty, ["", "auto", "off"].contains(Config.get("apple.simulator").s), systems.contains("ipados"), !systems.contains("ios") else { return named }
+        return "ipad"
     }
 
     /// Boot one previously discovered Simulator and wait until it is ready. This is

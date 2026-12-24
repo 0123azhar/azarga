@@ -99,7 +99,7 @@ public enum Learn {
         }
     }
 
-    private static var needsCache: (key: String, device: Logistic, owner: Logistic)?
+    static var needsCache: (key: String, device: Logistic, owner: Logistic)?
     private static var vectors: [String: [Float]] = [:]
 
     static func needsData() -> [(t: String, d: Double, o: Double, w: Double)] {

@@ -35,10 +35,16 @@ public enum Config {
      "rag": {"approved_domains": ["developer.apple.com", "docs.swift.org", "support.apple.com"], "employer_terms": [], "web_ttl_days": 30, "semantic": true, "min_similarity": 0.6}}
     """
 
-    public static func defaults() -> JSON {
-        var d = JSON.parse(defaultsText)!
-        d["products_dir"] = .string(productsDir())
-        return d
+    private static let builtIn = JSON.parse(defaultsText)!
+
+    public static func defaults() -> JSON { withProductsDir(builtIn) }
+
+    /// Its default depends on where the toolkit is now, so it is looked up when it is asked for.
+    private static func withProductsDir(_ settings: JSON) -> JSON {
+        guard settings["products_dir"].isNull else { return settings }
+        var s = settings
+        s["products_dir"] = .string(productsDir())
+        return s
     }
 
     public static func gsHome() -> String { env("GAME_STUDIO_HOME") ?? Files.join(NSHomeDirectory(), ".game-studio") }
@@ -60,21 +66,42 @@ public enum Config {
         return .object(out)
     }
 
-    public static func load() -> JSON {
-        merge(defaults(), JSON.parse(Files.read(Files.join(home(), "config.json"))) ?? [:])
+    /// config.json as it was last read, with the settings that it gives over the built-in ones. `valid` is false when it is not JSON.
+    private struct Stored { let file: String, text: Data?, valid: Bool, settings: JSON }
+    private static var last: Stored?
+    private static let lock = NSLock()
+    /// Tests: how often the file was parsed.
+    private(set) static var parsed = 0
+
+    /// The window, the commands and the agents' servers all change this file, and what one stores holds for all at once. So it is read for
+    /// each setting, which costs next to nothing, and parsed only when its content is another: its size and times can stay the same.
+    private static func stored() -> Stored {
+        let file = Files.join(home(), "config.json"), text = FileManager.default.contents(atPath: file)
+        return lock.withLock {
+            if let last, last.file == file, last.text == text { return last }
+            parsed += 1
+            let own = text.flatMap { JSON.parse(String(decoding: $0, as: UTF8.self)) }
+            let new = Stored(file: file, text: text, valid: own != nil, settings: merge(builtIn, own ?? [:]))
+            last = new
+            return new
+        }
     }
 
-    public static func get(_ path: String) -> JSON { load().at(path) }
+    public static func load() -> JSON { withProductsDir(stored().settings) }
+
+    public static func get(_ path: String) -> JSON {
+        let s = stored().settings
+        return (path == "products_dir" ? withProductsDir(s) : s).at(path)
+    }
 
     /// Set when config.json cannot be read or is not JSON: a comma too many after an edit by hand, or empty after a full disk. No stored setting
     /// applies then, also none that switched a provider or remote approvals off, so no work starts.
     static func damage() -> String? {
-        let f = Files.join(home(), "config.json")
-        guard let text = Files.read(f) else {
+        let s = stored(), f = s.file
+        guard s.text != nil else {
             return Files.exists(f) ? "\(f) cannot be read, so every setting has its default value and none can be changed. Correct its permissions." : nil
         }
-        guard JSON.parse(text) == nil else { return nil }
-        return "\(f) is not valid JSON, so every setting has its default value and none can be changed. Correct the file by hand."
+        return s.valid ? nil : "\(f) is not valid JSON, so every setting has its default value and none can be changed. Correct the file by hand."
     }
 
     /// Change the stored overrides. A file that does not parse stays as it is: writing would replace every setting the owner has with

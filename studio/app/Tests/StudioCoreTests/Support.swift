@@ -27,31 +27,25 @@ class Base: XCTestCase {
             }
             setenv(key, value, 1)
         }
-        let old = env("GAME_STUDIO_HOME")
-        let github = GitHubBridge.transport, xcode = XcodeBridge.transport, vscode = VSCodeBridge.transport
-        let keychain = DirectUsage.keychain, codexFile = DirectUsage.codexFile, http = DirectUsage.http
-        let userHome = Config.userStudioHome
-        addTeardownBlock {
-            Config.userStudioHome = userHome
-            XcodeBridge.transport = xcode
-            XcodeBridge.shared.reset()
-            GitHubBridge.transport = github
-            GitHubBridge.shared.reset()
-            VSCodeBridge.transport = vscode
-            DirectUsage.keychain = keychain
-            DirectUsage.codexFile = codexFile
-            DirectUsage.http = http
-            if let old { setenv("GAME_STUDIO_HOME", old, 1) } else { unsetenv("GAME_STUDIO_HOME") }
-        }
-        setenv("GAME_STUDIO_HOME", Files.join(tmp, "gshome"), 1)
-        Config.userStudioHome = Files.join(tmp, "user-home", ".game-studio")   // never the owner's real toolkit pointer
+        addTeardownBlock { [tmp] in Base.offline(home: tmp) }
+        Base.offline(home: tmp)
         for p in ["claude", "codex"] { try Config.set("providers.\(p).sim", true) }
-        XcodeBridge.transport = { _ in ["result": ["tools": []]] }      // no real Xcode in tests
+    }
+
+    /// Nothing outside the tests answers: no Xcode, GitHub, VS Code, Keychain, auth.json or network, and the studio's data is below `home`. It also
+    /// holds after the test, because a thread can outlive it.
+    private static func offline(home: String) {
+        setenv("GAME_STUDIO_HOME", Files.join(home, "gshome"), 1)
+        Config.userStudioHome = Files.join(home, "user-home", ".game-studio")      // never the owner's real toolkit pointer
+        XcodeBridge.transport = { _ in ["result": ["tools": []]] }
         XcodeBridge.shared.reset()
         GitHubBridge.transport = { _ in ["result": ["tools": []]] }
         GitHubBridge.shared.reset()
         VSCodeBridge.transport = nil
-        DirectUsage.keychain = { _ in ("not found", nil, "test") }      // no real Keychain, auth.json or network in tests
+        Projects.gh = { args, _ in ShResult(code: 1, out: "", err: "no GitHub in tests: gh \(args.joined(separator: " "))") }
+        Setup.ghSignedIn = { false }
+        DirectUsage.keychain = { _ in ("not found", nil, "test") }
+        Setup.simulator = { ["state": "ready", "devices": []] }         // no simctl in tests
         DirectUsage.codexFile = { nil }
         DirectUsage.http = { url, _ in throw StudioError.transport("no network in tests: \(url)") }
     }
@@ -61,6 +55,24 @@ class Base: XCTestCase {
         try DB.x("INSERT INTO projects(slug,name,repo,kind,platforms,bundle_id,workdir,created) VALUES(?,?,?,?,?,?,?,?)",
                  slug, slug.capitalized, workdir, kind, "[\"ios\"]", "com.example.\(slug)", workdir, now())
         return try DB.x("INSERT INTO work(project,kind,title,created,updated) VALUES(?,?,?,?,?)", slug, "feature", "t", now(), now()).lastRowId
+    }
+
+    /// Xcode, GitHub and VS Code each serve one tool that the owner may use. Gives what they were asked, as "GitHub tools/list".
+    func outsideServers() throws -> Locked<[String]> {
+        let asked = Locked<[String]>([])
+        func server(_ name: String, _ tool: String) -> @Sendable (JSON) throws -> JSON {
+            { m in
+                asked.withValue { $0.append("\(name) \(m["method"].s)") }
+                guard m["method"].s == "tools/list" else { return ["result": ["content": [["type": "text", "text": J("ran \(m["params"]["name"].s)")]]]] }
+                return ["result": ["tools": [["name": J(tool), "description": "d", "inputSchema": ["type": "object", "properties": [:]]]]]]
+            }
+        }
+        XcodeBridge.transport = server("Xcode", "DocumentationSearch")
+        GitHubBridge.transport = server("GitHub", "list_issues")
+        VSCodeBridge.transport = server("VS Code", "hover")
+        for s in [XcodeBridge.shared, GitHubBridge.shared] { s.reset() }
+        try Files.write(Files.join(VSCodeBridge.dir(), "1.json"), "{\"pid\": 1, \"socket\": \"\(Files.join(tmp, "none.sock"))\", \"folders\": []}")
+        return asked
     }
 
     /// Every write of one stored value fails from now on, as with a full disk; reads still work.

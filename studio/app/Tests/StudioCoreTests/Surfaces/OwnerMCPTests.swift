@@ -260,7 +260,7 @@ final class OwnerMCPTests: Base {
 
 final class OwnerWorkEditTests: Base {
     func testSetupChecklistAndFormatDrift() throws {
-        defer { Setup.find = Setup.locate; Setup.ghSignedIn = { GitHubBridge.token() != nil }; Setup.invalidate() }
+        defer { Setup.find = Setup.locate; Setup.invalidate() }
         Setup.find = { _ in "" }; Setup.ghSignedIn = { false }
         var r = Setup.check()
         XCTAssertEqual([r["required_missing"].int, r["missing"].int], [2, r["items"].arr.count])
@@ -298,6 +298,23 @@ final class OwnerWorkEditTests: Base {
         try DB.workSet(id, ["state": "running"])
         XCTAssertTrue(m.call("update_work", ["work": .int(id), "title": "x"]).hasPrefix("FAIL"))
         XCTAssertTrue(m.call("update_work", ["work": .int(id), "action": "cancel"]).contains("cancelled"))
+    }
+}
+
+final class OwnerServerStartTests: Base {
+    /// An app that connects waited for Xcode's bridge and the GitHub server before its first answer, also for one from the studio's own
+    /// database. They start when the list of tools or one of theirs is asked for.
+    func testOutsideServersStartWithTheFirstUseOfTheirTools() throws {
+        let asked = try outsideServers(), m = OwnerMCP()
+        XCTAssertNotNil(m.handle(["jsonrpc": "2.0", "id": 1, "method": "initialize", "params": ["clientInfo": ["name": "t"]]]))
+        XCTAssertTrue(m.call("studio_overview").hasPrefix("OK"))
+        XCTAssertTrue(m.call("no_such_tool").contains("unknown tool no_such_tool"))
+        XCTAssertEqual(asked.v, [])
+        XCTAssertTrue(m.call("xcode_DocumentationSearch", ["query": "SwiftData"]).hasPrefix("OK"), "without a list before it")
+        XCTAssertEqual(asked.v.filter { $0.hasSuffix("tools/list") }.count, 3)
+        let list = m.handle(["jsonrpc": "2.0", "id": 2, "method": "tools/list"])?["result"]["tools"].arr.map { $0["name"].s } ?? []
+        XCTAssertTrue(Set(["studio_overview", "xcode_DocumentationSearch", "github_list_issues", "vscode_hover"]).isSubset(of: list), "\(list)")
+        XCTAssertEqual(asked.v.filter { $0.hasSuffix("tools/list") }.count, 3, "one list for as long as the server runs")
     }
 }
 

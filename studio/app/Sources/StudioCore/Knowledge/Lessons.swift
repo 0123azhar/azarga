@@ -2,7 +2,8 @@
 // and a debug round then fixed it — a proof lesson only once the gate passes, so it says how the fix was proven. The few most relevant,
 // unexpired lessons go into later plan/build/debug/qa prompts within a fixed character budget. Stored in the RAG index (kind 'lesson').
 // Each lesson has a track record (kv 'lesson_track'): a first-try pass after it was used counts as helped, a failure as missed.
-// Proven lessons rank first, live longer and are shared with every project; lessons that never help are retired.
+// Proven lessons rank first and live longer; lessons that never help are retired. Every project gets a lesson that helped twice, and at once a
+// fact about Apple's platform that real hardware or the owner has proven. What names a part of the app it comes from is never shared.
 @_spi(Internal) import SwilChainCore
 import Foundation
 
@@ -19,6 +20,7 @@ public enum Lessons {
 
     /// The fix passed `node` (verify, qa, or proof for device/owner/audit/checks failures): save the pending lesson, if any.
     static func confirm(_ s: inout JSON, _ slug: String, _ node: String, proof: String = "") {
+        if node == "proof" { shareFact(s, slug) }
         let l = s["lesson_pending"], origin = l["origin"].s
         guard l.truthy, (["verify", "qa"].contains(origin) ? origin : "proof") == node, !l["cause"].s.isEmpty || !l["fix"].s.isEmpty else { return }
         s["lesson_pending"] = .null
@@ -26,6 +28,49 @@ public enum Lessons {
         let r = try? Rag.ingestText("project:\(slug)", "lesson:work-\(s["work_id"].int)-\(s["debug_round"].int)", text, "lesson",
                                 title: "lesson", ttlDays: max(1, Config.get("lessons")["ttl_days"].dbl))
         if r == "added" || r == "updated" { Activity.append(s["work_id"].int, "📝 lesson saved: \(l["cause"].s.cut(100))") }
+    }
+
+    /// Where a fact can come from: the kinds of evidence that say how the platform really behaves. A Simulator, a Mac or a build cannot.
+    private static let observed = "(kind IN ('runtime','owner-observed') OR (kind='real-device' AND check_name IN ('test','install+launch','runtime')))"
+
+    /// The work is proven. When its newest round reported how Apple's platform behaves (`platform_fact`), and the proof is from real hardware or
+    /// the owner, every app gets that sentence now: the next one should not have to find it out on a device again. One per work item.
+    private static func shareFact(_ s: JSON, _ slug: String) {
+        let wid = s["work_id"].int
+        guard let p = (try? DB.project(slug)) ?? nil,
+              let step = (try? DB.one("SELECT result FROM steps WHERE work_id=? AND state='done' AND node IN ('build','quick_fix','debug') ORDER BY id DESC LIMIT 1", wid)) ?? nil,
+              let told = JSON.parse(step["result"].s)?["platform_fact"].s, !told.trimmed.isEmpty else { return }
+        let fact = told.replacingOccurrences(of: "`", with: "").trimmed, commit = firstNonEmpty(s["candidate_sha"].s, Git.head(p["workdir"].s))
+        let proof = (try? DB.q("SELECT kind, device FROM evidence WHERE work_id=? AND commit_sha=? AND result='pass' AND " + observed, wid, commit)) ?? []
+        guard !proof.isEmpty, (30...300).contains(fact.count), platform.test(fact), !namesApp(fact, p, devices: proof.map { $0["device"].s }) else { return }
+        let r = try? Rag.ingestText("shared", "lesson:fact-work-\(wid)", "Platform fact: \(fact)", "lesson", title: "lesson",
+                                    ttlDays: max(1, Config.get("lessons")["ttl_days"].dbl) * 3)
+        guard r == "added" || r == "updated" else { return }
+        _ = try? DB.audit("lesson.shared", project: slug, work: wid, ["fact": J(fact)])
+        Activity.append(wid, "📝 platform fact proven; now shared with every app: \(fact.cut(100))")
+    }
+
+    /// Something of Apple's that a fact about the platform names.
+    private static let platform = Rx("\\b(iOS|iPadOS|macOS|watchOS|tvOS|visionOS|iPhone|iPad|Xcode|App Store|TestFlight|SwiftUI|Info\\.plist|UserDefaults|FileManager|[A-Z][A-Za-z]+Kit|(NS|UN|UI|CF|CG|CL|CM|AV|SK|WK|PH|BG|MK|CB)[A-Z][A-Za-z]+)\\b")
+
+    /// Content, people, devices, places on a disk, files and work items, whatever the app: quoted text, @, an absolute path, "Kim's iPhone", #12, AC3.
+    private static let particular = Rx("[\"“”„«»@~]|://|(^|\\s)/\\w|['’]s (iPhone|iPad|Mac|Apple)|#\\d|\\bAC\\d|\\d{6}|"
+        + "\\b(?!Info\\.plist)[\\w+-]+\\.(swift|m|mm|h|json|plist|xcconfig|entitlements|xcprivacy|x?cstrings|strings|storyboard|xib|xcodeproj|pbxproj|storekit|caf|wav|aiff?|m4a|mp3|mov|mp4|"
+        + "png|jpe?g|heic|svg|pdf|md|txt|csv|sqlite|db|py|sh|gd|tscn)\\b")
+
+    /// Whether a text names a part of the app that it comes from: its name, identifier or code, or something that `particular` finds. It would mean
+    /// nothing in another app and tells what this one is about, so it stays here. When that cannot be told, it does too.
+    static func namesApp(_ text: String, _ p: JSON?, devices: [String] = []) -> Bool {
+        if particular.test(text) || DB.redact(text) != text { return true }
+        let names = [p?["name"].s, p?["slug"].s, p?["bundle_id"].s, NSFullUserName(), NSUserName()].compactMap { $0 } + devices
+        if names.contains(where: { $0.count > 2 && Rx("(?<![\\w])" + NSRegularExpression.escapedPattern(for: $0) + "(?![\\w])", ci: true).test(text) }) { return true }
+        // Names from code, like ToneLibrary, playNext or last_tone. The app's own ones are those that its files declare or have as a string.
+        let tokens = Set(Rx("\\b\\w*([a-z][A-Z]|_)\\w*\\b").all(text).map { $0[0] }).subtracting(["iOS", "iPadOS", "macOS", "watchOS", "tvOS", "visionOS", "iPhone", "iPad", "SwiftUI", "TestFlight"]).sorted()
+        guard !tokens.isEmpty else { return false }
+        guard let p, Files.isDir(p["workdir"].s) else { return true }
+        let any = "(" + tokens.joined(separator: "|") + ")"
+        return Sh.run(["git", "-C", p["workdir"].s, "grep", "-qE", "-e", "(struct|class|enum|actor|protocol|typealias|func|var|let|case|def|const)[ \t]+\(any)([^A-Za-z0-9_]|$)", "-e", "\"\(any)\"",
+                       "--", "*.swift", "*.m", "*.mm", "*.h", "*.c", "*.cpp", "*.gd", "*.py", "*.js", "*.ts"]).code != 1      // 1: none of them
     }
 
     /// A repeat (the symptom came back after earlier "done" fixes) passed the proof gate: save why the earlier fixes missed it, so the
@@ -99,7 +144,7 @@ public enum Lessons {
     }
 
     /// The first verify after a build: score the lessons that plan/build were given. A pass counts as helped (the lesson lives
-    /// longer; after 2 it is shared with every project), a failure as missed (3 misses and no help retires it).
+    /// longer; after 2 it is shared with every project, unless it names a part of this one), a failure as missed (3 misses and no help retires it).
     static func outcome(_ work: Int, passed: Bool) {
         try? DB.tx {
             var u = try DB.kvGet(usedKey)
@@ -119,9 +164,15 @@ public enum Lessons {
                     try DB.x("UPDATE rag_docs SET expires=? WHERE id=?", now() + ttl * Double(min(r["helped"].int + 1, 6)), id)
                     if r["helped"].int == 2, d["scope"].s != "shared",
                        let text = try DB.one("SELECT group_concat(text, '\n') t FROM rag_fts WHERE doc_id=?", id)?["t"].str {
-                        _ = try? Rag.ingestText("shared", d["source"].s, text.replacingOccurrences(of: "[lesson]\n", with: ""), "lesson", title: "lesson", ttlDays: ttl / 86400 * 3)
-                        try DB.audit("lesson.shared", ref: "rag:\(id)")
-                        Activity.append(work, "📝 a lesson helped twice; now shared with every app")
+                        // how it was proven names a device of the owner's
+                        let general = text.replacingOccurrences(of: "[lesson]\n", with: "").lines.filter { !$0.hasPrefix("Proven by: ") }.joined(separator: "\n")
+                        if namesApp(general, try DB.project(String(d["scope"].s.dropFirst("project:".count)))) {
+                            Activity.append(work, "📝 a lesson helped twice; it names parts of this app, so it stays with this app")
+                        } else {
+                            _ = try? Rag.ingestText("shared", d["source"].s, general, "lesson", title: "lesson", ttlDays: ttl / 86400 * 3)
+                            try DB.audit("lesson.shared", ref: "rag:\(id)")
+                            Activity.append(work, "📝 a lesson helped twice; now shared with every app")
+                        }
                     }
                 } else if r["missed"].int >= 3, r["helped"].int == 0 {
                     try DB.x("UPDATE rag_docs SET expires=? WHERE id=?", now() - 1, id)

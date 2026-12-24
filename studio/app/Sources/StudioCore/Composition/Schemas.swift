@@ -33,12 +33,15 @@ public enum Schemas {
     /// Handed to later agents through `Board`; free to produce because the agent answers anyway.
     static let notes = Field("notes", .list(.model(note)), "up to 8 notes for the agents after you, [] if none: map = a file region that mattered "
         + "and what it does; ruled-out = a cause you checked and excluded, with the evidence. Only what you verified in the code", fallback: [])
+    /// Lessons hands it to every app once this work is proven on real hardware or by the owner.
+    static let platformFact = Field("platform_fact", .str, "one sentence about how Apple's platform itself behaves that you established here, that names Apple's "
+        + "API and that any other app can rely on; empty if none. Never a name, file, text, device or person of this app: agents of other apps read it", fallback: "")
     public static let buildResult = Model("BuildResult", [Field("status", .lit(["done", "blocked"])), Field("summary", .str),
         Field("files_changed", strs), Field("tests_added", strs), Field("blocked_reason", .str), notes])
     public static let fixResult = Model("FixResult", [Field("status", .lit(["done", "blocked"])), Field("summary", .str),
         Field("files_changed", strs), Field("tests_added", strs), Field("blocked_reason", .str),
         Field("diagnosis", .lit(["reproduced", "evidence-backed", "not-established"]), "how the root cause was established before editing"),
-        Field("root_cause", .str), Field("behavior_evidence", .str, "evidence the requested behavior works, or the exact device/manual check still required"), notes])
+        Field("root_cause", .str), Field("behavior_evidence", .str, "evidence the requested behavior works, or the exact device/manual check still required"), notes, platformFact])
     public static let finding = Model("Finding", [Field("severity", .lit(["P0", "P1", "P2", "P3"])), Field("title", .str), Field("detail", .str),
         Field("file", .str),
         Field("kind", .lit(["defect", "proof-gap"]), "defect: the code is wrong or incomplete and a code change would fix it; proof-gap: the code "
@@ -54,7 +57,7 @@ public enum Schemas {
         Field("findings", .list(.model(finding))), Field("tests_added", strs), Field("gates_checked", strs),
         Field("acceptance_checks", .list(.model(acceptanceCheck))), notes])
     public static let debugResult = Model("DebugResult", [Field("root_cause", .str), Field("fix_summary", .str), Field("files_changed", strs),
-        Field("confidence", .lit(["low", "medium", "high"])), notes])
+        Field("confidence", .lit(["low", "medium", "high"])), notes, platformFact])
     public static let proofItem = Model("ProofItem", [Field("id", .str, "criterion id, e.g. AC2"), Field("proven", .bool),
         Field("next", .lit(["none", "owner-check", "better-evidence"]), "if not proven: owner-check when only a person can observe it, better-evidence when a test or probe could prove it"),
         Field("reason", .str)])

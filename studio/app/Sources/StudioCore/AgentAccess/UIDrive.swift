@@ -1,6 +1,6 @@
 // Drive the app under test like a person would: launch it on this Mac or in the iOS Simulator, look at it (accessibility tree +
-// screenshot), and tap, type, press keys and scroll. Uses the macOS Accessibility API on the app (or on Simulator.app, which exposes
-// the simulated app's elements), so it needs the Accessibility permission for the process that runs the studio, and Screen Recording
+// screenshot), and tap, type, press keys and scroll. Uses the macOS Accessibility API on the app (or on the app that shows
+// the simulator and exposes the simulated app's elements: SimulatorWindow), so it needs the Accessibility permission for the process that runs the studio, and Screen Recording
 // for macOS window screenshots (simulator screenshots need neither). Missing permissions are reported as blockers for the owner.
 @_spi(Internal) import SwilChainCore
 import Foundation
@@ -73,36 +73,45 @@ public enum UIDrive {
             StoredProcess.remember(pid, in: &s)
             s["own"] = true
         case "ios-sim":
-            let (sel, st) = Apple.readySimulator(simulator)
+            let (sel, st) = Apple.readySimulator(Simulator.wanted(p, simulator))
             guard let d = sel else { return ["result": "blocked", "summary": st["detail"]] }
             let udid = d["udid"].s
-            _ = Apple.sh(["open", "-a", Apple.simulatorApp(), "--args", "-CurrentDeviceUDID", udid], timeout: 60)
+            let viewer = SimulatorWindow.app(), title = SimulatorWindow.title(d)
+            if viewer.isHub, try Apple.devices().contains(where: { $0["name"].s == d["name"].s }) {
+                return ["result": "blocked", "summary": J("a connected device has the same name as the simulator \(d["name"].s), so their windows cannot be told apart; "
+                                                          + "rename the device, or choose another simulator (apple.simulator)")]
+            }
+            let show = SimulatorWindow.command(viewer, udid: udid)
+            _ = Apple.sh(show, timeout: 60)
             let b = try Apple.xcode(project, workId, "ios-sim", "build", device: d)
             if b["result"].s != "pass" { return ["result": b["result"], "summary": J("simulator build failed: \(b["summary"].s)")] }
             let app = Apple.appPath(project, "ios-sim")
             guard !app.isEmpty else { return ["result": "fail", "summary": "no simulator build to install"] }
             let i = Apple.sh(["xcrun", "simctl", "install", udid, app], timeout: 300)
             if i.0 != 0 { return ["result": "fail", "summary": J("install failed: \(i.1.trimmed.tail(300))")] }
-            let l = Apple.sh(["xcrun", "simctl", "launch", "--terminate-running-process", udid, p["bundle_id"].s], timeout: 120)
+            let bundle = Apple.bundleId(app, p)
+            s["bundle"] = J(bundle)
+            let l = Apple.sh(["xcrun", "simctl", "launch", "--terminate-running-process", udid, bundle], timeout: 120)
             if l.0 != 0 { return ["result": "fail", "summary": J("launch failed: \(l.1.trimmed.tail(300))")] }
-            // Simulator.app was opened before the build; it may have been closed meanwhile or not be listed yet: open it again and wait
+            // The window was opened before the build; it may have been closed meanwhile or not be listed yet: open it again and wait
             func running() -> NSRunningApplication? {
-                NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.iphonesimulator").first
-                    ?? Apple.sh(["pgrep", "-x", "Simulator"], timeout: 10).1.lines.compactMap { pid_t($0.trimmed) }.first.flatMap { NSRunningApplication(processIdentifier: $0) }
+                NSRunningApplication.runningApplications(withBundleIdentifier: SimulatorWindow.bundles[viewer.isHub ? 1 : 0]).first
+                    ?? Apple.sh(["pgrep", "-x", viewer.isHub ? "DeviceHub" : "Simulator"], timeout: 10).1.lines.compactMap { pid_t($0.trimmed) }.first.flatMap { NSRunningApplication(processIdentifier: $0) }
             }
             var found = running()
-            if found == nil {
-                let o = Apple.sh(["open", "-a", Apple.simulatorApp(), "--args", "-CurrentDeviceUDID", udid], timeout: 60)
+            if found == nil || viewer.isHub {                     // Device Hub: brings the window to the front, and makes it again if it was closed
+                let o = Apple.sh(show, timeout: 60)
                 for _ in 0..<30 where found == nil { Thread.sleep(forTimeInterval: 0.5); found = running() }
                 if found == nil {
-                    return ["result": "blocked", "summary": J("the app runs in Simulator \(d["name"].s) but Simulator.app did not open"
-                                                            + (o.0 == 0 ? "" : ": \(o.1.trimmed.cut(200))") + "; open Simulator, then call ui_launch again")]
+                    return ["result": "blocked", "summary": J("the app runs in Simulator \(d["name"].s) but \((viewer.path as NSString).lastPathComponent) did not open"
+                                                            + (o.0 == 0 ? "" : ": \(o.1.trimmed.cut(200))") + "; open it, then call ui_launch again")]
                 }
             }
-            guard let sim = found else { return ["result": "fail", "summary": "Simulator.app is not running"] }
+            guard let sim = found else { return ["result": "fail", "summary": "the app that shows the simulator is not running"] }
             sim.activate()
             StoredProcess.remember(sim.processIdentifier, in: &s)
             s["udid"] = J(udid)
+            if viewer.isHub { s["window"] = J(title) }
             s["device"] = d["name"]
         default: throw StudioError.value("platform must be macos or ios-sim")
         }
@@ -122,7 +131,7 @@ public enum UIDrive {
     /// What `quit` found: no session, the app gone, or the app still running 5 s after the quit request (a modal sheet, a hang).
     public enum QuitResult: Equatable { case nothing, quit, stillRunning(pid_t) }
 
-    /// Quit the app the studio launched (never Simulator.app itself; the simulated app is terminated instead). An app still
+    /// Quit the app the studio launched (never the one that shows the simulator; the simulated app is terminated instead). An app still
     /// running after 5 s keeps its session, so ui_view and ui_quit still reach it.
     static var quitGrace = 5.0                                   // tests shorten it
 
@@ -130,7 +139,7 @@ public enum UIDrive {
     public static func quit(_ project: String) -> QuitResult {
         let s = session(project)
         if s["platform"].s == "ios-sim", let p = try? DB.project(project) {
-            _ = Apple.sh(["xcrun", "simctl", "terminate", s["udid"].s, p["bundle_id"].s], timeout: 60)
+            _ = Apple.sh(["xcrun", "simctl", "terminate", s["udid"].s, firstNonEmpty(s["bundle"].s, p["bundle_id"].s)], timeout: 60)
         } else if s["own"].truthy, alive(project) {
             let p = pid(project), end = now() + quitGrace
             NSRunningApplication(processIdentifier: p)?.terminate()
@@ -164,6 +173,50 @@ public enum UIDrive {
         "AXMenuItem", "AXDisclosureTriangle", "AXSegmentedControl"]
     static let simChrome: Set<String> = ["Home", "Lock", "Rotate Left", "Rotate Right", "Volume Up", "Volume Down", "Save Screen", "Action"]
 
+    /// An element of the accessibility tree, for the search for the simulated screen.
+    private struct Node: ScreenPart {
+        let ax: AXUIElement
+        var role: String { str(ax, kAXRoleAttribute) }
+        var subrole: String { str(ax, kAXSubroleAttribute) }
+        var title: String { str(ax, kAXTitleAttribute) }
+        var children: [Node] { ((attr(ax, kAXChildrenAttribute) as? [AXUIElement]) ?? []).map(Node.init) }
+    }
+
+    /// The window of Device Hub that shows this app's simulator.
+    private static func hubWindow(_ project: String) -> Node? {
+        let p = pid(project), title = session(project)["window"].s
+        guard p > 0, !title.isEmpty else { return nil }
+        return Node(ax: AXUIElementCreateApplication(p)).children.first { $0.role == "AXWindow" && $0.title == title }
+    }
+
+    /// The simulated screen in that window; nil without the window. Device Hub fills it in only while it is the active app, and never in a
+    /// window that was already open when the simulator started: that one is closed and opened again, once for each launch.
+    private static func hubScreen(_ project: String, _ app: AXUIElement) -> AXUIElement? {
+        let title = session(project)["window"].s
+        func screen(tries: Int) -> AXUIElement? {
+            for n in 0..<tries {
+                if n > 0 { Thread.sleep(forTimeInterval: 0.25) }
+                if let s = SimulatorWindow.screen(Node(ax: app), title: title), !s.children.isEmpty { return s.ax }
+            }
+            return nil
+        }
+        if let s = screen(tries: 1) { return s }
+        activate(project)
+        if let s = screen(tries: 12) { return s }
+        var s = session(project)
+        if !s["reopened"].truthy {
+            s["reopened"] = true
+            try? Files.write(sessionPath(project), s.dump())
+            if let w = hubWindow(project), let close = attr(w.ax, kAXCloseButtonAttribute) {
+                AXUIElementPerformAction(close as! AXUIElement, kAXPressAction as CFString)
+                Thread.sleep(forTimeInterval: 0.5)
+            }
+            _ = Apple.sh(SimulatorWindow.command(SimulatorWindow.app(), udid: s["udid"].s), timeout: 60)
+            if let s = screen(tries: 24) { return s }
+        }
+        return SimulatorWindow.screen(Node(ax: app), title: title)?.ax
+    }
+
     /// Visible elements worth reporting (actionable, or carrying text), in reading order. Capped for token cost.
     static func elements(_ project: String, cap: Int = 200) -> [El] {
         let p = pid(project)
@@ -185,7 +238,7 @@ public enum UIDrive {
             if role == "AXMenuBar" { return }
             for c in (attr(e, kAXChildrenAttribute) as? [AXUIElement]) ?? [] { walk(c, depth + 1) }
         }
-        walk(app, 0)
+        if session(project)["window"].s.isEmpty { walk(app, 0) } else if let screen = hubScreen(project, app) { walk(screen, 0) }
         return out
     }
 
@@ -236,6 +289,7 @@ public enum UIDrive {
     }
 
     static func activate(_ project: String) {
+        if let w = hubWindow(project) { AXUIElementPerformAction(w.ax, kAXRaiseAction as CFString) }    // typed keys go to the window in front
         NSRunningApplication(processIdentifier: pid(project))?.activate()
         Thread.sleep(forTimeInterval: 0.2)
     }
@@ -258,7 +312,11 @@ public enum UIDrive {
     public static func tap(_ project: String, id: Int?, label: String, x: Int?, y: Int?) throws -> String {
         try ready(project)
         activate(project)
-        if id == nil, label.isEmpty, let x, let y { click(CGPoint(x: x, y: y)); settle(); return "clicked at \(x),\(y)" }
+        if id == nil, label.isEmpty, let x, let y {
+            if !session(project)["window"].s.isEmpty {
+                try SimulatorWindow.check(CGPoint(x: x, y: y), in: hubScreen(project, AXUIElementCreateApplication(pid(project))).map(frame))
+            }
+            click(CGPoint(x: x, y: y)); settle(); return "clicked at \(x),\(y)" }
         let e = try target(project, id, label)
         let acts = (attr(e.ax, "AXActionNames") as? [String]) ?? {
             var a: CFArray?; AXUIElementCopyActionNames(e.ax, &a); return (a as? [String]) ?? []
@@ -274,8 +332,19 @@ public enum UIDrive {
     static let keys: [String: CGKeyCode] = ["return": 36, "enter": 36, "tab": 48, "space": 49, "delete": 51, "backspace": 51, "escape": 53,
                                             "left": 123, "right": 124, "down": 125, "up": 126, "home": 115, "end": 119, "pageup": 116, "pagedown": 121]
 
-    static func post(_ code: CGKeyCode, text: String? = nil, flags: CGEventFlags = []) {
-        let src = CGEventSource(stateID: .hidSystemState)
+    static let modifiers: [(flag: CGEventFlags, code: CGKeyCode)] = [(.maskCommand, 55), (.maskShift, 56), (.maskAlternate, 58), (.maskControl, 59)]
+
+    /// `held` presses the modifiers as keys of their own, for a simulator: it is told which keys are down, and ignores the flags of a key.
+    static func post(_ code: CGKeyCode, text: String? = nil, flags: CGEventFlags = [], held: Bool = false) {
+        let src = CGEventSource(stateID: .hidSystemState), mods = held ? modifiers.filter { flags.contains($0.flag) } : []
+        func modifier(_ m: (flag: CGEventFlags, code: CGKeyCode), down: Bool) {
+            guard let ev = CGEvent(keyboardEventSource: src, virtualKey: m.code, keyDown: down) else { return }
+            ev.flags = down ? flags : []
+            ev.post(tap: .cghidEventTap)
+            usleep(15_000)
+        }
+        for m in mods { modifier(m, down: true) }
+        defer { for m in mods.reversed() { modifier(m, down: false) } }
         for down in [true, false] {
             guard let ev = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down) else { continue }
             ev.flags = flags
@@ -297,11 +366,36 @@ public enum UIDrive {
                settable.boolValue, AXUIElementSetAttributeValue(e.ax, kAXValueAttribute as CFString, text as CFString) == .success {
                 settle(); return "set \(e.role) \"\(e.label)\" to \"\(text.cut(60))\""
             }
+            if session(project)["platform"].s == "ios-sim" { return try typeInSimulator(project, text, e) }
             click(CGPoint(x: e.frame.midX, y: e.frame.midY))
             usleep(300_000)
         }
+        if session(project)["platform"].s == "ios-sim" { return try typeInSimulator(project, text, nil) }
         for ch in text { post(0, text: String(ch)) }
         settle()
+        return "typed \(text.count) characters"
+    }
+
+    /// Type with the keys that carry the text, or paste what has none. A field that stays as it was is an error, not a success.
+    private static func typeInSimulator(_ project: String, _ text: String, _ field: El?) throws -> String {
+        let before = field.map { str($0.ax, kAXValueAttribute) }
+        if let field {
+            for _ in 0..<2 where (attr(field.ax, kAXFocusedAttribute) as? Bool) != true {        // a field in a sheet that still moves misses a click
+                click(CGPoint(x: field.frame.midX, y: field.frame.midY))
+                for _ in 0..<5 where (attr(field.ax, kAXFocusedAttribute) as? Bool) != true { Thread.sleep(forTimeInterval: 0.2) }
+            }
+        }
+        if let keys = SimulatorWindow.strokes(text) {
+            for k in keys { post(k.code, flags: k.shift ? .maskShift : [], held: true) }
+        } else {
+            let r = Sh.run(["xcrun", "simctl", "pbcopy", session(project)["udid"].s], input: text, timeout: 30)
+            guard r.ok else { throw StudioError.value("this text has characters without a key, and pasting it failed: \(r.text.trimmed.cut(200))") }
+            post(9, flags: .maskCommand, held: true)                                                       // cmd+v, from the simulator's own clipboard
+        }
+        settle()
+        if let field, let before, !text.isEmpty, ["AXTextField", "AXTextArea"].contains(field.role), str(field.ax, kAXValueAttribute) == before {
+            throw StudioError.value("the text did not reach \(field.role) \"\(firstNonEmpty(field.label, before))\": tap it, look with ui_view, then type again")
+        }
         return "typed \(text.count) characters"
     }
 
@@ -310,7 +404,7 @@ public enum UIDrive {
         let k = try chord(combo)
         try ready(project)
         activate(project)
-        post(k.code, text: k.text, flags: k.flags)
+        post(k.code, text: k.text, flags: k.flags, held: session(project)["platform"].s == "ios-sim")
         settle()
         return "pressed \(combo)"
     }

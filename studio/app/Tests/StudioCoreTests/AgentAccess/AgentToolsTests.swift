@@ -6,8 +6,9 @@ import XCTest
 @testable import StudioCore
 
 final class AgentToolsTests: Base {
-    // Seatbelt permits writes throughout the system temp folder. Keep the denial fixture outside that grant.
-    override var temporaryParent: String { FrameworkBoundaryTests.root.appendingPathComponent(".build").path }
+    // Seatbelt permits writes throughout the system temp folder. Keep the denial fixture outside that grant, and only that: the checkout can be on
+    // a slow disk, where one test after another waited for its database.
+    override var temporaryParent: String { name.contains("Sandboxed") ? FrameworkBoundaryTests.root.appendingPathComponent(".build").path : super.temporaryParent }
     var p: JSON = .null
     var root: String { Files.resolve(p["workdir"].s) }
 

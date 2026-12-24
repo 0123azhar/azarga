@@ -36,6 +36,15 @@
     "usage": "<name> [--kind app] [--platforms ios,ipados] [--bundle ID] [--parent DIR] [--no-scaffold] [--github private|public]"
   },
   {
+    "help": "the identifier Apple knows each app by: list or change it (before the first upload); --prefix is what new ones start with",
+    "name": "bundle",
+    "pos": [
+      0,
+      2
+    ],
+    "usage": "[<app> [<id>]] [--prefix P]"
+  },
+  {
     "help": "adopt an existing repo (worked on in a worktree); --check only reports",
     "name": "adopt",
     "pos": [
@@ -54,13 +63,13 @@
     "usage": "<project> [--set JSON]"
   },
   {
-    "help": "where the app stands in its life cycle and the work that moves it forward, best first; --queue N queues suggestion N",
+    "help": "where the app stands in its life cycle and the work that moves it forward, best first; --queue N queues suggestion N of the last list; --refresh reads the app's GitHub issues for the next list and waits for them",
     "name": "suggest",
     "pos": [
       1,
       1
     ],
-    "usage": "<project> [--os ios|ipados|macos] [--queue N]"
+    "usage": "<project> [--os ios|ipados|macos] [--queue N] [--refresh]"
   },
   {
     "help": "queue work: product|feature|fix|release|qa, optionally on a chosen provider, model and effort",
