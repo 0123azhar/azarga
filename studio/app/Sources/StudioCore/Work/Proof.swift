@@ -48,8 +48,8 @@ public enum Proof {
         for (i, c) in criteria.enumerated() {
             var why: [String: String] = [:]
             let discipline = isDiscipline(c)
-            if !discipline {
-                let rule = Verification.asksAutomated(c) ? [] : Verification.inferredMethods(c)
+            if !discipline, !Verification.asksAutomated(c) {         // that one says itself what proves it: its words are no reason for a phone
+                let rule = Verification.inferredMethods(c)
                 if rule.contains("real-device") { why["real-device"] = "rule" }
                 if rule.contains("owner") { why["owner"] = "rule" }
                 if let m = learned(c) {
@@ -74,7 +74,7 @@ public enum Proof {
                         "why": J(why), "qa": q ?? .null])
         }
         // The report itself needs hardware or a person (rules on the title and instructions) but no criterion carries it.
-        let work = Verification.inferredMethods(Verification.text(w))
+        let work = Verification.inferredMethods(Verification.report(w))      // the criteria have been asked one by one
         let dev = work.contains("real-device") && !anyDevice, own = work.contains("owner") && !anyOwner
         if dev || own {
             let reported = Verification.brief(w)

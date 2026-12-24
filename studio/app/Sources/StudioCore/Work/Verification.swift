@@ -5,6 +5,7 @@ import Foundation
 public enum Verification {
     static let stop = Set(["about", "after", "again", "apple", "before", "broken", "change", "device", "does", "error", "fail", "feature", "from",
                            "have", "into", "issue", "make", "problem", "should", "system", "that", "this", "when", "with", "work", "fix", "fixed", "failing",
+                           "doesn", "didn", "could", "cannot", "still", "back", "once", "even", "while", "instead",      // how a complaint is worded
                            "unit", "test", "show", "prove"])     // how a criterion begins ("A unit test shows that …"), whatever it is about
 
     /// Old product items often store the same generic suggestion in both idea and instructions.
@@ -19,10 +20,13 @@ public enum Verification {
         return parts.joined(separator: "\n")
     }
 
+    /// What was reported, without the criteria.
+    static func report(_ w: JSON) -> String {
+        w["payload"]["by"].s == "factory" ? w["title"].s : brief(w)             // the issues of one repository share the words of its template
+    }
+
     static func text(_ w: JSON) -> String {
-        let p = w["payload"]
-        if p["by"].s == "factory" { return w["title"].s }                       // the issues of one repository share the words of its template
-        return ([w["title"].s, p["instructions"].s, p["details"].s, p["idea"].s] + p["acceptance"].strings).joined(separator: " ")
+        w["payload"]["by"].s == "factory" ? w["title"].s : ([brief(w)] + w["payload"]["acceptance"].strings).joined(separator: " ")
     }
 
     static func terms(_ text: String) -> Set<String> {
@@ -32,25 +36,53 @@ public enum Verification {
         }.filter { !stop.contains($0) })
     }
 
-    /// Earlier work about the same symptom. This is deterministic and free: no embedding or agent call.
+    /// An earlier item of the same app: the words of its symptom, and those of all its text.
+    private typealias Earlier = (row: JSON, symptom: Set<String>, text: Set<String>)
+
+    private static func earlier(than workId: Int, _ cur: JSON) -> [Earlier] {
+        let rows = (try? DB.q("SELECT * FROM work WHERE project=? AND id<? AND kind IN ('feature','fix') AND payload NOT LIKE '%\"delivery\":%' ORDER BY id DESC LIMIT 40",
+                              cur["project"], workId)) ?? []
+        return rows.map { row in
+            var w = row
+            w["payload"] = JSON.parse(row["payload"].s) ?? [:]
+            return (row, symptom(w), terms(text(w)))
+        }
+    }
+
+    /// The words that say what is wrong: those of the title, or of the description under a title like "Fix this bug again".
+    private static func symptom(_ w: JSON) -> Set<String> {
+        let title = terms(w["title"].s)
+        return title.count > 1 ? title : terms(report(w))
+    }
+
+    /// Words in every other item are what the app is about ("alarm" in an alarm clock). They say nothing unless a rarer one is shared too.
+    private static func everyday(_ mine: Set<String>, _ old: [Earlier]) -> Set<String> {
+        old.count < 6 ? [] : mine.filter { t in old.filter { $0.text.contains(t) }.count * 2 > old.count }
+    }
+
+    /// Earlier work that shares words with this item, for its brief. This is deterministic and free: no embedding or agent call.
     public static func similar(_ workId: Int, limit: Int = 5) -> [JSON] {
         guard let cur = try? DB.work(workId), cur["payload"]["delivery"].isNull else { return [] }     // a correction repeats nothing
         let mine = terms(text(cur))
         guard !mine.isEmpty else { return [] }
-        let rows = (try? DB.q("SELECT * FROM work WHERE project=? AND id<? AND kind IN ('feature','fix') AND payload NOT LIKE '%\"delivery\":%' ORDER BY id DESC LIMIT 40",
-                              cur["project"], workId)) ?? []
-        let old = rows.map { row in
-            var w = row
-            w["payload"] = JSON.parse(row["payload"].s) ?? [:]
-            return (row: row, terms: terms(text(w)))
-        }
-        // Words in every other item are what the app is about ("alarm" in an alarm clock). They say nothing unless a rarer one is shared too.
-        let everyday = old.count < 6 ? [] : mine.filter { t in old.filter { $0.terms.contains(t) }.count * 2 > old.count }
+        let old = earlier(than: workId, cur), everyday = everyday(mine, old)
         return Array(old.filter { o in
-            let common = mine.intersection(o.terms)
+            let common = mine.intersection(o.text)
             guard !common.subtracting(everyday).isEmpty else { return false }
-            return common.count >= 2 || min(mine.count, o.terms.count) <= 3
+            return common.count >= 2 || min(mine.count, o.text.count) <= 3
         }.map(\.row).prefix(limit))
+    }
+
+    /// Earlier problems with the same symptom, in any state: two words in common, and at least half of those of the shorter one. A whole
+    /// description does not tell: with a careful one, any two items of an app have a few words in common, and pilot app #28 "repeated" five.
+    static func sameSymptom(_ workId: Int, _ cur: JSON) -> [JSON] {
+        guard cur["payload"]["delivery"].isNull else { return [] }                 // a correction repeats nothing
+        let mine = symptom(cur), old = earlier(than: workId, cur), everyday = everyday(mine, old)
+        return old.filter { o in
+            let common = mine.intersection(o.symptom), sizes = (min(mine.count, o.symptom.count), max(mine.count, o.symptom.count))
+            guard reportsProblem(o.row), common.count >= 2 || (!mine.isEmpty && mine == o.symptom), common.count * 2 >= sizes.0 else { return false }
+            return !common.subtracting(everyday).isEmpty || common.count * 4 >= sizes.1 * 3          // the fifth report in the same words, too
+        }.map(\.row)
     }
 
     /// Files an item's build, quick-fix and debug rounds changed (from their step results).
@@ -67,18 +99,30 @@ public enum Verification {
     private static let complaint = Rx("\\b(fix|bugs?|again|broken|wrong|stuck|crash(es|ed|ing)?|fail(s|ed|ing)?|cannot|no longer|still|is back|came back"
         + "|(does|did|is|are|was|could|can|will) not)\\b|n't\\b", ci: true)
 
-    /// Earlier items closed as done that this one repeats: the same symptom (`similar`), or an earlier fix that changed at least half of
-    /// the files this fix changed. A repeat means the earlier fix did not hold: pilot app #15–#22 closed the same alarm symptom six
-    /// times on simulator proof while a repeating notification left by the first build kept firing. [{id, title, root_cause, files}]
+    /// Files that more than half of the app's finished items changed. Nearly every fix of a small app is in its one big file, so two that
+    /// share it can be about anything. Too few items to tell: none.
+    private static func filesOfEveryFix(before workId: Int, _ project: JSON) -> Set<String> {
+        let ids = ((try? DB.q("SELECT id FROM work WHERE project=? AND id<? AND state='done' ORDER BY id DESC LIMIT 40", project, workId)) ?? []).map { $0["id"].int }
+        let changed = ids.map(filesChanged).filter { !$0.isEmpty }
+        guard changed.count >= 4 else { return [] }
+        return Set(changed.flatMap { $0 }).filter { f in changed.filter { $0.contains(f) }.count * 2 > changed.count }
+    }
+
+    /// Earlier items closed as done that this one repeats: the same symptom (`sameSymptom`), or an earlier fix that changed at least half of
+    /// the files this fix changed. When those are files that every fix changes, a telling word has to be shared as well. A repeat means the
+    /// earlier fix did not hold: pilot app #15–#22 closed the same alarm symptom six times on simulator proof while a repeating
+    /// notification left by the first build kept firing. [{id, title, root_cause, files}]
     public static func repeats(_ workId: Int, files: [String] = []) -> [JSON] {
         guard let cur = try? DB.work(workId), reportsProblem(cur), cur["payload"]["delivery"].isNull else { return [] }
-        var rows = similar(workId, limit: 8).filter { $0["state"].s == "done" }
+        var rows = sameSymptom(workId, cur).filter { $0["state"].s == "done" }
         let mine = Set(files)
         if cur["kind"].s == "fix", !mine.isEmpty {
-            let seen = Set(rows.map { $0["id"].int })
-            for r in (try? DB.q("SELECT * FROM work WHERE project=? AND id<? AND state='done' AND kind='fix' AND payload NOT LIKE '%\"delivery\":%' ORDER BY id DESC LIMIT 20",
-                                cur["project"], workId)) ?? [] where !seen.contains(r["id"].int) {
-                if Double(filesChanged(r["id"].int).intersection(mine).count) >= Double(mine.count) / 2 { rows.append(r) }
+            let seen = Set(rows.map { $0["id"].int }), usual = filesOfEveryFix(before: workId, cur["project"]), telling = mine.subtracting(usual)
+            let words = symptom(cur), old = earlier(than: workId, cur), everyday = everyday(words, old)
+            for o in old where o.row["state"].s == "done" && o.row["kind"].s == "fix" && !seen.contains(o.row["id"].int) {
+                let shared = filesChanged(o.row["id"].int).intersection(mine), told = shared.subtracting(usual)
+                guard shared.count * 2 >= mine.count else { continue }
+                if !told.isEmpty && told.count * 2 >= telling.count || !words.intersection(o.symptom).subtracting(everyday).isEmpty { rows.append(o.row) }
             }
         }
         return rows.sorted { $0["id"].int < $1["id"].int }.suffix(5).map { r in
@@ -116,10 +160,11 @@ public enum Verification {
         return "RELATED EARLIER WORK (do not assume it solved the symptom; inspect its diff/evidence only if useful):\n\(lines)\n\n"
     }
 
-    /// High risk (one model tier up) from the second report of a symptom: one closed earlier item it repeats, or two similar items.
+    /// High risk (one model tier up) from the second report of a symptom: one closed earlier item it repeats, or two in any state.
     static func risk(_ workId: Int, kind: String, linked: [JSON]? = nil) -> String {
         guard kind == "fix" || (kind == "feature" && !(linked ?? []).isEmpty) else { return "low" }
-        return !(linked ?? repeats(workId)).isEmpty || similar(workId).count >= 2 ? "high" : "low"
+        if !(linked ?? repeats(workId)).isEmpty { return "high" }
+        return ((try? DB.work(workId)) ?? nil).map { sameSymptom(workId, $0).count >= 2 } ?? false ? "high" : "low"
     }
 
     /// Guardrails every fix needs even when the queue request omitted acceptance criteria.
@@ -128,14 +173,14 @@ public enum Verification {
             "Establish the root cause with reproduction or concrete evidence before claiming the fix.",
             "Prove the reported behavior works; do not merely hide an error, swallow a failure, or substitute a weaker fallback. Add a regression test, or name the device/manual check automation cannot prove."
         ]
-        if !similar(workId).isEmpty {
+        if let cur = try? DB.work(workId), !sameSymptom(workId, cur).isEmpty {
             out.append("Explain why the related earlier attempt(s) did not prove or resolve this symptom, and verify the original behavior end to end.")
         }
         return out
     }
 
     static func inferredMethods(_ w: JSON, _ criteria: [String]) -> Set<String> {
-        inferredMethods(text(w) + " " + criteria.joined(separator: " "))
+        inferredMethods(([report(w)] + criteria.filter { !asksAutomated($0) }).joined(separator: " "))
     }
 
     /// Prose only: quoted strings, `code` and dotted/camelCase identifiers ("sample.alarm", alarmEnabled) never imply hardware or a person.
@@ -147,9 +192,12 @@ public enum Verification {
         return s.lowercased()
     }
 
-    /// The criterion itself asks for an automated test ("A unit test shows …"): rules add no device/owner need.
+    /// The criterion itself asks for an automated test ("A unit test shows …", "A UI check in the iOS Simulator shows …"): its words add no
+    /// device/owner need. QA, which has read the test, and the audit still can.
     static func asksAutomated(_ c: String) -> Bool {
-        Rx("^\\s*(an? )?(unit|ui|automated|regression|integration)? ?tests? (shows?|proves?|verif(y|ies)|asserts?|confirms?|checks?)\\b", ci: true).test(c)
+        if Rx("\\b(real|physical|actual) (\\w+ )?(iphone|ipad|device|phone|watch|hardware)", ci: true).test(c) { return false }        // a test that runs there
+        return Rx("^\\s*(an? )?(unit|ui|automated|regression|integration)? ?(tests?|(tests?|checks?) in the (ios |ipados |watchos |tvos |visionos )?simulator) "
+            + "(shows?|proves?|verif(y|ies)|asserts?|confirms?|checks?)\\b", ci: true).test(c)
     }
 
     static func inferredMethods(_ text: String) -> Set<String> {
