@@ -553,6 +553,9 @@ update the next-step pointer at the top and commit on its branch. Preserve the g
     `0.4.3` (2026-12-23): fixes only, no API change. Studio gets private keys and long tokens that are hidden to their end, also in
     terminal output, a file search that stays in the app's folder and finds what its path and glob name, and Claude runs that broke
     off counted as failed. Built with Xcode 27.3 only. Studio pins `exact: "0.4.3"`.
+    `0.4.4` (2026-12-24): fixes only, no API change. Studio gets commands that end when 64 or more run at once, output kept when a
+    command leaves a program running, Codex turns that recover a lost connection counted as done instead of run again, finished turns
+    no longer reported as timeouts, and hung MCP servers that are ended. Built with Xcode 27.3 only. Studio pins `exact: "0.4.4"`.
 
 ### Historical implementation notes
 

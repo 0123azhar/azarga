@@ -172,7 +172,7 @@
     "result": {
       "cost_usd": null,
       "data": null,
-      "error": "stream disconnected before completion; You've hit your usage limit.",
+      "error": "You've hit your usage limit.; stream disconnected before completion",
       "model": "gpt-5.6-luna",
       "needs_auth": false,
       "ok": false,
