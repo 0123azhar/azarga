@@ -61,6 +61,10 @@ final class AgentToolsTests: Base {
         XCTAssertTrue(e.call("image_view", ["path": "App/icon.png", "size": 60]).hasSuffix("shown at 60 x 30")); XCTAssertEqual(shown(e), [60, 30])
         let small = e.call("image_view", ["path": "App/small.png"])
         XCTAssertTrue(small.contains("40 x 20 pixels, with an alpha channel") && !small.contains("shown at"), small); XCTAssertEqual(shown(e), [40, 20], "it is not made larger than it is")
+        var page = CGRect(x: 0, y: 0, width: 200, height: 100)
+        let pdf = try XCTUnwrap(CGContext(URL(fileURLWithPath: Files.join(root, "App/logo.pdf")) as CFURL, mediaBox: &page, nil))
+        pdf.beginPDFPage(nil); pdf.fill(CGRect(x: 10, y: 10, width: 50, height: 50)); pdf.endPDFPage(); pdf.closePDF()
+        XCTAssertTrue(e.call("image_view", ["path": "App/logo.pdf", "size": 80]).hasPrefix("OK: App/logo.pdf: drawn from lines")); XCTAssertEqual(shown(e), [80, 40])
         for (path, why) in [("App/a.swift", "no picture"), ("App/none.png", "does not exist"), ("App", "does not exist"), ("../x.png", "escapes")] {
             let r = e.call("image_view", ["path": J(path)])
             XCTAssertTrue(r.hasPrefix("FAIL") && r.contains(why), r)

@@ -493,7 +493,7 @@ public enum Workflow {
             + "anything else you notice (pre-existing or unrelated code, improvements): it becomes follow-up work and does not fail this item. "
         // A re-check looks again only when the look failed before.
         let looks = Look.applies(w, p, files: s["build"]["files"].strings) && (!pick.recheck || !Look.findings(s["qa"]).isEmpty)
-        let pictures = Look.pictures(w, files: s["build"]["files"].strings)
+        let pictures = Look.pictures(w, p, files: toReview(s, p, since: pick.recheck ? since : nil))
         s["qa_runs"] = .int(s["qa_runs"].int + 1)
         let (answer, r) = try Experts.dispatch(wid, "qa", "qa", "Independent QA: \(w["title"].s)",
                                              pick.recheck ? recheckPrompt(s["qa"], since: since, acc: acc)

@@ -16,7 +16,6 @@ enum Pictures {
         guard Files.exists(full), !Files.isDir(full) else { throw StudioError.value("\(rel) does not exist") }
         guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: full) as CFURL, nil), CGImageSourceGetCount(source) > 0,
               let about = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = about[kCGImagePropertyPixelWidth] as? Int, let height = about[kCGImagePropertyPixelHeight] as? Int,
               let small = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
                                                                           kCGImageSourceThumbnailMaxPixelSize: min(size ?? largest, largest)] as CFDictionary) else {
             throw StudioError.value("\(rel) is no picture that can be shown (\(types.sorted().joined(separator: ", ")))")
@@ -27,6 +26,9 @@ enum Pictures {
         CGImageDestinationAddImage(file, small, nil)
         guard CGImageDestinationFinalize(file) else { throw StudioError.runtime("cannot write \(out)") }
         let alpha = about[kCGImagePropertyHasAlpha] as? Bool ?? false, profile = about[kCGImagePropertyProfileName] as? String ?? ""
+        guard let width = about[kCGImagePropertyPixelWidth] as? Int, let height = about[kCGImagePropertyPixelHeight] as? Int else {     // a PDF
+            return ("\(rel): drawn from lines, without a size in pixels; shown at \(small.width) x \(small.height)", out)
+        }
         return ("\(rel): \(width) x \(height) pixels, \(alpha ? "with an alpha channel" : "opaque, no alpha channel")\(profile.isEmpty ? "" : ", \(profile)")"
             + (small.width == width && small.height == height ? "" : "; shown at \(small.width) x \(small.height)"), out)
     }
