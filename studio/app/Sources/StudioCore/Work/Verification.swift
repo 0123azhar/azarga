@@ -5,6 +5,7 @@ import Foundation
 public enum Verification {
     static let stop = Set(["about", "after", "again", "apple", "before", "broken", "change", "device", "does", "error", "fail", "feature", "from",
                            "have", "into", "issue", "make", "problem", "should", "system", "that", "this", "when", "with", "work", "fix", "fixed", "failing",
+                           "doesn", "didn", "could", "cannot", "still", "back", "once", "even", "while", "instead",      // how a complaint is worded
                            "unit", "test", "show", "prove"])     // how a criterion begins ("A unit test shows that …"), whatever it is about
 
     /// Old product items often store the same generic suggestion in both idea and instructions.
@@ -32,25 +33,45 @@ public enum Verification {
         }.filter { !stop.contains($0) })
     }
 
-    /// Earlier work about the same symptom. This is deterministic and free: no embedding or agent call.
+    /// An earlier item of the same app: the words of its title, and those of all its text.
+    private typealias Earlier = (row: JSON, title: Set<String>, text: Set<String>)
+
+    private static func earlier(than workId: Int, _ cur: JSON) -> [Earlier] {
+        let rows = (try? DB.q("SELECT * FROM work WHERE project=? AND id<? AND kind IN ('feature','fix') AND payload NOT LIKE '%\"delivery\":%' ORDER BY id DESC LIMIT 40",
+                              cur["project"], workId)) ?? []
+        return rows.map { row in
+            var w = row
+            w["payload"] = JSON.parse(row["payload"].s) ?? [:]
+            return (row, terms(row["title"].s), terms(text(w)))
+        }
+    }
+
+    /// Words in every other item are what the app is about ("alarm" in an alarm clock). They say nothing unless a rarer one is shared too.
+    private static func everyday(_ mine: Set<String>, _ old: [Earlier]) -> Set<String> {
+        old.count < 6 ? [] : mine.filter { t in old.filter { $0.text.contains(t) }.count * 2 > old.count }
+    }
+
+    /// Earlier work that shares words with this item, for its brief. This is deterministic and free: no embedding or agent call.
     public static func similar(_ workId: Int, limit: Int = 5) -> [JSON] {
         guard let cur = try? DB.work(workId), cur["payload"]["delivery"].isNull else { return [] }     // a correction repeats nothing
         let mine = terms(text(cur))
         guard !mine.isEmpty else { return [] }
-        let rows = (try? DB.q("SELECT * FROM work WHERE project=? AND id<? AND kind IN ('feature','fix') AND payload NOT LIKE '%\"delivery\":%' ORDER BY id DESC LIMIT 40",
-                              cur["project"], workId)) ?? []
-        let old = rows.map { row in
-            var w = row
-            w["payload"] = JSON.parse(row["payload"].s) ?? [:]
-            return (row: row, terms: terms(text(w)))
-        }
-        // Words in every other item are what the app is about ("alarm" in an alarm clock). They say nothing unless a rarer one is shared too.
-        let everyday = old.count < 6 ? [] : mine.filter { t in old.filter { $0.terms.contains(t) }.count * 2 > old.count }
+        let old = earlier(than: workId, cur), everyday = everyday(mine, old)
         return Array(old.filter { o in
-            let common = mine.intersection(o.terms)
+            let common = mine.intersection(o.text)
             guard !common.subtracting(everyday).isEmpty else { return false }
-            return common.count >= 2 || min(mine.count, o.terms.count) <= 3
+            return common.count >= 2 || min(mine.count, o.text.count) <= 3
         }.map(\.row).prefix(limit))
+    }
+
+    /// Earlier problems with the same symptom, in any state: their titles share at least half of the words of the shorter one. A whole
+    /// description does not tell: with a careful one, any two items of an app have a few words in common, and pilot app #28 "repeated" five.
+    static func sameSymptom(_ workId: Int, _ cur: JSON) -> [JSON] {
+        let mine = terms(cur["title"].s), old = earlier(than: workId, cur), everyday = everyday(mine, old)
+        return old.filter { o in
+            let common = mine.intersection(o.title), shorter = min(mine.count, o.title.count)
+            return reportsProblem(o.row) && !common.subtracting(everyday).isEmpty && common.count >= min(2, shorter) && common.count * 2 >= shorter
+        }.map(\.row)
     }
 
     /// Files an item's build, quick-fix and debug rounds changed (from their step results).
@@ -67,14 +88,23 @@ public enum Verification {
     private static let complaint = Rx("\\b(fix|bugs?|again|broken|wrong|stuck|crash(es|ed|ing)?|fail(s|ed|ing)?|cannot|no longer|still|is back|came back"
         + "|(does|did|is|are|was|could|can|will) not)\\b|n't\\b", ci: true)
 
-    /// Earlier items closed as done that this one repeats: the same symptom (`similar`), or an earlier fix that changed at least half of
+    /// Files that more than half of the app's finished items changed. Nearly every fix of a small app is in its one big file, so two that
+    /// share it can be about anything. Too few items to tell: none.
+    private static func filesOfEveryFix(before workId: Int, _ project: JSON) -> Set<String> {
+        let ids = ((try? DB.q("SELECT id FROM work WHERE project=? AND id<? AND state='done' ORDER BY id DESC LIMIT 40", project, workId)) ?? []).map { $0["id"].int }
+        let changed = ids.map(filesChanged).filter { !$0.isEmpty }
+        guard changed.count >= 4 else { return [] }
+        return Set(changed.flatMap { $0 }).filter { f in changed.filter { $0.contains(f) }.count * 2 > changed.count }
+    }
+
+    /// Earlier items closed as done that this one repeats: the same symptom (`sameSymptom`), or an earlier fix that changed at least half of
     /// the files this fix changed. A repeat means the earlier fix did not hold: pilot app #15–#22 closed the same alarm symptom six
     /// times on simulator proof while a repeating notification left by the first build kept firing. [{id, title, root_cause, files}]
     public static func repeats(_ workId: Int, files: [String] = []) -> [JSON] {
         guard let cur = try? DB.work(workId), reportsProblem(cur), cur["payload"]["delivery"].isNull else { return [] }
-        var rows = similar(workId, limit: 8).filter { $0["state"].s == "done" }
-        let mine = Set(files)
-        if cur["kind"].s == "fix", !mine.isEmpty {
+        var rows = sameSymptom(workId, cur).filter { $0["state"].s == "done" }
+        let mine = files.isEmpty || cur["kind"].s != "fix" ? [] : Set(files).subtracting(filesOfEveryFix(before: workId, cur["project"]))
+        if !mine.isEmpty {
             let seen = Set(rows.map { $0["id"].int })
             for r in (try? DB.q("SELECT * FROM work WHERE project=? AND id<? AND state='done' AND kind='fix' AND payload NOT LIKE '%\"delivery\":%' ORDER BY id DESC LIMIT 20",
                                 cur["project"], workId)) ?? [] where !seen.contains(r["id"].int) {
@@ -116,10 +146,11 @@ public enum Verification {
         return "RELATED EARLIER WORK (do not assume it solved the symptom; inspect its diff/evidence only if useful):\n\(lines)\n\n"
     }
 
-    /// High risk (one model tier up) from the second report of a symptom: one closed earlier item it repeats, or two similar items.
+    /// High risk (one model tier up) from the second report of a symptom: one closed earlier item it repeats, or two in any state.
     static func risk(_ workId: Int, kind: String, linked: [JSON]? = nil) -> String {
         guard kind == "fix" || (kind == "feature" && !(linked ?? []).isEmpty) else { return "low" }
-        return !(linked ?? repeats(workId)).isEmpty || similar(workId).count >= 2 ? "high" : "low"
+        if !(linked ?? repeats(workId)).isEmpty { return "high" }
+        return ((try? DB.work(workId)) ?? nil).map { sameSymptom(workId, $0).count >= 2 } ?? false ? "high" : "low"
     }
 
     /// Guardrails every fix needs even when the queue request omitted acceptance criteria.
@@ -128,7 +159,7 @@ public enum Verification {
             "Establish the root cause with reproduction or concrete evidence before claiming the fix.",
             "Prove the reported behavior works; do not merely hide an error, swallow a failure, or substitute a weaker fallback. Add a regression test, or name the device/manual check automation cannot prove."
         ]
-        if !similar(workId).isEmpty {
+        if let cur = try? DB.work(workId), !sameSymptom(workId, cur).isEmpty {
             out.append("Explain why the related earlier attempt(s) did not prove or resolve this symptom, and verify the original behavior end to end.")
         }
         return out

@@ -168,6 +168,25 @@ final class WorkflowCostTests: WorkflowBase {
         XCTAssertTrue(Verification.repeats(w, files: ["App/A.swift", "App/B.swift", "App/Alarm.swift"]).isEmpty, "under half the files shared")
     }
 
+    /// Nearly every fix of a small app changes its one big file. Pilot app #19 was linked to four fixes that had only that file in common; the
+    /// one before it that changed the same schedule was the real repeat of #20.
+    func testAFileThatEveryFixChangesMakesNoRepeat() throws {
+        func item(_ kind: String, _ title: String, _ files: [String], done: Bool = true) throws -> Int {
+            let id = try Projects.enqueue(slug, kind, title)
+            try DB.x("INSERT INTO steps(work_id,project,node,key,state,result) VALUES(?,?,?,?,?,?)", id, slug, "build", "build:0", "done",
+                     (["files_changed": J(files)] as JSON).dump())
+            if done { try DB.workSet(id, ["state": "done"]) }
+            return id
+        }
+        _ = try item("fix", "Label is cut off", ["App/Main.swift"])
+        _ = try item("feature", "Dark colours", ["App/Main.swift", "App/Theme.swift"])
+        _ = try item("fix", "Picker opens slowly", ["App/Main.swift"])
+        let schedule = try item("fix", "Rings an hour late", ["App/Main.swift", "App/Schedule.swift"])
+        let list = try item("fix", "Cancelled entry stays", ["App/Main.swift"], done: false)
+        XCTAssertEqual(Verification.repeats(list, files: ["App/Main.swift"]).map { $0["id"].int }, [])
+        XCTAssertEqual(Verification.repeats(list, files: ["App/Main.swift", "App/Schedule.swift"]).map { $0["id"].int }, [schedule])
+    }
+
     /// pilot app #25 fixed "Alarm rings the default tone on time instead of the recorded voice note". A new feature of the same app shares
     /// its everyday words: it is new work, not that problem coming back.
     func testNewFeatureIsNoRepeatOfAFixThatSharesTheWordsOfTheApp() throws {
@@ -192,6 +211,30 @@ final class WorkflowCostTests: WorkflowBase {
             XCTAssertEqual(Verification.risk(w, kind: "feature", linked: Verification.repeats(w)), "high", title)
             try DB.workSet(w, ["state": "cancelled"])
         }
+    }
+
+    /// Pilot app #28 was described with care: the steps, the cause and four criteria. That text shared a few words with every earlier item, and
+    /// it was taken for a repeat of five, one of them the feature that had brought the bug in. It cost the dearest model and a check on a phone.
+    func testACarefulDescriptionMakesNoRepeat() throws {
+        let done = [("fix", "fix preview, record, delete. fix.", ""), ("fix", "the set alarm did not play on time", ""),
+                    ("fix", "Clear the old notification at launch even when the alarm is off", "Write a unit test first. Preserve the alarm path and the saved note."),
+                    ("fix", "Alarm rings the default tone on time instead of the recorded voice note", "It plays the default tone, not the recorded voice note."),
+                    ("feature", "Many alarms, each with its own voice note", "The recorded note saved by the previous version appears as the first note.")]
+        for (kind, title, text) in done {
+            let id = try Projects.enqueue(slug, kind, title, payload: ["instructions": J(text)])
+            try DB.workSet(id, ["state": "done"])
+        }
+        let w = try Projects.enqueue(slug, "fix", "Recording a voice note while editing one alarm replaces the note of the first alarm", payload: [
+            "instructions": "Steps: open the second alarm, choose the default tone, tap Record, stop, Save. The first alarm now plays the new recording. Preview plays the first note.",
+            "acceptance": ["A unit test shows that a recorded note is linked to the second alarm after Save.", "A unit test shows that Preview plays the note that was tapped."]])
+        XCTAssertEqual(Verification.repeats(w).map { $0["title"].s }, [])
+        XCTAssertEqual(Verification.risk(w, kind: "fix"), "low")
+        XCTAssertFalse(Verification.similar(w).isEmpty, "the builder still hears of the related work")
+        XCTAssertFalse(Verification.fixCriteria(w).contains { $0.contains("earlier attempt") }, "nobody tried to fix this before")
+        let back = try Projects.enqueue(slug, "fix", "The default tone rings again, not the recorded note")
+        XCTAssertEqual(Verification.repeats(back).map { $0["title"].s }, [done[3].1])
+        XCTAssertEqual(Verification.risk(back, kind: "fix"), "high")
+        XCTAssertTrue(Verification.fixCriteria(back).contains { $0.contains("earlier attempt") })
     }
 
     func testRepeatLessonIsSavedOncePerItem() throws {
