@@ -105,6 +105,7 @@ final class LookTests: WorkflowBase {
         XCTAssertEqual(Workflow.toReview(["base": J(base)], p, since: nil), ["App/b.png"], "one that is gone cannot be looked at")
         XCTAssertEqual(Workflow.toReview(["base": J(base)], p, since: first), ["App/b.png"])
         XCTAssertEqual(Workflow.toReview(["base": J(base)], p, since: second), [])
+        XCTAssertEqual(Workflow.toReview(["reopened": true], p, since: nil), [], "a review without a change of its own")
         XCTAssertEqual(Workflow.toReview(["base": J(second)], p, since: nil), []); XCTAssertNotEqual(third, second)
     }
 

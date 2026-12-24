@@ -30,8 +30,9 @@ extension Workflow {
     /// The files that a review is about and that are there: after a correction (`since`) only what is new. What an agent reports of its files leaves
     /// out what a repair adds.
     static func toReview(_ s: JSON, _ p: JSON, since: String?) -> [String] {
-        let end = since == nil && s["reopened"].truthy ? firstNonEmpty(tip(s), "HEAD") : "HEAD"
-        return Git.names(p["workdir"].s, "diff", "--name-only", "--no-renames", "--diff-filter=d", firstNonEmpty(since ?? s["base"].s, "HEAD~1"), end)
+        let from = since ?? s["base"].s, end = since == nil && s["reopened"].truthy ? firstNonEmpty(tip(s), "HEAD") : "HEAD"
+        if from.isEmpty { return [] }                            // a review only: it has no change of its own
+        return Git.names(p["workdir"].s, "diff", "--name-only", "--no-renames", "--diff-filter=d", from, end)
     }
 
     /// The earlier findings that a review which fails the change leaves out: they are still open. One that answers none of them speaks of
