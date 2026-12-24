@@ -162,17 +162,32 @@ let found = Apple.errorsOf(log), ends = ["cannot find 'x' in scope", "Fatal erro
         XCTAssertEqual(try missing(new, named), [])
     }
 
-    /// The owner is shown the first 240 characters of a criterion, and those are recorded with the answer.
+    /// Pilot app #28 asked: "… tap Record voice note, stop, tap Save. The recording".
+    func testAQuestionEndsWithASentence() throws {
+        XCTAssertEqual(Proof.sentences(" Open it. See 3.5 MB. "), "Open it. See 3.5 MB.")
+        XCTAssertEqual(Proof.sentences("Open it. It is 3.5 MB large.", 16), "Open it.")
+        XCTAssertEqual(Proof.sentences("The title\nSteps: tap Add", 15), "The title")
+        XCTAssertEqual(Proof.sentences("Is it there? Yes", 12), "Is it there?")
+        XCTAssertEqual(Proof.sentences("Nothing ends here", 7), "Nothing")
+        let steps = String(repeating: "Tap the button once more. ", count: 14), w: JSON = ["id": 0, "kind": "fix", "title": "The alarm rings twice", "payload": ["instructions": J(steps + "Expected: it rings once, and " + steps)]]
+        let asked = Proof.quickChecks(try Proof.ledger(w, criteria: [], report: [:], candidate: "c"))[0]["check"].s
+        XCTAssertTrue(asked.hasPrefix("The alarm rings twice\nTap the button") && asked.hasSuffix("once more."), asked)
+    }
+
+    /// The owner is shown the first sentences of a criterion, and those are recorded with the answer.
     func testAnAnswerToALongCriterionSettlesNoOther() throws {
         let wid = try Projects.enqueue(slug, "feature", "Export"), work = try XCTUnwrap(DB.work(wid))
-        let start = "With an account that has " + String(repeating: "one more shared list and ", count: 12), long = [start + "no picture", start + "a picture"]
+        let start = "With an account that has " + String(repeating: "one more shared list and ", count: 20), long = [start + "no picture", start + "a picture"]
         try DB.x("INSERT INTO evidence(project,work_id,commit_sha,kind,check_name,target,result) VALUES(?,?,'c','simulator','test','simulator','pass')", slug, wid)
         func proven(_ criteria: [String]) throws -> [Bool] {
             try Proof.ledger(work, criteria: criteria, report: [:], candidate: "c")["items"].arr.map { $0["status"].s == "proven" }
         }
-        _ = try Verification.recordOwner(work, candidate: "c", passed: true, detail: "", checks: [long[0].cut(240)], checkId: "AC1")
-        XCTAssertEqual(try proven(long), [true, false], "nobody was asked about the second one")
-        XCTAssertEqual(try proven(["Something else.", long[0]]), [false, true], "alone, its words are enough")
+        for shown in [long[0].cut(240), Proof.sentences(long[0])] {               // an answer that an earlier version recorded, and one of today
+            try DB.x("DELETE FROM evidence WHERE kind='owner-observed'")
+            _ = try Verification.recordOwner(work, candidate: "c", passed: true, detail: "", checks: [shown], checkId: "AC1")
+            XCTAssertEqual(try proven(long), [true, false], "nobody was asked about the second one")
+            XCTAssertEqual(try proven(["Something else.", long[0]]), [false, true], "alone, its words are enough")
+        }
     }
 
     func testPassingProbeOnHardwareProvesTheCriterionWithoutTheOwner() throws {

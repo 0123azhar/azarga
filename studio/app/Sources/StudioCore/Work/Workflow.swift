@@ -826,14 +826,18 @@ public enum Workflow {
         st["qa_fix_round"] = .null                               // a fresh start: QA findings that remain get fix rounds again
         st["qa_runs"] = .null                                   // and QA its round cap
         st["reopened"] = true
-        st["qa"]["commit"] = .null                               // the owner asked for a fresh check: QA may judge this commit again
+        if !verdictStands(st, from: next) { st["qa"]["commit"] = .null }        // the owner asked for a fresh check: QA may judge this commit again
         st["debug_round"] = .int(st["debug_round"].int + 1)
         try save(workId, next, st)
         return true
     }
 
+    /// The steps after a review that passed collect evidence for the same code. Forgotten, its verdict costs a second full review as soon as
+    /// something changes, and the proof gate no longer knows what QA had not seen (`gaps_only`).
+    private static func verdictStands(_ st: JSON, from key: String) -> Bool { st["qa"]["passed"].truthy && ["acceptance_gate", "device", "audit"].contains(key) }
+
     /// Point work `workId`'s run at step `key`, keeping its state. This step and all that follow run fresh: earlier results of its steps are
-    /// kept under a key of their own, a finished block and QA's verdict on this commit are cleared, and QA's round cap restarts.
+    /// kept under a key of their own, a finished block and QA's verdict on this commit (unless `verdictStands`) are cleared, and QA's round cap restarts.
     /// `asked`: by the owner. When the studio goes back by itself, that uses up no fix round.
     static func rerun(_ workId: Int, from key: String, asked: Bool = true) throws {
         guard var st = JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", workId)?["state"].str) else {
@@ -844,7 +848,7 @@ public enum Workflow {
         let request = key == "release" ? [] : ["gate_approval", "approval"]        // the owner was asked about the earlier result
         if !request.isEmpty { try Approvals.withdraw(workId, "an earlier step runs again") }
         for old in ["blocked", "debug_changed", "qa_runs"] + request { st[old] = .null }
-        if !["verify", "debug"].contains(key) { st["qa"]["commit"] = .null }      // the same code after those two: its verdict stands
+        if !["verify", "debug"].contains(key), !verdictStands(st, from: key) { st["qa"]["commit"] = .null }      // the same code after those two: its verdict stands
         if ["qa", "acceptance_gate", "device", "audit"].contains(key) { st["reopened"] = true }
         if st["device_run"]["result"].s != "pass" { st["device_run"] = .null }
         let links = st["repeat_of"].arr, held = asked ? Verification.stillRepeats(workId, links, files: st["build"]["files"].strings) : links
