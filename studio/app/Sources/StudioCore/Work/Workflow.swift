@@ -842,12 +842,16 @@ public enum Workflow {
         if ["qa", "acceptance_gate", "device", "audit"].contains(key) { st["reopened"] = true }
         if st["device_run"]["result"].s != "pass" { st["device_run"] = .null }
         let links = st["repeat_of"].arr, held = asked ? Verification.stillRepeats(workId, links, files: st["build"]["files"].strings) : links
-        if held.count < links.count {                            // other criteria than those that QA has judged
+        var start = key
+        if held.count < links.count {
             st["repeat_of"] = .array(held)
-            st["qa"]["commit"] = .null
+            if !held.isEmpty || !st["qa"]["passed"].truthy {     // a criterion reads differently now, or QA failed one that is gone: it judges again
+                st["qa"]["commit"] = .null
+                if ["acceptance_gate", "device", "audit"].contains(key) { start = "qa" }
+            }
         }
         if asked { st["answered"] = true; st["qa_fix_round"] = .null; st["debug_round"] = .int(st["debug_round"].int + 1) }
-        try save(workId, key, st)
+        try save(workId, start, st)
     }
 
     /// Record the owner's quick-check answers for the candidate: one owner-observed evidence row per check. `failed` names the

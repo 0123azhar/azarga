@@ -539,23 +539,25 @@ final class WorkflowTests: WorkflowBase {
     func testAStepThatRunsAgainDropsTheLinksThatNoLongerHold() throws {
         let real = try Projects.enqueue(slug, "fix", "The recorded note is lost"), other = try Projects.enqueue(slug, "feature", "Dark colours")
         let w = try Projects.enqueue(slug, "fix", "Recorded note is lost again")
-        func save(_ links: [Int]) throws {
+        /// Runs `step` again on an item with these links that QA has passed or not: its links, whether QA's verdict stands, and where it starts.
+        func again(_ links: [Int], passed: Bool = true, from step: String = "verify", asked: Bool = true) throws -> (links: [Int], stands: Bool, next: String) {
             try Workflow.save(w, "acceptance_gate", ["work_id": .int(w), "project": J(slug), "repeat_of": .array(links.map { ["id": .int($0)] }),
-                                                     "qa": ["commit": "abc", "passed": true]])
+                                                     "qa": ["commit": "abc", "passed": .bool(passed)]])
+            try Workflow.rerun(w, from: step, asked: asked)
+            let row = try XCTUnwrap(try DB.one("SELECT next, state FROM wf WHERE work_id=?", w)), st = JSON.parse(row["state"].str) ?? [:]
+            return (st["repeat_of"].arr.map { $0["id"].int }, st["qa"]["commit"].s == "abc", row["next"].s)
         }
-        func kept() throws -> (links: [Int], judged: String) {
-            let st = JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", w)?["state"].str) ?? [:]
-            return (st["repeat_of"].arr.map { $0["id"].int }, st["qa"]["commit"].s)
-        }
-        try save([real, other])
-        try Workflow.rerun(w, from: "verify", asked: false)
-        XCTAssertEqual(try kept().links, [real, other], "the studio's own way back changes nothing")
-        XCTAssertTrue(AppState.runStep(w, "verify")["ok"].truthy)
-        XCTAssertEqual(try kept().links, [real])
-        XCTAssertEqual(try kept().judged, "", "QA judged another list of criteria")
-        try save([real])
-        XCTAssertTrue(AppState.runStep(w, "verify")["ok"].truthy)
-        XCTAssertEqual(try kept().judged, "abc", "the same code and the same criteria: its verdict stands")
+        XCTAssertEqual(try again([real, other], asked: false).links, [real, other], "the studio's own way back changes nothing")
+        XCTAssertEqual(try again([real]).links, [real])
+        XCTAssertTrue(try again([real]).stands, "the same code and the same criteria")
+        let fewer = try again([real, other], from: "device")
+        XCTAssertEqual(fewer.links, [real])
+        XCTAssertFalse(fewer.stands, "the criterion that names the earlier fixes reads differently")
+        XCTAssertEqual(fewer.next, "qa", "nothing after QA can judge it")
+        let none = try again([other], from: "device")
+        XCTAssertEqual(none.links, [])
+        XCTAssertTrue(try none.next == "device" && again([other]).stands, "what is left is what QA has passed")
+        XCTAssertFalse(try again([other], passed: false).stands, "it may have failed only a criterion that is gone")
     }
 
     // The request was about the earlier result. An owner who approved it afterwards released a build that nobody had asked them about.
