@@ -38,7 +38,7 @@ extension Workflow {
     /// The earlier findings that a review which fails the change leaves out: they are still open. One that answers none of them speaks of
     /// something else, and one with as many answers as there were findings has only worded a title anew.
     static func unanswered(_ findings: [JSON], _ earlier: [JSON]) -> [JSON] {
-        let old = Set(earlier.map(title)), answers = findings.filter { ($0["kind"].s == "fixed" && !$0["settled"].truthy) || old.contains(title($0)) }, named = Set(answers.map(title))
+        let old = Set(earlier.map(title)), answers = findings.filter { $0["kind"].s == "fixed" || old.contains(title($0)) }, named = Set(answers.map(title))
         return answers.isEmpty || answers.count >= earlier.count ? [] : earlier.filter { !named.contains(title($0)) }
     }
     /// How much of a title the reviewer gets to read, and copies.
@@ -74,12 +74,8 @@ extension Workflow {
             let fails = now.map { !$0["passed"].truthy && !$0["evidence"].s.isEmpty && !["real-device", "owner"].contains($0["method"].s) } ?? false
             return open.contains(c) || (fails && was?["passed"].truthy == true) ? now ?? was : was ?? now
         })
-        let said = Set(second["findings"].arr.map(title)), raised = Set(first["findings"].arr.map(title))
-        all["findings"] = .array(second["findings"].arr.map { f in
-            var f = f
-            if f["kind"].s == "fixed", raised.contains(title(f)) { f["settled"] = true }
-            return f
-        } + first["findings"].arr.filter { !said.contains(title($0)) })
+        let said = Set(second["findings"].arr.map(title))
+        all["findings"] = .array(second["findings"].arr + first["findings"].arr.filter { !said.contains(title($0)) })
         if !first["look"].arr.isEmpty { all["look"] = first["look"] }
         return all
     }
@@ -89,13 +85,12 @@ extension Workflow {
         let wid = w["id"].int, undone = undone(first, w, acc)
         if undone.isEmpty { return (first, r) }
         Activity.append(wid, "QA left \(undone.map { $0["id"].s }.joined(separator: ", ")) open, which needs no device and no person: it settles that now")
-        let before = try OwnerEdits.changed(p, work: wid, asLeft: true)
         do {
             let (second, again) = try ask(finishPrompt(undone, first), [r["session"], r["from"]].first { $0["id"].truthy })
             return (finished(first, second, undone, acc), again)
         } catch let why as StudioError {
             switch why { case .blocked, .runtime: break; default: throw why }
-            try OwnerEdits.undo(p, Set(OwnerEdits.changed(p, work: wid, asLeft: true)).subtracting(before).sorted(), work: wid)       // a test it was still writing
+            try OwnerEdits.undo(p, OwnerEdits.changed(p, work: wid, asLeft: true), work: wid)       // a test it was still writing; those of the first turn are committed
             Activity.append(wid, "QA could not go on (\("\(why)".cut(160))): its first report counts")
             return (first, r)
         }

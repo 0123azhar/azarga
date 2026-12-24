@@ -511,7 +511,8 @@ public enum Workflow {
             try Experts.dispatch(wid, "qa", "qa", "Independent QA: \(w["title"].s)", text, Schemas.qaReport, risk: Verification.risk(wid, kind: w["kind"].s), acceptance: acc,
                                  avoidProvider: s["build"]["provider"].str, tier: pick.tier, attempt: s["debug_round"].int, continueSession: session, recheck: pick.recheck, part: part, fresh: fresh)
         }
-        let first = try ask(task, nil, "", "")
+        let first = try ask(task, nil, "", ""), earlier = pick.recheck ? s["qa"]["findings"].arr + s["qa"]["doubts"].arr : open
+        try commit(p, &s, "qa", first.1, "test: QA for work \(wid)")
         let (answer, r) = try finish(first.0, first.1, w, p, acc) { try ask($0 + scope, $1, "+", "You did not make that review yourself. This was its task:\n" + task) }
         var data = answer
         data["acceptance_checks"] = Proof.named(answer, acc)
@@ -527,7 +528,7 @@ public enum Workflow {
         // A re-check names the earlier findings that are gone, too: they are no open findings (the second repair of work 29 got one to fix).
         let all = data["findings"].arr.filter { $0["kind"].s != "fixed" }, gone = data["findings"].arr.count - all.count
         if gone > 0 { Activity.append(wid, "QA: \(gone) earlier finding(s) fixed") }
-        let left = data["verdict"].s == "pass" ? [] : unanswered(data["findings"].arr, pick.recheck ? s["qa"]["findings"].arr + s["qa"]["doubts"].arr : open)
+        let left = first.0["verdict"].s == "pass" ? [] : unanswered(first.0["findings"].arr, earlier)       // a second turn is not asked about these
         let outOfScope = all.filter { $0["scope"].s == "out-of-scope" && $0["kind"].s != "proof-gap" && !(fixing && $0["explains_report"].truthy) }
         if !outOfScope.isEmpty {
             try AppState.addFollowUps(p["slug"].s, wid, outOfScope)

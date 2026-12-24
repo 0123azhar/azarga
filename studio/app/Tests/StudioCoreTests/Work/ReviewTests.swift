@@ -95,7 +95,6 @@ final class ReviewTests: WorkflowBase {
         answered["findings"] = [["title": "No proof", "kind": "fixed"], ["title": "Crash", "kind": "defect"]]
         let settled = Workflow.finished(first, answered, Workflow.undone(first, w, acc), acc)["findings"].arr
         XCTAssertEqual(settled.map { "\($0["title"].s) \($0["kind"].s)" }, ["No proof fixed", "Crash defect", "Old fixed"])
-        XCTAssertEqual(Workflow.unanswered(settled, [["title": "A"], ["title": "Old"]]).map { $0["title"].s }, ["A"], "its own gap is no answer to an earlier finding")
     }
 
     /// The second turn looks at one thing and sees another one fail: that is newer than the first look.
@@ -113,22 +112,18 @@ final class ReviewTests: WorkflowBase {
     func testWithoutItsSecondTurnAReviewStillCounts() throws {
         let id = try Projects.enqueue(slug, "feature", "An app icon", payload: ["acceptance": [J(Self.twice)]]), w = try XCTUnwrap(DB.work(id))
         let first: JSON = ["verdict": "fail", "acceptance_checks": [check(Self.twice, false)], "findings": []], r: JSON = ["id": 7, "from": ["provider": "claude", "specialist": "qa", "id": "sim-1"]]
-        let file = Files.join(p["workdir"].s, "Tests/HalfTests.swift"), kept = Files.join(p["workdir"].s, "Tests/FirstTests.swift")
         try OwnerEdits.begin(p, work: id)
-        try OwnerEdits.turn(p, work: id) { try Files.write(kept, "a test") }
         for (n, why) in [StudioError.blocked("qa token budget: stopped"), .runtime("agent task 'qa' failed twice"), .waitForQuota(until: now() + 60, reason: "limit"), .paused].enumerated() {
             var session: JSON?
             let turn = { () throws -> (JSON, JSON) in
                 try Workflow.finish(first, r, w, self.p, [Self.twice]) { _, s in
                     session = s
-                    try OwnerEdits.turn(self.p, work: id) { try Files.write(file, "half a te") }
                     throw why
                 }
             }
             if n < 2 {
                 let (answer, route) = try turn()
                 XCTAssertEqual(answer, first); XCTAssertEqual(route, r)
-                XCTAssertFalse(Files.exists(file), "it was not done with it"); XCTAssertTrue(Files.exists(kept), "the first turn was")
                 XCTAssertTrue(Activity.tail(id).contains("its first report counts"), Activity.tail(id))
             } else { XCTAssertThrowsError(try turn(), "\(why): this ends by itself") }
             XCTAssertEqual(session?["id"].s, "sim-1", "a review from before a restart goes on, too")
@@ -158,6 +153,48 @@ final class ReviewTests: WorkflowBase {
             XCTAssertEqual(st["verification"]["status"].s, settles ? "passed" : "human-needed", st["blocked"].s)
             XCTAssertTrue(Activity.tail(w).contains("QA left AC1 open"), Activity.tail(w))
         }
+    }
+
+    /// The first turn adds a test, the second one is changing it when its agent fails for good. And the first one had no answer to an earlier finding.
+    func testAFailedSecondTurnLeavesTheTestsOfTheFirst() throws {
+        let file = Files.join(p["workdir"].s, "Tests/IconTests.swift"), other = Files.join(p["workdir"].s, "Tests/HalfTests.swift")
+        let data: JSON = ["qa": ["verdict": "fail", "findings": [["severity": "P3", "title": "No proof", "detail": "d", "file": "", "kind": "proof-gap"]], "acceptance_checks": [check(Self.twice, false)]]]
+        try DB.kvSet("sim", ["claude": ["used_pct": 10, "delay_s": 0.6, "data": data], "codex": ["used_pct": 30, "delay_s": 0.6, "data": data]])
+        let w = try Projects.enqueue(slug, "feature", "An app icon", payload: ["acceptance": [J(Self.twice)]])
+        let agent = Thread {
+            func running(_ key: String) -> Bool { (try? DB.one("SELECT 1 FROM steps WHERE work_id=? AND key=? AND state='running'", w, key)) ?? nil != nil }
+            func wait(_ key: String) { for _ in 0..<900 where !running(key) { usleep(30_000) } }
+            wait("qa:0"); usleep(100_000)
+            try? Files.write(file, "a test")
+            try? DB.kvSet("sim", ["claude": ["used_pct": 10, "delay_s": 0.6, "fail_times": 9], "codex": ["used_pct": 30, "delay_s": 0.6, "fail_times": 9]])
+            wait("qa:0+")
+            try? Files.write(file, "a test, and half a te"); try? Files.write(other, "half a te")
+        }
+        agent.start()
+        assertBlocked(w)
+        XCTAssertTrue(Activity.tail(w).contains("QA could not go on"), Activity.tail(w))
+        XCTAssertEqual(Files.read(file), "a test"); XCTAssertFalse(Files.exists(other))
+        XCTAssertEqual(Git.run(p["workdir"].s, "show", "HEAD:Tests/IconTests.swift").trimmed, "a test")
+        XCTAssertEqual(try DB.q("SELECT DISTINCT state FROM steps WHERE work_id=? AND key='qa:0+'", w).map { $0["state"].s }, ["failed"])
+    }
+
+    func testAFindingWithoutAnAnswerStaysOpenAfterTheSecondTurn() throws {
+        let w = try Projects.enqueue(slug, "feature", "An app icon", payload: ["acceptance": [J(Self.twice)]])
+        _ = try? Workflow.run(w)
+        var st = try XCTUnwrap(JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", w)?["state"].str))
+        st["qa"] = ["passed": false, "commit": "", "head": "", "findings": [], "doubts": [lost, ["severity": "P1", "title": "Too small", "detail": "d", "file": ""]]]
+        st["debug_round"] = 1; st["qa_runs"] = .null; st["proof_failure"] = .null
+        let fixed: JSON = ["severity": "P1", "title": "Too small", "detail": "larger", "file": "", "kind": "fixed"]
+        func say(_ done: Bool) throws {
+            let data: JSON = ["qa": ["verdict": done ? "pass" : "fail", "findings": done ? [] : [fixed], "acceptance_checks": [check(Self.twice, done)]]]
+            try DB.kvSet("sim", ["claude": ["used_pct": 10, "data": data], "codex": ["used_pct": 30, "data": data]])
+        }
+        try say(false)
+        var turns = 0
+        Providers.simAsked = { _ in turns += 1; try? say(true) }
+        defer { Providers.simAsked = nil }
+        XCTAssertEqual(try Workflow.qa(&st), "debug"); XCTAssertEqual(turns, 2)
+        XCTAssertEqual(st["qa"]["findings"].arr.map { $0["title"].s }, ["Deletes all data"], "neither turn has said what became of it")
     }
 
     /// A restart, or a limit, between the two turns: the first one's session goes on, and somebody else hears what the review is about.
