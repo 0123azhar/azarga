@@ -298,6 +298,8 @@ struct SimulatorDriver {
         try send(held.isEmpty && name.count == 1 ? ["do": "type", "text": J(name)] : ["do": "key", "text": J(name), "held": J(held)])
     }
 
+    func home() throws { try send(["do": "home"]) }
+
     /// Drag with a finger, at most half of the free screen at a time. dy > 0 shows what is below.
     func scroll(_ dy: Int, _ pick: Pick?) throws -> String {
         let want = CGFloat(max(-10_000, min(10_000, dy)))

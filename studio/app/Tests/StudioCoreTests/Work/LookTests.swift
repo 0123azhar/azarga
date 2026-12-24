@@ -79,6 +79,15 @@ final class LookTests: WorkflowBase {
         XCTAssertEqual(try review("feature", look: scores(1, 1, 1, 1), screen: "struct Clock { let now: Date }").state["qa"]["passed"], .bool(true))
     }
 
+    func testWhoMakesAPictureIsAskedToLookAtIt() {
+        let icon = "App/Assets.xcassets/AppIcon.appiconset/icon.png"
+        XCTAssertTrue(Look.brief(["kind": "feature"], [:]).contains("image_view"))
+        let one = Look.pictures(["kind": "feature"], files: ["App/Home.swift", icon])
+        XCTAssertTrue(one.contains("changed \(icon). Look") && one.contains("ui_key home") && one.contains("tinted ones only as files"), one)
+        XCTAssertTrue(Look.pictures(["kind": "feature"], files: (1...6).map { "App/art\($0).PNG" }).contains("6 image files (App/art1.PNG, App/art2.PNG, App/art3.PNG, App/art4.PNG, …)"))
+        for (kind, file) in [("fix", icon), ("feature", "App/Home.swift"), ("feature", "Tests/Fixtures/a.png")] { XCTAssertEqual(Look.pictures(["kind": J(kind)], files: [file]), "", file) }
+    }
+
     func testTheBuilderKnowsTheMarksTheReviewerUses() {
         let feature: JSON = ["kind": "feature"]
         for m in Look.marks {

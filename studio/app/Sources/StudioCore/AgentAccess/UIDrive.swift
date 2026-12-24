@@ -511,10 +511,14 @@ public enum UIDrive {
 
     /// Press a named key (return, tab, escape, delete, arrows…), optionally with cmd/shift/option/ctrl, e.g. "cmd+s".
     public static func key(_ project: String, _ combo: String) throws -> String {
-        let k = try chord(combo)
+        let c = parts(combo), home = session(project)["platform"].s == "ios-sim" && (c.name == "home" || (c.name == "h" && Set(c.held) == ["cmd", "shift"]))
+        let k = try chord(home ? "cmd+shift+h" : combo)                               // as the Simulator's own menu has it
         try ready(project)
         if let d = driver(project) {
-            let c = parts(combo)
+            if home {
+                try d.home()
+                return "on the Home Screen"
+            }
             try d.key(c.name, held: c.held)
             return "pressed \(combo)"
         }

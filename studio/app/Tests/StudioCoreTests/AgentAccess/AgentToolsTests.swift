@@ -2,6 +2,7 @@
 @_spi(Internal) import SwilChainTools
 @_spi(Internal) import SwilChainMemory
 import Foundation
+import ImageIO
 import XCTest
 @testable import StudioCore
 
@@ -39,6 +40,33 @@ final class AgentToolsTests: Base {
         XCTAssertEqual(e.call("file_search", ["pattern": "nothing-here"]), "OK: no matches")
         XCTAssertTrue(e.call("file_search", ["pattern": "README", "ignore_case": true, "path": "README.md"]).contains("README.md:1:readme"))
         XCTAssertTrue(try server("release").toolNames.contains("file_read"))                          // every role reads through the studio
+    }
+
+    /// The agent that drew the first app icon could only measure it: it had the right sizes, and its outer lines ended at the edge.
+    func testAgentsLookAtPictures() throws {
+        func draw(_ rel: String, _ side: Int, alpha: CGImageAlphaInfo) throws {
+            let c = try XCTUnwrap(CGContext(data: nil, width: side, height: side / 2, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: alpha.rawValue))
+            c.setFillColor(CGColor(red: 1, green: 0.5, blue: 0, alpha: 1)); c.fill(CGRect(x: 0, y: 0, width: side, height: side / 2))
+            let to = URL(fileURLWithPath: Files.join(root, rel)), file = try XCTUnwrap(CGImageDestinationCreateWithURL(to as CFURL, "public.png" as CFString, 1, nil))
+            CGImageDestinationAddImage(file, try XCTUnwrap(c.makeImage()), nil); XCTAssertTrue(CGImageDestinationFinalize(file))
+        }
+        func shown(_ e: MCPServer) -> [Int] {
+            guard let s = CGImageSourceCreateWithURL(URL(fileURLWithPath: e.lastImage) as CFURL, nil), let i = CGImageSourceCreateImageAtIndex(s, 0, nil) else { return [] }
+            return [i.width, i.height]
+        }
+        try draw("App/icon.png", 1200, alpha: .noneSkipLast); try draw("App/small.png", 40, alpha: .premultipliedLast)
+        let e = try server("engineer")
+        let large = e.call("image_view", ["path": "App/icon.png"])
+        XCTAssertTrue(large.hasPrefix("OK: App/icon.png: 1200 x 600 pixels, opaque, no alpha channel") && large.hasSuffix("; shown at 1000 x 500"), large); XCTAssertEqual(shown(e), [1000, 500])
+        XCTAssertTrue(e.call("image_view", ["path": "App/icon.png", "size": 60]).hasSuffix("shown at 60 x 30")); XCTAssertEqual(shown(e), [60, 30])
+        let small = e.call("image_view", ["path": "App/small.png"])
+        XCTAssertTrue(small.contains("40 x 20 pixels, with an alpha channel") && !small.contains("shown at"), small); XCTAssertEqual(shown(e), [40, 20], "it is not made larger than it is")
+        for (path, why) in [("App/a.swift", "no picture"), ("App/none.png", "does not exist"), ("App", "does not exist"), ("../x.png", "escapes")] {
+            let r = e.call("image_view", ["path": J(path)])
+            XCTAssertTrue(r.hasPrefix("FAIL") && r.contains(why), r)
+        }
+        XCTAssertTrue(try server("qa").toolNames.contains("image_view")); XCTAssertFalse(try server("planning").toolNames.contains("image_view"))
+        XCTAssertFalse(Git.changed(root).contains { $0.contains("picture-") }, "nothing is left in the app's folder")
     }
 
     func testFileWriteAndEditStayInScopeAndOutOfTheAudit() throws {

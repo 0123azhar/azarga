@@ -19,7 +19,7 @@ public final class MCPServer {
     public static let web: Set<String> = ["web_search", "web_fetch"]
     static let read: Set<String> = Set(["studio_status", "usage_status", "rag_search", "repo_status", "repo_diff", "repo_log"]).union(files)
     static let code: Set<String> = ["repo_delete", "repo_move", "failure_record", "project_check", "apple_toolchain", "apple_devices", "apple_build",
-                                    "apple_test", "apple_install_launch", "ui_launch", "ui_view", "ui_tap", "ui_type", "ui_key", "ui_scroll", "ui_quit",
+                                    "apple_test", "apple_install_launch", "ui_launch", "ui_view", "ui_tap", "ui_type", "ui_key", "ui_scroll", "ui_quit", "image_view",
                                     "term_run", "term_read", "term_write", "term_stop"]
     static let ui: Set<String> = ["ui_launch", "ui_view", "ui_tap", "ui_type", "ui_key", "ui_scroll", "ui_quit"]
     static let computer: Set<String> = ["computer_view", "computer_mouse", "computer_type", "computer_key", "computer_scroll"]
@@ -53,7 +53,7 @@ public final class MCPServer {
         "ui_quit": "Quit the app launched for testing.", "release_manifest": "Read the latest release manifest.",
         "file_read": "Read a range of lines of a file in the app's folder.", "file_list": "List files, optionally by glob.",
         "file_search": "Search file contents with a regular expression.", "file_write": "Create or replace a file inside the write scope.",
-        "file_edit": "Replace exact text in a file inside the write scope.",
+        "file_edit": "Replace exact text in a file inside the write scope.", "image_view": "Look at an image file in the app's folder.",
         "term_run": "Run a command in Studio's sandboxed terminal (shown live in the work item's terminal).",
         "term_read": "Wait for and read more output of a running terminal session.", "term_write": "Type text or keys into a running terminal session.",
         "term_stop": "Stop a running terminal session.", "web_search": "Search the web.", "web_fetch": "Read a public web page as text."
@@ -491,7 +491,8 @@ public final class MCPServer {
                  params: [s("text"), i("id", anyInt), s("label", required: false)]) { [unowned self] a in
                 try uiLook(try UIDrive.type(project, a["text"].s, id: a["id"].optInt, label: a["label"].s), "")
             },
-            Tool(name: "ui_key", desc: "Press a key: return, tab, escape, delete, up/down/left/right, space, or a combo like cmd+s.",
+            Tool(name: "ui_key", desc: "Press a key: return, tab, escape, delete, up/down/left/right, space, or a combo like cmd+s. "
+                 + "In a simulator, home goes to the Home Screen: ui_view shows it with the app's icon, and a tap on that opens the app again.",
                  params: [s("key")]) { [unowned self] a in try uiLook(try UIDrive.key(project, a["key"].s), "") },
             Tool(name: "ui_scroll", desc: "Scroll over an element (id or label) or the app; dy > 0 reveals content below, in points.",
                  params: [i("dy", coord), i("id", anyInt), s("label", required: false)]) { [unowned self] a in
@@ -535,7 +536,13 @@ public final class MCPServer {
                 fmt(true, "notifications", .array(try Notify.forAssistant(sinceId: a["since_id"].optInt ?? 0).filter { $0["project"].isNull || $0["project"].s == project }))
             },
         ]
-        return head + AgentFiles.tools(workspace) + AgentTerm.tools { [unowned self] in terminal } + Wiring.web.tools + tail
+        let picture = Tool(name: "image_view", desc: "Look at an image file in the app's folder (an icon, artwork, a screenshot). size = its longest side in pixels, "
+            + "e.g. 60 to see an icon as small as it is used; default up to \(Pictures.largest).", params: [s("path"), .init(name: "size", type: "integer", required: false, range: 16...Pictures.largest)]) { [unowned self] a in
+            let p = try workspace.path(a["path"].s), r = try Pictures.look(p.full, p.rel, size: a["size"].optInt, folder: Config.artifacts(project, workId))
+            lastImage = r.image
+            return "OK: " + r.text
+        }
+        return head + AgentFiles.tools(workspace) + [picture] + AgentTerm.tools { [unowned self] in terminal } + Wiring.web.tools + tail
     }
 
     /// Run one tool. Tool errors are reported in the text, never thrown; every call is audited.
@@ -578,7 +585,7 @@ public final class MCPServer {
         "xcode_DocumentationSearch", "xcode_GetBuildLog", "xcode_XcodeRefreshCodeIssuesInFile", "xcode_GetTestList", "xcode_XcodeListSchemes",
         "xcode_XcodeListRunDestinations", "xcode_GetTargetBuildSettings", "xcode_GetConsoleOutput", "xcode_GetTopCrashIssues",
         "xcode_GetCrashIssueLogs", "xcode_GetTopFieldPerformanceIssues", "xcode_GetFieldPerformanceIssueLogs", "ui_view", "computer_view",
-        "file_read", "file_list", "file_search", "term_read", "web_search", "web_fetch", "app_files", "studio_diagnostics", "diagnose_work"]
+        "file_read", "file_list", "file_search", "image_view", "term_read", "web_search", "web_fetch", "app_files", "studio_diagnostics", "diagnose_work"]
     static let destructive: Set<String> = ["repo_delete", "decide", "pause_all"]
     /// Tool result content: the text, plus the screenshot as an image when a ui_* call took one.
     static func content(_ text: String, _ image: String) -> [JSON] { MCPToolServer.content(text, image, onImage: Privacy.used) }

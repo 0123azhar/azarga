@@ -227,6 +227,9 @@ final class SimulatorDriverTests: Base {
         try session(shown(form))
         for k in ["Return", "command+Shift+z", "é"] { XCTAssertEqual(try UIDrive.key("demo", k), "pressed \(k)") }
         XCTAssertEqual(steps.map { [$0["do"].s, $0["text"].s] + $0["held"].strings }, [["key", "return"], ["key", "z", "cmd", "shift"], ["type", "é"]])
+        steps = []                                               // an agent that wanted to see the app's icon tried the Simulator's own shortcut, and the app stayed in front
+        for k in ["home", "Cmd+Shift+H"] { XCTAssertEqual(try UIDrive.key("demo", k), "on the Home Screen") }
+        XCTAssertEqual(steps.map { $0["do"].s }, ["home", "home"])
         XCTAssertThrowsError(try UIDrive.key("demo", "cmd+é"))
         SimulatorDriver.ask = { _, _ in ["error": "Failed to synthesize event: Neither element nor any descendant has keyboard focus. Event dispatch snapshot: …"] }
         XCTAssertThrowsError(try UIDrive.type("demo", "x", id: nil, label: "")) { XCTAssertTrue("\($0)".contains("tap one first"), "\($0)") }

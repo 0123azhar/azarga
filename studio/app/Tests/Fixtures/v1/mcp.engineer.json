@@ -299,6 +299,30 @@
         {
           "annotations": {
             "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "description": "Look at an image file in the app's folder (an icon, artwork, a screenshot). size = its longest side in pixels, e.g. 60 to see an icon as small as it is used; default up to 1000.",
+          "inputSchema": {
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "size": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          },
+          "name": "image_view"
+        },
+        {
+          "annotations": {
+            "destructiveHint": false,
             "idempotentHint": false,
             "openWorldHint": false,
             "readOnlyHint": false
@@ -679,7 +703,7 @@
             "openWorldHint": false,
             "readOnlyHint": false
           },
-          "description": "Press a key: return, tab, escape, delete, up/down/left/right, space, or a combo like cmd+s.",
+          "description": "Press a key: return, tab, escape, delete, up/down/left/right, space, or a combo like cmd+s. In a simulator, home goes to the Home Screen: ui_view shows it with the app's icon, and a tap on that opens the app again.",
           "inputSchema": {
             "properties": {
               "key": {

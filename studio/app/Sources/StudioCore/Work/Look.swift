@@ -36,6 +36,7 @@ public enum Look {
     static func brief(_ w: JSON, _ p: JSON) -> String {
         guard w["kind"].s != "fix", Checks.commands(p).isEmpty else { return "" }
         return "\n\nIF YOU CHANGE A SCREEN: an independent reviewer looks at it in the running app and scores it from 1 to 5. One score below its pass mark fails the work:\n- \(list)\n"
+            + "IF YOU MAKE A PICTURE (an app icon, artwork): look at it with image_view, large and as small as it is used, and correct it before you finish.\n"
     }
 
     /// For the reviewer. No tool changes the appearance or text size of a Mac app, because those are the owner's own settings.
@@ -46,6 +47,16 @@ public enum Look {
             + "and fill `look` with one entry for each mark. Score what you saw, never what the code intends; name the screen and what is there. What you could not see goes "
             + "into `missed`, with the reason, and never lowers a score; leave out a mark of which you saw nothing. When you hesitate between two scores, give the lower one.\n- \(list)\n\(examples) "
             + "If the app cannot be opened, leave `look` empty and say why in the summary.\n"
+    }
+
+    /// For the reviewer of new pictures. They were made without a look at them, and measured: one had the right size and was cut off by the edge.
+    static func pictures(_ w: JSON, files: [String]) -> String {
+        let made = files.filter { Pictures.isOne($0) && !$0.contains("Tests/") }
+        guard w["kind"].s != "fix", let first = made.first else { return "" }
+        return "\nPICTURES: this work made or changed \(made.count == 1 ? first : "\(made.count) image files (\(made.prefix(4).joined(separator: ", "))\(made.count > 4 ? ", …" : ""))"). Look at them "
+            + "with image_view, large and as small as they are used (an app icon: size 60, and on the simulator's Home Screen with ui_key home, "
+            + "which shows its default version in every appearance; the dark and tinted ones only as files). "
+            + "What is cut off, too near an edge, off centre or lost at the small size is a P1 defect.\n"
     }
 
     /// The scores of a report. A mark that failed `before` and is left out now keeps its score: nobody has seen the repaired screen.
