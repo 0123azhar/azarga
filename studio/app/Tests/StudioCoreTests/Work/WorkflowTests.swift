@@ -443,10 +443,14 @@ final class WorkflowTests: WorkflowBase {
         XCTAssertTrue(shown.keys.contains { $0.hasPrefix("audit") }, "a probe is the agent's own proof: another one looks at it")
     }
 
-    func testADeviceThatStopsAnsweringIsNoDefect() {
-        XCTAssertTrue(Apple.stalled("hung: no output for 600 s", [], on: "Tablet").hasPrefix("Tablet stopped answering"))
-        XCTAssertEqual(Apple.stalled("hung: no output for 600 s", ["testExport failed"], on: "Tablet"), "", "it failed before")
-        XCTAssertEqual(Apple.stalled(nil, [], on: "Tablet"), "")
+    func testADeviceThatWentAwayIsNoDefectButAHangIs() {
+        let killed = "hung: no output for 600 s", away: [JSON] = [["udid": "T1", "available": false], ["udid": "P2", "available": true]]
+        func why(_ hung: String?, _ errors: [String], now devices: [JSON]) -> String { Apple.stalled(hung, errors, on: "Tablet", udid: "T1") { devices } }
+        XCTAssertTrue(why(killed, [], now: away).hasPrefix("Tablet stopped answering"))
+        XCTAssertEqual(why(killed, [], now: [["udid": "T1", "available": true]]), "", "the app or a test hangs")
+        XCTAssertEqual(why(killed, ["testExport failed"], now: away), "", "it failed before")
+        XCTAssertEqual(why(nil, [], now: away), "", "it was not killed")
+        XCTAssertEqual(why(killed, [], now: []), "", "nobody can tell")
     }
 
     /// Work 23 replay: QA said "the fix is correct" but marked the AlarmKit criterion simulator/not passed and the discipline

@@ -344,7 +344,7 @@ public enum Apple {
         // a clean build can still ship a broken Info.plist (dropped INFOPLIST_KEY_, missing privacy key): fail it so the debug loop fixes it
         let plist = ok && hung == nil ? InfoPlistAudit.audit(workdir: p["workdir"].s, app: appPath(project, platform), platform: platform) : []
         if !plist.isEmpty { ok = false; errs = plist + errs }
-        let blk = ok ? "" : firstNonEmpty(blockerOf(log, tests: tests), kind == "real-device" ? stalled(hung, errs, on: devName) : "")
+        let blk = ok ? "" : firstNonEmpty(blockerOf(log, tests: tests), kind == "real-device" ? stalled(hung, errs, on: devName, udid: device?["udid"].str) : "")
         var summary: String
         if let hung {                                      // killed (stalled or timed out): say so, and show where it stopped
             summary = hung
@@ -365,10 +365,11 @@ public enum Apple {
                 "target": J(target), "tests": tests ?? .null, "log": J(logPath), "derived_data": J(dd)]
     }
 
-    /// A run on a device that was killed without one failure: the device went away. That says nothing about the code, and an agent that is told
-    /// to repair it finds nothing.
-    static func stalled(_ hung: String?, _ errors: [String], on device: String) -> String {
-        hung == nil || !errors.isEmpty ? "" : "\(firstNonEmpty(device, "The device")) stopped answering. Unlock it and keep it on a cable."
+    /// Why a killed run on a device is no failure of the code: the device cannot be reached any more. "" while it answers (then the app or a
+    /// test hangs, which is a defect), after a failure, and when nobody can tell.
+    static func stalled(_ hung: String?, _ errors: [String], on name: String, udid: String?, devices: () throws -> [JSON] = { try Apple.devices() }) -> String {
+        guard hung != nil, errors.isEmpty, let udid, let now = try? devices(), !now.isEmpty, now.first(where: { $0["udid"].s == udid })?["available"].truthy != true else { return "" }
+        return "\(firstNonEmpty(name, "The device")) stopped answering. Unlock it and keep it on a cable."
     }
 
     static func appPath(_ project: String, _ platform: String) -> String {
