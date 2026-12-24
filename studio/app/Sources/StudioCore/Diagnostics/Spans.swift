@@ -33,6 +33,11 @@ extension Spans {
     /// The open root span of a work item, created on first run; a resumed run reuses it.
     static func workRoot(_ workId: Int, _ project: String, _ title: String) -> Int { Wiring.tracer.root(run: workId, scope: project, name: title) }
 
+    /// The next run of the item is a new one, and takes over no check of this one (`TestRuns.known`).
+    static func endRun(_ workId: Int) {
+        for open in (try? DB.q("SELECT id FROM spans WHERE work_id=? AND kind='work' AND ended IS NULL", workId)) ?? [] { close(open["id"].int, ok: true) }
+    }
+
     /// Record tool calls reported by a provider stream as children of an agent span.
     static func tools(_ calls: [JSON], parent: Int, work: Int?, project: String?, provider: String) {
         Wiring.tracer.tools(calls, parent: parent, SpanAttributes(run: work, scope: project, provider: provider))

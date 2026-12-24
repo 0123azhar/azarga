@@ -100,8 +100,11 @@ extension Workflow {
             let results = try Checks.run(p, workId, before: before)
             return ["ok": .bool(results.allSatisfy { $0["result"].s == "pass" }), "results": .array(results)]
         }
-        let targets = checkTargets(p), one = { t in Result { try before(); return try runTarget(p["slug"].s, workId, t) } }
-        let results = try (ProcessInfo.processInfo.physicalMemory < TestRuns.roomy ? targets.map(one) : together(targets.map { t in { one(t) } })).map { try $0.get() }
+        let targets = checkTargets(p), one = { (i: Int) in Result { try before(); return try runTarget(p["slug"].s, workId, targets[i]) } }
+        // The runs of one platform share a folder of products, so they go one after the other. A check in the simulator can become a compile for iOS.
+        let platforms = Dictionary(grouping: targets.indices) { targets[$0].0.hasPrefix("ios") ? "ios" : targets[$0].0 }.values
+        let done = ProcessInfo.processInfo.physicalMemory < TestRuns.roomy ? targets.indices.map { ($0, one($0)) } : together(platforms.map { list in { list.map { ($0, one($0)) } } }).flatMap { $0 }
+        let results = try done.sorted { $0.0 < $1.0 }.map { try $0.1.get() }
         if let blk = results.first(where: { $0["result"].s == "blocked" }) { throw StudioError.blocked(blk["blocker"].s) }
         return ["ok": .bool(results.allSatisfy { $0["result"].s == "pass" }),
                 "results": .array(results.map { ["target": $0["target"], "result": $0["result"], "summary": $0["summary"], "errors": $0["errors"]] })]

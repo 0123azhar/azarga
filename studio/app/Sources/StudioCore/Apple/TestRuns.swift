@@ -13,13 +13,25 @@ enum TestRuns {
     static let roomy: UInt64 = 16 << 30
 
     /// The arguments for some tests: "TimerTests, ListTests/testAdd", with or without the target in front.
-    static func only(_ names: String, _ root: String, _ project: String) -> [String] {
+    static func only(_ names: String, _ root: String, _ project: String, _ scheme: String) -> [String] {
         let wanted = names.components(separatedBy: ",").map(\.trimmed).filter { !$0.isEmpty }
         if wanted.isEmpty { return [] }
-        let targets = testTargets(Files.read(Files.join(root, project, "project.pbxproj")) ?? "")
+        let tested = schemeTargets(root, project, scheme), targets = tested.isEmpty ? testTargets(Files.read(Files.join(root, project, "project.pbxproj")) ?? "") : tested
         return wanted.flatMap { name in
             (targets.isEmpty || targets.contains(String(name.prefix { $0 != "/" })) ? [name] : targets.map { "\($0)/\(name)" }).map { "-only-testing:" + $0 }
         }
+    }
+    /// The targets that a shared scheme tests, itself or by its test plans. xcodebuild refuses any other, and then runs none of the tests.
+    private static func schemeTargets(_ root: String, _ project: String, _ scheme: String) -> [String] {
+        let text = Files.read(Files.join(root, project, "xcshareddata", "xcschemes", scheme + ".xcscheme")) ?? ""
+        let listed = text.components(separatedBy: "<TestableReference").dropFirst().compactMap { part -> String? in
+            let one = part.components(separatedBy: "</TestableReference>")[0]
+            return Rx("^[^>]*skipped\\s*=\\s*\"YES\"").test(one) ? nil : Rx("BlueprintName\\s*=\\s*\"([^\"]+)\"").first(one)?[1]
+        }
+        let plans = Rx("<TestPlanReference[^>]*reference\\s*=\\s*\"container:([^\"]+)\"").all(text).flatMap { plan in
+            (JSON.parse(Files.read(Files.join(root, (project as NSString).deletingLastPathComponent, plan[1])) ?? "") ?? [:])["testTargets"].arr.filter { $0["enabled"] != .bool(false) }.map { $0["target"]["name"].s }
+        }
+        return Set(listed + plans).sorted()
     }
     private static func testTargets(_ project: String) -> [String] {
         project.components(separatedBy: "isa = PBXNativeTarget;").dropFirst().compactMap { part in
@@ -27,6 +39,20 @@ enum TestRuns {
             guard Rx("productType = \"com\\.apple\\.product-type\\.bundle\\.(unit-test|ui-testing)\"").test(target) else { return nil }
             return Rx("\\bname = \"?([^\";]+)\"?;").first(target)?[1]
         }
+    }
+
+    /// The apps that the built tests run in or open. The folder of the products can also hold one from before the app got another name.
+    static func apps(_ derivedData: String) -> [String] {
+        let dir = Files.join(derivedData, "Build", "Products")
+        let built = { (f: String) in (try? FileManager.default.attributesOfItem(atPath: f)[.modificationDate] as? Date) ?? .distantPast }
+        guard let last = Files.ls(dir).filter({ $0.hasSuffix(".xctestrun") }).map({ Files.join(dir, $0) }).max(by: { built($0) < built($1) }),
+              let data = FileManager.default.contents(atPath: last), let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) else { return [] }
+        func paths(_ any: Any) -> [String] {
+            if let list = any as? [Any] { return list.flatMap(paths) }
+            guard let d = any as? [String: Any] else { return [] }
+            return ["TestHostPath", "UITargetAppPath"].compactMap { d[$0] as? String } + d.values.flatMap(paths)
+        }
+        return Set(paths(plist)).filter { $0.hasSuffix(".app") && !$0.hasSuffix("-Runner.app") }.map { $0.replacingOccurrences(of: "__TESTROOT__", with: dir) }.sorted()
     }
 
     /// The last run of all tests, or the last build, in this run of the item, if it has passed on exactly the code that is there now.

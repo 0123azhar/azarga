@@ -34,9 +34,9 @@ final class TestRunsTests: GitEnvBase {
         productType = "com.apple.product-type.bundle.unit-test";
         };
         """)
-        XCTAssertEqual(TestRuns.only(" TimerTests, ListTests/testAdd,App Tests/EditTests ", root, "App.xcodeproj"),
+        XCTAssertEqual(TestRuns.only(" TimerTests, ListTests/testAdd,App Tests/EditTests ", root, "App.xcodeproj", "App"),
                        ["-only-testing:App Tests/TimerTests", "-only-testing:App Tests/ListTests/testAdd", "-only-testing:App Tests/EditTests"])
-        XCTAssertEqual(TestRuns.only("", root, "App.xcodeproj"), [])
+        XCTAssertEqual(TestRuns.only("", root, "App.xcodeproj", "App"), [])
     }
 
     /// The agent has run all tests, and the studio commits its work: the code is the same, so the studio does not run them again.
@@ -99,6 +99,93 @@ final class TestRunsTests: GitEnvBase {
         try DB.x("UPDATE projects SET platforms='[\"ios\",\"macos\"]' WHERE slug=?", slug)
         let r = try Workflow.runChecks(w, try XCTUnwrap(DB.project(slug)))
         XCTAssertTrue(r["ok"].truthy, r.dump()); XCTAssertEqual(r["results"].arr.map { $0["target"].s }, ["macos", "ios-sim"])
+    }
+
+    // -------------------------------------------------- what checks side by side can hide
+    private func checksPass() throws -> Bool {
+        try Proof.ledger(try XCTUnwrap(DB.work(w)), criteria: [], report: [:], candidate: Git.head(root))["checks_pass"].truthy
+    }
+    private func compiled(_ result: String, _ code: String? = nil) throws {
+        try Apple.record(slug, w, "build-only", "build", "iOS (compile only, unsigned)", result, "compiled", detail: ["code": J(try code ?? Git.tree(root))])
+    }
+
+    /// The compile for iOS fails at once, and the tests on the Mac end after it.
+    func testAFailedCompileIsNotHiddenByTestsThatEndLater() throws {
+        try compiled("fail")
+        try passed()
+        XCTAssertFalse(try checksPass())
+        try compiled("pass")
+        XCTAssertTrue(try checksPass())
+    }
+
+    /// What an agent could not compile while it worked is no defect of the code that it has left.
+    func testACompileOfOtherCodeSaysNothing() throws {
+        try compiled("fail", "an earlier state")
+        try passed()
+        XCTAssertTrue(try checksPass())
+    }
+
+    /// Two runs in one folder of products disturb each other. A check in the simulator becomes a compile for iOS when no simulator is ready.
+    func testChecksThatShareAFolderRunOneAfterTheOther() throws {
+        let running = Locked<[String: Int]>([:]), met = Locked<[String]>([])
+        Workflow.xcode = { _, _, plat, act in
+            let folder = plat == "macos" ? "macos" : "ios"
+            running.withValue { r in r[folder, default: 0] += 1; if r[folder]! > 1 { met.withValue { $0.append("\(plat) \(act)") } } }
+            usleep(100_000)
+            running.withValue { $0[folder]! -= 1 }
+            return ["result": "pass", "summary": "ok", "target": J("\(plat) \(act)")]
+        }
+        let all = [["ios-sim", "build"], ["macos", "build"], ["ios-build", "build"], ["macos", "test"], ["ios-sim", "test"]]
+        try DB.x("UPDATE projects SET policy=? WHERE slug=?", (["apple": ["checks": J(all.map { J($0) })]] as JSON).dump(), slug)
+        let r = try Workflow.runChecks(w, try XCTUnwrap(DB.project(slug)))
+        XCTAssertEqual(met.v, []); XCTAssertEqual(r["results"].arr.map { $0["target"].s }, all.map { $0.joined(separator: " ") }, "in the order of the list")
+    }
+
+    /// The item is paused, so its run is still open. Its owner asks for the checks again, because they do not trust what it says.
+    func testChecksThatAreAskedForRunAgain() throws {
+        try passed()
+        XCTAssertNotNil(try TestRuns.known(slug, w, "macos", "test"))
+        try DB.workSet(w, ["state": "paused"])
+        XCTAssertTrue(AppState.runStep(w, "verify")["ok"].truthy)
+        _ = Spans.workRoot(w, slug, "Add a timer")
+        XCTAssertNil(try TestRuns.known(slug, w, "macos", "test"))
+    }
+
+    // -------------------------------------------------- some tests
+    /// Run some tests with this xcodebuild. Gives the result and the arguments that it got.
+    private func some(_ only: String, _ script: String) throws -> (result: JSON, args: String) {
+        func target(_ name: String) -> String { "isa = PBXNativeTarget;\nname = \(name);\nproductType = \"com.apple.product-type.bundle.unit-test\";\n\t\t};\n" }
+        try Files.write(Files.join(root, "App.xcodeproj/project.pbxproj"), target("AppTests") + target("OldTests"))
+        try fakeXcode("echo \"$@\" > '\(tmp)/args'\n" + script)
+        return (try Apple.xcode(slug, w, "macos", "test", only: only), Files.read(Files.join(tmp, "args")) ?? "")
+    }
+
+    /// xcodebuild refuses a target that the scheme does not test, and then none of the tests runs.
+    func testOnlyTheTargetsOfTheSchemeAreNamed() throws {
+        let scheme = Files.join(root, "App.xcodeproj/xcshareddata/xcschemes/App.xcscheme")
+        try Files.write(scheme, """
+            <Scheme><BuildAction><BuildableReference BlueprintName = "OldTests"></BuildableReference></BuildAction><TestAction><Testables>
+            <TestableReference skipped = "NO"><BuildableReference BlueprintName = "AppTests"></BuildableReference></TestableReference>
+            <TestableReference skipped = "YES"><BuildableReference BlueprintName = "OldTests"></BuildableReference></TestableReference></Testables></TestAction></Scheme>
+            """)
+        var args = try some("TimerTests", "exit 1").args
+        XCTAssertTrue(args.contains("-only-testing:AppTests/TimerTests")); XCTAssertFalse(args.contains("OldTests"), args)
+        try Files.write(scheme, "<Scheme><TestAction><TestPlans><TestPlanReference reference = \"container:Plans/All.xctestplan\" default = \"YES\"></TestPlanReference></TestPlans></TestAction></Scheme>")
+        try Files.write(Files.join(root, "Plans/All.xctestplan"), "{\"testTargets\": [{\"target\": {\"name\": \"AppTests\"}}, {\"enabled\": false, \"target\": {\"name\": \"OldTests\"}}]}")
+        args = try some("TimerTests", "exit 1").args
+        XCTAssertTrue(args.contains("-only-testing:AppTests/TimerTests")); XCTAssertFalse(args.contains("OldTests"), args)
+        try FileManager.default.removeItem(atPath: scheme)
+        XCTAssertTrue(try some("TimerTests", "exit 1").args.contains("-only-testing:OldTests/TimerTests"), "without a shared scheme Xcode tests all targets")
+    }
+
+    func testWhyNoTestRan() throws {
+        let none = "echo 'Executed 0 tests, with 0 failures'"
+        XCTAssertEqual(try some("TimrTests", none).result["summary"].s, "no test is called TimrTests")
+        let locked = try some("TimerTests", none + "; echo 'error: The device is locked'; exit 65").result
+        XCTAssertEqual(locked["result"].s, "blocked"); XCTAssertFalse(locked["summary"].s.contains("no test is called"), locked["summary"].s)
+        try Config.set("xcode_stall_s", 1)
+        let hung = try some("TimerTests", none + "; sleep 30").result["summary"].s
+        XCTAssertTrue(hung.hasPrefix("hung:"), hung)
     }
 
     func testWhereTheTimeWent() throws {

@@ -262,6 +262,7 @@ public enum AppState {
         do {
             guard try !Scheduler.hasRun(w) else { return ["ok": false, "message": "#\(id) is still finishing its step; try again in a moment."] }
             try Workflow.rerun(id, from: key)
+            Spans.endRun(id)                                                 // a paused run is still open, and what it has checked would be taken over
             try DB.workSet(id, ["state": "queued", "not_before": 0, "blocker": "", "attempts": 0])
             try DB.audit("work.run_step", project: w["project"].str, work: id, ["step": J(key)])
             let label = pipe.first { $0.0 == key }?.1 ?? key

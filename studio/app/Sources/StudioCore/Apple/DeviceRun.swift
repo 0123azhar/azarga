@@ -115,8 +115,8 @@ public enum DeviceRun {
         Activity.append(wid, "📱 \(action == "test" ? "testing" : "building") on \(d["name"].s) (\(d["model"].s))")
         var b = try Apple.xcode(slug, wid, "ios-device", action, device: d)
         var ids = [b["evidence_id"].int]
-        if b["too_large"].truthy { Activity.append(wid, "📱 " + b["summary"].s) }
-        if action == "test", b["too_large"].truthy || b["summary"].s == "no tests ran" {          // or a project without device-capable tests: build only
+        if b["build_only"].truthy { Activity.append(wid, "📱 " + b["summary"].s) }
+        if action == "test", b["build_only"].truthy || b["summary"].s == "no tests ran" {          // or a project without device-capable tests: build only
             action = "build"
             b = try Apple.xcode(slug, wid, "ios-device", action, device: d)
             ids.append(b["evidence_id"].int)
