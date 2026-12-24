@@ -82,10 +82,25 @@ public enum Models {
     public static func model(_ provider: String, _ tier: String, _ c: Choice) -> String {
         if let m = c.model {                                // a model another provider lists never crosses over
             let own = owner(of: m)
-            if own == provider || (own == nil && c.provider == provider) { return m }
+            if own == provider || (own == nil && c.provider == provider), !refused(provider, m) { return m }
         }
-        return Config.get("providers.\(provider).models")[tier].str ?? tier
+        let models = Config.get("providers.\(provider).models"), mine = models[tier].str ?? tier
+        guard refused(provider, mine) else { return mine }
+        let at = tiers.firstIndex(of: tier) ?? 1             // the nearest weaker one first, it costs the owner less
+        let others = tiers[..<at].reversed() + tiers[at...]
+        return others.compactMap { models[$0].str }.first { !refused(provider, $0) } ?? mine
     }
+
+    // A plan can lack a model that the provider lists. The run failed, was tried once more with the same model, and the work stood still.
+    static func isRefusal(_ error: String) -> Bool {
+        Rx("\\bmodel\\b[^\\n:;]{0,60}\\b(is not supported|is not available|does not exist|may not exist)\\b|unsupported model|\\bmodel[ _]not[ _]found\\b"
+            + "|selected model\\b[^\\n]{0,80}may not (exist|have access)", ci: true).test(error)
+    }
+    /// For a week: plans change, and so do the models in them.
+    static func refused(_ provider: String, _ model: String) -> Bool {
+        ((try? DB.kvGet("models_refused")) ?? .null)["\(provider)/\(model)"].dbl > now() - 7 * 86400
+    }
+    static func refuse(_ provider: String, _ model: String) throws { try DB.kvChange("models_refused") { $0["\(provider)/\(model)"] = .double(now()) } }
 
     /// Effort for a run on `provider` and whether the owner chose it. An unsupported level is lowered to the nearest accepted one.
     public static func effort(_ provider: String, _ tier: String, _ c: Choice) -> (String, Bool) {

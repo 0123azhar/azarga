@@ -232,4 +232,32 @@ final class WorkflowCostTests: WorkflowBase {
         XCTAssertEqual(Bench.compare([20, 22], [10, 11, 9]), "2.1x (too few runs to tell: 2 and 3, 3 of each needed)")
         XCTAssertNil(Bench.compare([], [10]))
     }
+
+    /// pilot app #27 was taken for a repeat of four fixes that shared "alarm" and "A unit test shows" with it: the dearest model and a check
+    /// on a phone for a list that kept a cancelled entry.
+    func testTheWordsOfTheAppMakeNoRepeat() throws {
+        let done = ["the set alarm did not play on time", "alarm label is cut off", "alarm toggle has the wrong colour", "alarm volume is too low",
+                    "the alarm picker opens slowly", "alarm sound list is empty"]
+        for title in done {
+            let id = try Projects.enqueue(slug, "fix", title, payload: ["acceptance": ["A unit test shows that the alarm is right."]])
+            try DB.workSet(id, ["state": "done"])
+        }
+        let w = try Projects.enqueue(slug, "fix", "Cancelling a new alarm still keeps it", payload: ["acceptance": ["A unit test shows that a cancelled alarm is not saved."]])
+        XCTAssertEqual(Verification.repeats(w).map { $0["title"].s }, [])
+        let again = try Projects.enqueue(slug, "fix", "the alarm did not go off on time again")
+        XCTAssertEqual(Verification.repeats(again).map { $0["title"].s }, [done[0]])
+    }
+
+    /// The account's plan lacked the deep model: two failed runs, and the work stood still.
+    func testAModelThatTheAccountLacksIsReplacedAtOnce() throws {
+        let error = "The 'gpt-5.6-sol' model is not supported when using Codex with a ChatGPT account."
+        XCTAssertTrue(Models.isRefusal(error))
+        XCTAssertFalse(Models.isRefusal("The data model test failed: Alarm not found in store.swift, 3 other tests passed; this path is not supported on macOS"))
+        let c = Models.Choice(), deep = Models.model("codex", "deep", c), standard = Models.model("codex", "standard", c)
+        try Models.refuse("codex", deep)
+        XCTAssertEqual(Models.model("codex", "deep", c), standard)
+        XCTAssertNotEqual(Models.model("claude", "deep", c), standard)
+        try DB.kvChange("models_refused") { $0["codex/\(deep)"] = .double(now() - 8 * 86400) }
+        XCTAssertEqual(Models.model("codex", "deep", c), deep)
+    }
 }

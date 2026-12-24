@@ -487,6 +487,11 @@ public enum Experts {
                     switchWhy = "needs sign-in"
                     continue
                 }
+                if let m = r["model"].str, Models.isRefusal(res.error), !Models.refused(prov, m) {      // the next round picks another model
+                    try Models.refuse(prov, m)
+                    Activity.append(workId, "\(prov) does not offer \(m) to this account: going on with another model for a week")
+                    continue
+                }
                 failures += 1
                 if failures == 1, !badOutput, Config.get("failover.enabled").truthy, Config.get("failover.on_failure").truthy,
                    Set(Providers.names()).subtracting(tried + [prov]).count > 0 {   // failing, not a weak model: same tier elsewhere

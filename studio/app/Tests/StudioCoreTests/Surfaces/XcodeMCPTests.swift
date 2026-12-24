@@ -89,6 +89,9 @@ final class XcodeMCPTests: Base {
         XcodeBridge.shared.reset()
         XCTAssertTrue(try MCPServer(role: "qa", project: "demo").call("xcode_BuildProject").hasPrefix("OK"))
         XCTAssertEqual(opened(), 3)
+        try DB.kvSet("xcode_refused", .double(now()))            // another agent was refused before that; this one has the project open
+        XCTAssertTrue(OwnerMCP().call("xcode_GetTopCrashIssues", ["app": "demo"]).hasPrefix("OK"))
+        XCTAssertEqual(try DB.kvGet("xcode_refused").dbl, 0)
     }
 
     func testStudioSelfQARejectsNonMacPlatforms() throws {

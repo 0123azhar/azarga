@@ -4,7 +4,8 @@ import Foundation
 
 public enum Verification {
     static let stop = Set(["about", "after", "again", "apple", "before", "broken", "change", "device", "does", "error", "fail", "feature", "from",
-                           "have", "into", "issue", "make", "problem", "should", "system", "that", "this", "when", "with", "work", "fix", "fixed", "failing"])
+                           "have", "into", "issue", "make", "problem", "should", "system", "that", "this", "when", "with", "work", "fix", "fixed", "failing",
+                           "unit", "test", "show", "prove"])     // how a criterion begins ("A unit test shows that …"), whatever it is about
 
     /// Old product items often store the same generic suggestion in both idea and instructions.
     /// Keep the owner's title and every distinct detail in their original order.
@@ -38,12 +39,18 @@ public enum Verification {
         guard !mine.isEmpty else { return [] }
         let rows = (try? DB.q("SELECT * FROM work WHERE project=? AND id<? AND kind IN ('feature','fix') AND payload NOT LIKE '%\"delivery\":%' ORDER BY id DESC LIMIT 40",
                               cur["project"], workId)) ?? []
-        return Array(rows.filter { row in
-            var old = row
-            old["payload"] = JSON.parse(row["payload"].s) ?? [:]
-            let theirs = terms(text(old)), common = mine.intersection(theirs).count
-            return common >= 2 || (common == 1 && min(mine.count, theirs.count) <= 3)
-        }.prefix(limit))
+        let old = rows.map { row in
+            var w = row
+            w["payload"] = JSON.parse(row["payload"].s) ?? [:]
+            return (row: row, terms: terms(text(w)))
+        }
+        // Words in every other item are what the app is about ("alarm" in an alarm clock). They say nothing unless a rarer one is shared too.
+        let everyday = old.count < 6 ? [] : mine.filter { t in old.filter { $0.terms.contains(t) }.count * 2 > old.count }
+        return Array(old.filter { o in
+            let common = mine.intersection(o.terms)
+            guard !common.subtracting(everyday).isEmpty else { return false }
+            return common.count >= 2 || min(mine.count, o.terms.count) <= 3
+        }.map(\.row).prefix(limit))
     }
 
     /// Files an item's build, quick-fix and debug rounds changed (from their step results).

@@ -67,9 +67,9 @@ public enum XcodeBridge {
         return nil
     }
 
-    /// Xcode takes a minute to say that the owner has not approved the studio, and each agent asked it again. For a quarter of an hour the
-    /// agents hear it at once; the owner's own call always asks Xcode, and its yes counts for everybody.
-    private static var refusedLately: Bool { ((try? DB.kvGet("xcode_refused")) ?? .null).dbl > now() - 900 }
+    /// Xcode takes a minute to say that the owner has not approved the studio, and each agent asked it again. For five minutes the
+    /// agents hear it at once. The owner's own call always asks Xcode, and an answer from the app's project counts for everybody.
+    private static var refusedLately: Bool { ((try? DB.kvGet("xcode_refused")) ?? .null).dbl > now() - 300 }
     private static func remember(refusal at: Double) { try? DB.kvSet("xcode_refused", .double(at)) }
     static let forAgents = "Xcode's own tools are not available: the owner has not approved the studio in Xcode. Do not try them again in this run; "
         + "build and test with apple_build and apple_test, and read files with file_read"
@@ -139,6 +139,7 @@ public enum XcodeBridge {
         }
         let long: Set<String> = ["BuildProject", "RunAllTests", "RunSomeTests", "RenderPreview", "RunCodeSnippet"]
         let (text, err) = try shared.call(name, args, timeout: long.contains(name) ? 1800 : 180)
+        if !err, args["workspaceIdentifier"].truthy, refusedLately { remember(refusal: 0) }                // approved, although the workspace was known
         return MCPServer.fmt(!err, "xcode \(name)\(err ? ": " + explain(text).cut(200) : "")", err ? nil : J(text))
     }
 }
