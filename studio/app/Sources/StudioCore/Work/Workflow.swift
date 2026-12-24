@@ -495,29 +495,24 @@ public enum Workflow {
         let looks = Look.applies(w, p, files: s["build"]["files"].strings) && (!pick.recheck || !Look.findings(s["qa"]).isEmpty)
         let pictures = Look.pictures(w, p, files: toReview(s, p, since: pick.recheck ? since : nil))
         s["qa_runs"] = .int(s["qa_runs"].int + 1)
-        var (answer, r) = try Experts.dispatch(wid, "qa", "qa", "Independent QA: \(w["title"].s)",
-                                             pick.recheck ? recheckPrompt(s["qa"], since: since, acc: acc)
-                                                + (fixing ? "\nREPORTED PROBLEM: \(problem.cut(300))\n" : "\n") + scope + (looks ? Look.review(p) : "") + pictures : scope + whatToReview(s, open) + checkAdvice + "If a check hangs or "
-                                             + "times out, report it as a P1 finding with its last output instead of rerunning or working around it. "
-                                             + (Checks.commands(p).isEmpty ? "" : "This project is verified by project_check only (it has no Xcode project): "
-                                                + "the apple_* and ui_* tools do not apply here, so do not call them and do not fail the verdict for their absence. ")
-                                             + "Check every acceptance criterion and copy it exactly into acceptance_checks with fresh evidence and its provenance. "
-                                             + "A simulator is not real-device evidence. What a test, a command or the simulator can show is yours to settle: leave none of that open. Do not fail otherwise-correct code only because an owner/device observation is unavailable; mark that check not passed and say what is needed. "
-                                             + (methods.isEmpty ? "" : "This task requires these evidence classes before completion: \(methods.sorted().joined(separator: ", ")). ")
-                                             + "Mark each finding: kind defect (a code change would fix it) or proof-gap (only device/owner evidence is missing), and "
-                                             + "explains_report when it alone could cause the reported problem. " + report
-                                             + "Add regression tests for behavior the existing tests miss; never a test that only searches the source text.\nBuilder's root cause: \(s["build"]["root_cause"].s)\nBuilder's summary: \(s["build"]["summary"].s)\n"
-                                             + "Files changed: \(s["build"]["files"].strings.joined(separator: ", "))" + (looks ? Look.review(p) : "") + pictures, Schemas.qaReport,
-                                             risk: Verification.risk(wid, kind: w["kind"].s), acceptance: acc, avoidProvider: s["build"]["provider"].str,
-                                             tier: pick.tier, attempt: s["debug_round"].int, recheck: pick.recheck)
-        let undone = undone(answer, w, acc)
-        if !undone.isEmpty {                                     // it goes on in its own session: nobody else needs to be asked for these
-            Activity.append(wid, "QA left \(undone.map { $0["id"].s }.joined(separator: ", ")) open, which needs no device and no person: it settles that now")
-            let (more, again) = try Experts.dispatch(wid, "qa", "qa", "Independent QA: \(w["title"].s)", finishPrompt(undone, answer) + scope, Schemas.qaReport,
-                                                     risk: Verification.risk(wid, kind: w["kind"].s), acceptance: acc, avoidProvider: s["build"]["provider"].str, tier: pick.tier,
-                                                     attempt: s["debug_round"].int, continueSession: r["session"].truthy ? r["session"] : nil, recheck: true, part: "+")
-            (answer, r) = (finished(answer, more, undone, acc), again)
+        let task = pick.recheck ? recheckPrompt(s["qa"], since: since, acc: acc)
+                + (fixing ? "\nREPORTED PROBLEM: \(problem.cut(300))\n" : "\n") + scope + (looks ? Look.review(p) : "") + pictures : scope + whatToReview(s, open) + checkAdvice + "If a check hangs or "
+            + "times out, report it as a P1 finding with its last output instead of rerunning or working around it. "
+            + (Checks.commands(p).isEmpty ? "" : "This project is verified by project_check only (it has no Xcode project): "
+                + "the apple_* and ui_* tools do not apply here, so do not call them and do not fail the verdict for their absence. ")
+            + "Check every acceptance criterion and copy it exactly into acceptance_checks with fresh evidence and its provenance. "
+            + "A simulator is not real-device evidence. What a test, a command or the simulator can show is yours to settle: leave none of that open. Do not fail otherwise-correct code only because an owner/device observation is unavailable; mark that check not passed and say what is needed. "
+            + (methods.isEmpty ? "" : "This task requires these evidence classes before completion: \(methods.sorted().joined(separator: ", ")). ")
+            + "Mark each finding: kind defect (a code change would fix it) or proof-gap (only device/owner evidence is missing), and "
+            + "explains_report when it alone could cause the reported problem. " + report
+            + "Add regression tests for behavior the existing tests miss; never a test that only searches the source text.\nBuilder's root cause: \(s["build"]["root_cause"].s)\nBuilder's summary: \(s["build"]["summary"].s)\n"
+            + "Files changed: \(s["build"]["files"].strings.joined(separator: ", "))" + (looks ? Look.review(p) : "") + pictures
+        let ask = { [s] (text: String, session: JSON?, part: String, fresh: String) in
+            try Experts.dispatch(wid, "qa", "qa", "Independent QA: \(w["title"].s)", text, Schemas.qaReport, risk: Verification.risk(wid, kind: w["kind"].s), acceptance: acc,
+                                 avoidProvider: s["build"]["provider"].str, tier: pick.tier, attempt: s["debug_round"].int, continueSession: session, recheck: pick.recheck, part: part, fresh: fresh)
         }
+        let first = try ask(task, nil, "", "")
+        let (answer, r) = try finish(first.0, first.1, w, p, acc) { try ask($0 + scope, $1, "+", "You did not make that review yourself. This was its task:\n" + task) }
         var data = answer
         data["acceptance_checks"] = Proof.named(answer, acc)
         if looks { data["look"] = Look.scores(answer, before: s["qa"]["look"]) }

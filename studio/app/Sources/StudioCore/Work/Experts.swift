@@ -289,7 +289,7 @@ public enum Experts {
     /// of an item is the full one, whatever round it came in). The price of this item's first review says little about the next one: pilot
     /// app #27 paid 204k of its 400k for it, and stopped before a re-check of about 45k tokens, and later before a full review of about 80k.
     static func usualReview(_ project: String, recheck: Bool) throws -> Int? {
-        let spent = try DB.q("SELECT tokens FROM steps WHERE project=? AND node='qa' AND state='done' "
+        let spent = try DB.q("SELECT tokens FROM steps WHERE project=? AND node='qa' AND state='done' AND COALESCE(key,'') NOT LIKE '%+%' "      // without the short second turns
                                 + "AND id \(recheck ? "NOT IN" : "IN") (SELECT MIN(id) FROM steps WHERE node='qa' AND state='done' GROUP BY work_id) ORDER BY id DESC LIMIT 20", project)
             .map { r in (JSON.parse(r["tokens"].str) ?? [:]) }.map { $0["input"].int + $0["output"].int }.filter { $0 > 0 }.sorted()
         return spent.count < 3 ? nil : spent[spent.count / 2]
@@ -308,12 +308,12 @@ public enum Experts {
         let nodeCap = w["payload"]["node_budget"][node].optInt ?? Config.get("node_token_budget")[node].int
         guard (cap > 0 && node != "qa") || nodeCap > 0 else { return }
         var spent = 0, last = 0, least = Int.max, by: [String: (n: Int, runs: Int)] = [:]
-        for r in try DB.q("SELECT node, tokens FROM steps WHERE work_id=? ORDER BY id", args: [workId]) {
+        for r in try DB.q("SELECT node, key, tokens FROM steps WHERE work_id=? ORDER BY id", args: [workId]) {
             let u = JSON.parse(r["tokens"].str) ?? [:], n = u["input"].int + u["output"].int
             spent += n
             by[r["node"].s, default: (0, 0)].n += n
             by[r["node"].s, default: (0, 0)].runs += 1
-            if r["node"].s == node { last = n; least = min(least, n) }
+            if r["node"].s == node, !r["key"].s.contains("+") { last = n; least = min(least, n) }
         }
         var forecast = attempt == 0 ? 0 : continuing ? last : least == .max ? 0 : least
         if node == "qa", let usual = try usualReview(w["project"].s, recheck: recheck) { forecast = min(forecast, usual) }
@@ -359,12 +359,13 @@ public enum Experts {
     public static func dispatch(_ workId: Int, _ node: String, _ kind: String, _ title: String, _ instructions: String, _ model: Model,
                                 risk: String = "low", needs: [String] = [], acceptance: [String] = [], avoidProvider: String? = nil,
                                 secondOf: Int? = nil, tier: String? = nil, attempt: Int = 0, write: [String]? = nil, specialist: String? = nil,
-                                timeoutS: Double = 1800, continueSession: JSON? = nil, recheck: Bool = false, part: String = "") throws -> (JSON, JSON) {
+                                timeoutS: Double = 1800, continueSession: JSON? = nil, recheck: Bool = false, part: String = "", fresh: String = "") throws -> (JSON, JSON) {
         try control(workId)
-        let key = "\(node):\(attempt)\(part)"                 // `part`: a second turn of the same attempt
+        let key = "\(node):\(attempt)\(part)"                 // `part`: a second turn of the same attempt; `fresh`: what it needs to hear when it cannot go on in the session of the first
         if let done = try DB.one("SELECT * FROM steps WHERE work_id=? AND key=? AND state='done' ORDER BY id DESC", workId, key),
            let prior = JSON.parse(done["result"].str) {                   // finished before a restart: reuse, spend nothing
-            return (try model.validate(prior), ["id": nil, "provider": done["provider"], "specialist": done["role"], "reused": true])
+            return (try model.validate(prior), ["id": nil, "provider": done["provider"], "specialist": done["role"], "reused": true,
+                                                  "from": ["provider": done["provider"], "specialist": done["role"], "id": done["session_id"]]])
         }
         var orphan = try DB.one("SELECT * FROM steps WHERE work_id=? AND key=? AND state IN ('running','paused') ORDER BY id DESC", workId, key)
         var tried: [String] = [], signedOut: [String] = [], failures = 0, tier = tier, switchWhy = "", lastFailure: String? = nil
@@ -373,7 +374,7 @@ public enum Experts {
             guard let w = try DB.work(workId), let p = try DB.project(w["project"].str) else { throw StudioError.value("unknown work \(workId)") }
             let cwd = p["workdir"].s, project = w["project"].s
             // A failed provider call can spend tokens before Studio switches provider or raises the tier.
-            try checkBudget(w, workId, node, attempt, continuing: continueSession != nil, recheck: recheck)
+            try checkBudget(w, workId, node, part.isEmpty ? attempt : 0, continuing: continueSession != nil, recheck: recheck)
             // The provider that holds an interrupted session goes on with it, if the owner's choice, the reserve and the app's policy still allow it.
             let holder = orphan.flatMap { $0["session_id"].truthy ? $0["provider"].str : nil }
             let (rr, extra) = try route(workId, node, kind, risk: risk, needs: needs, avoidProvider: avoidProvider, exclude: tried,
@@ -433,6 +434,7 @@ public enum Experts {
             if carry == nil, resume == nil {                      // fresh session: what earlier agents learned about this code
                 let notes = Board.forPrompt(workId, project: project, node: node, cwd: cwd, query: title + " " + instructions)
                 if !notes.isEmpty { prompt += "\n\n" + notes }
+                if !fresh.isEmpty { prompt += "\n\n" + fresh }
             }
             var spec = RunSpec(prompt: prompt, cwd: cwd)
             spec.role = s.name
