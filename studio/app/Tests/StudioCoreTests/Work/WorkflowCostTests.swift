@@ -137,6 +137,26 @@ final class WorkflowCostTests: WorkflowBase {
         XCTAssertEqual(Config.get("node_token_budget")["qa"].int, 300000)
     }
 
+    /// Pilot app #27: its first review cost 204k of 400k tokens, and the item stopped before a re-check, which costs about 45k in that app.
+    func testARecheckIsForecastAtItsUsualPrice() throws {
+        try Config.set("work_token_budget", 0)
+        try Config.set("node_token_budget.qa", 1000)
+        func spent(_ w: Int, _ key: String, _ n: Int) throws {
+            try DB.x("INSERT INTO steps(work_id,project,node,key,state,tokens) VALUES(?,?,'qa',?,'done',?)", w, slug, key, (["input": .int(n), "output": 0] as JSON).dump())
+        }
+        let old = try Projects.enqueue(slug, "fix", "Old"), w = try Projects.enqueue(slug, "fix", "New"), row = try XCTUnwrap(DB.work(w))
+        try spent(w, "qa:0", 600)
+        for (key, n) in [("qa:2", 900), ("qa:3", 150), ("qa:4", 100)] { try spent(old, key, n) }
+        XCTAssertNil(try Experts.usualRecheck(slug), "two say nothing yet: the first review came in round 2")
+        XCTAssertThrowsError(try Experts.checkBudget(row, w, "qa", 1, continuing: false, recheck: true))
+        try spent(old, "qa:5", 700)
+        XCTAssertEqual(try Experts.usualRecheck(slug), 150, "one expensive one does not count for more")
+        XCTAssertNoThrow(try Experts.checkBudget(row, w, "qa", 1, continuing: false, recheck: true))
+        XCTAssertThrowsError(try Experts.checkBudget(row, w, "qa", 1, continuing: false), "a full review after the item was reopened")
+        try spent(w, "qa:1", 300)
+        XCTAssertThrowsError(try Experts.checkBudget(row, w, "qa", 2, continuing: false, recheck: true), "900 of 1,000 are spent")
+    }
+
     func testWorkCostByNodeModelAndRound() throws {
         let w = try Projects.enqueue(slug, "fix", "Fix crash")
         for (node, key, prov, model, tok, cost) in [("build", "build:0", "claude", "opus", #"{"input":1000,"output":200,"cached":5000}"#, 0.5 as Double?),

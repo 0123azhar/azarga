@@ -151,10 +151,11 @@ public enum Proof {
                         if pr["result"].s == "pass" { proof[need] = "probe " + cite(pr) }
                         else if pr["result"].s == "fail" { failed = "runtime probe \(cid) failed " + cite(pr) }
                     }
+                    // When QA found nothing wrong but missed the sight of this very behaviour, it is no answer that the app starts there.
                     if proof[need] == nil, failed.isEmpty {
                         if let o = ownerRow(cid, text), o["result"].s == "pass" { proof[need] = "owner " + cite(o) }
                         else if let f = hwFailed { failed = "hardware run failed " + cite(f) }
-                        else if let h = hwPassed { proof[need] = "device run " + cite(h) }
+                        else if let h = hwPassed, q["passed"].truthy || !report["gaps_only"].truthy { proof[need] = "device run " + cite(h) }
                         else { missing.append(need) }
                     }
                 default:                                         // owner

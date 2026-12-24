@@ -495,7 +495,7 @@ public enum Workflow {
                                              + "Add regression tests for behavior the existing tests miss; never a test that only searches the source text.\nBuilder's root cause: \(s["build"]["root_cause"].s)\nBuilder's summary: \(s["build"]["summary"].s)\n"
                                              + "Files changed: \(s["build"]["files"].strings.joined(separator: ", "))" + (looks ? Look.review : ""), Schemas.qaReport,
                                              risk: Verification.risk(wid, kind: w["kind"].s), acceptance: acc, avoidProvider: s["build"]["provider"].str,
-                                             tier: pick.tier, attempt: s["debug_round"].int)
+                                             tier: pick.tier, attempt: s["debug_round"].int, recheck: pick.recheck)
         var data = answer
         data["acceptance_checks"] = Proof.named(answer, acc)
         s["reopened"] = .null
@@ -516,7 +516,7 @@ public enum Workflow {
         let defects = inScope.filter { $0["kind"].s != "proof-gap" }
         let gapsOnly = defects.isEmpty && !inScope.isEmpty
         // Binding: when every finding is a proof gap QA judged the code correct, so its unpassed acceptance checks are the same
-        // gaps; the proof gate turns them into the owner checklist with no debug, verify, device or audit step.
+        // gaps; the proof gate makes the free device run for them and gives the owner the rest, with no debug or verify step.
         // An unpassed acceptance check on a criterion that needs hardware or a person is a proof gap, not a defect: work 23's
         // QA said "the fix is correct" but marked the AlarmKit criterion simulator/not passed, which started 4 debug rounds.
         let hw = Set(Proof.requirements(w, acc, data).filter { !Set($0["needs"].strings).isDisjoint(with: ["real-device", "owner"]) }.map { $0["id"].s })
@@ -613,11 +613,12 @@ public enum Workflow {
         // (work 23 ran 5 QA + 4 debug rounds that each said "fix correct, needs device/owner"). Device step once, then the owner.
         if !findings.isEmpty { return proofFailure(&s, findings, origin: "device") }
         let hardware = ledger["items"].arr.contains { $0["missing"].strings.contains("real-device") }
-        if hardware, !gapsOnly, !ownerProven, s["device_run"]["commit"].s != candidate, Config.get("proof.device") != .bool(false),
+        let ran = s["device_run"]["commit"].s == candidate       // free, so also when QA says that nothing but evidence is missing
+        if hardware, !ownerProven, !ran, Config.get("proof.device") != .bool(false),
            Config.get("workflow.checks").s == "sim" || (Checks.commands(p).isEmpty && !Apple.xcproject(p).0.isEmpty) {
             return "device"
         }
-        if ledger["proven"].truthy, !gapsOnly, !ownerProven, Proof.auditNeeded(w, ledger), s["audit"]["commit"].s != candidate { return "audit" }
+        if ledger["proven"].truthy, !gapsOnly || ran, !ownerProven, Proof.auditNeeded(w, ledger), s["audit"]["commit"].s != candidate { return "audit" }
         if ledger["proven"].truthy {
             for it in ledger["items"].arr where it["why"]["real-device"].s == "QA" {     // QA saw a hardware need the rules missed: weak label
                 Learn.label(it["criterion"].s, device: true, owner: it["why"]["owner"].s == "QA", weight: 0.5, source: "qa")

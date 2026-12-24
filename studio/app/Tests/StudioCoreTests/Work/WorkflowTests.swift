@@ -418,6 +418,41 @@ final class WorkflowTests: WorkflowBase {
         XCTAssertEqual(try stepKeys(run.w), run.keys)
     }
 
+    /// Pilot app #28: QA said that only a run on a device was missing. A tablet was connected, and the owner was asked to do it. A probe in that
+    /// run shows the behaviour; that the app starts does not.
+    func testAMissingDeviceRunIsMadeBeforeTheOwnerIsAsked() throws {
+        try Config.set("learn.needs.enabled", false)
+        defer { try? Config.set("learn.needs.enabled", true) }
+        let found = "Bluetooth headphones are found.", checks: [JSON] = [["criterion": J(found), "method": "real-device", "passed": false, "evidence": "needs a device"]]
+            + ProofGap.fixCriteria.enumerated().map { i, text in ["criterion": J("AC\(i + 2): \(text)"), "method": "automated", "passed": true, "evidence": "seen"] }
+        var qa = ProofGap.explicitFinding.obj; qa["acceptance_checks"] = .array(checks)
+        func run(_ title: String, _ result: JSON) throws -> (w: Int, keys: [String], state: JSON, asked: String) {
+            try DB.kvSet("sim_device_run", [result])
+            let r = try fixRun(title, qa: .object(qa), debug: ["files_changed": [], "fix_summary": "no change"], payload: ["acceptance": [J(found)]])
+            return (r.w, r.keys, r.state, try XCTUnwrap(DB.work(r.w))["next_action"].s)
+        }
+        let starts = try run("Export button is grey", ["result": "pass"])
+        XCTAssertEqual(starts.state["device_run"]["result"].s, "pass")
+        XCTAssertEqual(starts.state["verification"]["missing"].strings, ["AC1 (physical device)"])
+        XCTAssertTrue(starts.asked.contains("it stayed up; only a person can confirm this"), starts.asked)
+        let away = try run("Search finds nothing", ["result": "blocked", "blocker": "the tablet is locked"])
+        XCTAssertTrue(away.asked.contains("the tablet is locked"), away.asked)
+        for r in [starts, away] { XCTAssertEqual(r.keys.filter { $0.hasPrefix("debug") || $0.hasPrefix("audit") }, [], "no model step") }
+        let shown = try run("Menu closes too early", ["result": "pass", "probes": [["id": "AC1", "pass": true, "detail": "one device found"]]])
+        XCTAssertEqual(shown.state["verification"]["status"].s, "passed", shown.state.dump())
+        XCTAssertTrue(shown.keys.contains { $0.hasPrefix("audit") }, "a probe is the agent's own proof: another one looks at it")
+    }
+
+    func testADeviceThatWentAwayIsNoDefectButAHangIs() {
+        let killed = "hung: no output for 600 s", away: [JSON] = [["udid": "T1", "available": false], ["udid": "P2", "available": true]]
+        func why(_ hung: String?, _ errors: [String], now devices: [JSON]) -> String { Apple.stalled(hung, errors, on: "Tablet", udid: "T1") { devices } }
+        XCTAssertTrue(why(killed, [], now: away).hasPrefix("Tablet stopped answering"))
+        XCTAssertEqual(why(killed, [], now: [["udid": "T1", "available": true]]), "", "the app or a test hangs")
+        XCTAssertEqual(why(killed, ["testExport failed"], now: away), "", "it failed before")
+        XCTAssertEqual(why(nil, [], now: away), "", "it was not killed")
+        XCTAssertEqual(why(killed, [], now: []), "", "nobody can tell")
+    }
+
     /// Work 23 replay: QA said "the fix is correct" but marked the AlarmKit criterion simulator/not passed and the discipline
     /// criterion owner/not passed; the studio then ran build→qa→debug×4 (14× the 40k small-fix target). Now it stops after the
     /// first QA (plus the free device step) and asks the owner.
