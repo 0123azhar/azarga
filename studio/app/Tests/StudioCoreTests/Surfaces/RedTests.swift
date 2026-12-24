@@ -70,9 +70,20 @@ final class RedTests: Base {
     func testNewerWorkIsNeverOverwritten() throws {
         try killARun()
         try Files.write(Files.join(repo, "src/value.sh"), "echo 2 and an hour of work\n")
-        XCTAssertThrowsError(try Red.run("true", base: "HEAD", minutes: 1, from: repo)) { XCTAssertTrue("\($0)".contains("since then somebody changed"), "\($0)") }
+        XCTAssertThrowsError(try Red.run("true", base: "HEAD", minutes: 1, from: repo)) { XCTAssertTrue("\($0)".contains("since then somebody worked on src/value.sh"), "\($0)") }
         XCTAssertEqual(Files.read(Files.join(repo, "src/value.sh")), "echo 2 and an hour of work\n")
         XCTAssertEqual(Files.read(Files.join(repo, ".git/studio-red/new/src/value.sh")), "echo 2\n")
+    }
+
+    // A manifest goes back with its lockfile, and what the command does to a lockfile is undone.
+    func testLockfiles() throws {
+        for f in ["Package.swift", "Package.resolved", "web/yarn.lock"] { try Files.write(Files.join(repo, f), "one\n") }
+        checkedGit(repo, "add", ".")
+        checkedGit(repo, "commit", "-qm", "locks")
+        for f in ["Package.swift", "Package.resolved"] { try Files.write(Files.join(repo, f), "two\n") }
+        let r = try Red.run("cat Package.swift Package.resolved | sed 's/^/failed /'; echo x > Package.resolved; rm web/yarn.lock; exit 1", base: "HEAD", minutes: 1, from: repo)
+        XCTAssertEqual(r.rows, ["failed one", "failed one"])
+        XCTAssertEqual(["Package.swift", "Package.resolved", "web/yarn.lock"].map { Files.read(Files.join(repo, $0)) }, ["two\n", "two\n", "one\n"])
     }
 
     func testOnlyOneAtATime() throws {
@@ -147,7 +158,7 @@ final class RedTests: Base {
 
     func testTestsAndTextsStay() {
         for f in ["Sources/A.swift", "src/latest.py", "app/contest.ts", "check.sh"] { XCTAssertTrue(Red.isSource(f), f) }
-        for f in ["Tests/A/B.swift", "tests/test_a.py", "a/test_a.py", "a/b_test.go", "a.test.ts", "PomodoroTests/A.swift", "ShopTests.swift", "README.md", "docs/a.swift", "Package.resolved"] {
+        for f in ["Tests/A/B.swift", "tests/test_a.py", "a/test_a.py", "a/b_test.go", "a.test.ts", "PomodoroTests/A.swift", "ShopTests.swift", "README.md", "docs/a.swift", "yarn.lock"] {
             XCTAssertFalse(Red.isSource(f), f)
         }
     }

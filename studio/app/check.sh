@@ -67,19 +67,19 @@ case "$MODE" in
     echo "unittest: $(grep -E '^Ran [0-9]+ tests' "$LOG" | tail -1); $(tail -1 "$LOG")"
     echo "OK: toolkit scripts, tests, scaffolding and Codex install pass" ;;
   simulator)
-    # A sample app on simulators of its own, made and deleted by `studio scratch`: every kind of tap, text, scroll and question, 3 to 4 minutes.
+    # A sample app on simulators of its own, made and deleted by `studio scratch`: every kind of tap, text, scroll and question, about 5 minutes.
     # Not part of the other checks: it needs an iOS runtime, and after a change of SimulatorDriver, UIDrive or the driver app it is the one that tells.
     swift build --product studio > "$LOG" 2>&1 || { resolved_unchanged "build"; fail "studio does not build"; }
     resolved_unchanged "build"
     STUDIO="$(swift build --show-bin-path)/studio"; export GAME_STUDIO_HOME="$HOME_DIR/gshome"
-    trap '"$STUDIO" scratch remove check-iphone > /dev/null 2>&1; "$STUDIO" scratch remove check-ipad > /dev/null 2>&1; rm -rf "$HOME_DIR"' EXIT
+    trap '"$STUDIO" scratch remove check-iphone > /dev/null 2>&1 || true; "$STUDIO" scratch remove check-ipad > /dev/null 2>&1 || true; rm -rf "$HOME_DIR"' EXIT
     drive() {
       "$STUDIO" scratch new --name "check-$1" --simulator "$1" > "$HOME_DIR/$1.log" 2>&1 || return 1
       GAME_STUDIO_HOME="$GAME_STUDIO_HOME/scratch/check-$1" "$STUDIO" call --steps "Tests/Live/driver-$1.json" >> "$HOME_DIR/$1.log" 2>&1
     }
-    drive iphone & A=$!; drive ipad & B=$!
-    OK=1; wait $A || OK=0; wait $B || OK=0
-    cat "$HOME_DIR/iphone.log" "$HOME_DIR/ipad.log" > "$LOG"
+    # One after the other: when two simulators start at once, iOS often shows its own keyboard in one of them and leaves it open after Return.
+    OK=1; drive iphone || OK=0; drive ipad || OK=0
+    cat "$HOME_DIR/iphone.log" "$HOME_DIR/ipad.log" > "$LOG" 2> /dev/null || true
     [ $OK = 1 ] || { grep -A 3 BAD "$LOG" | head -20 || true; fail "the driver on a simulator"; }
     echo "OK: iPhone and iPad: $(grep -c '^ok ' "$LOG") steps as expected" ;;
   private)

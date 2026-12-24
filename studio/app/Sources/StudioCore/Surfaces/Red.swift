@@ -6,9 +6,16 @@ import CryptoKit
 import Foundation
 
 enum Red {
+    /// What a package manager writes by itself. The first ones belong to a manifest that is taken out with them, the others to a package.json,
+    /// which stays. The command can change any of them, so all are kept and put back.
+    private static let locks: Set = ["Package.resolved", "Cargo.lock", "poetry.lock", "uv.lock", "Gemfile.lock", "Podfile.lock"]
+    private static let jsLocks: Set = ["package-lock.json", "yarn.lock", "pnpm-lock.yaml"]
+
     /// The files whose change is taken out: everything but tests and texts.
     static func isSource(_ path: String) -> Bool {
         let parts = path.lowercased().components(separatedBy: "/"), name = (path as NSString).lastPathComponent
+        if locks.contains(name) { return true }
+        if jsLocks.contains(name) { return false }
         if parts.dropLast().contains(where: { ["test", "tests", "__tests__", "spec", "docs"].contains($0) || $0.hasSuffix("tests") }) { return false }
         if Rx(#"(^test_|[._-](test|tests|spec)\.|Tests?\.[a-z]+$)"#).test(name) { return false }
         return !["md", "txt", "png", "jpg", "json", "resolved", "lock"].contains((name as NSString).pathExtension)
@@ -49,7 +56,7 @@ enum Red {
             return (files, left)
         }
 
-        /// Copies every file, notes what will stand in its place, and only then takes the change out.
+        /// Copies every file and every lockfile, notes what will stand in its place, and only then takes the change out.
         func takeOut(_ files: [(path: String, inBase: Bool)], _ base: String) throws {
             var list: [JSON] = [], folders: [String] = []
             for (f, inBase) in files {
@@ -65,6 +72,12 @@ enum Red {
                 }
                 list.append(["path": J(f), "wrote": inBase ? J(hash(old)) : .null])
             }
+            for f in try git("ls-files", "-z").components(separatedBy: "\0") where Red.locks.union(Red.jsLocks).contains((f as NSString).lastPathComponent) {
+                let path = Files.join(root, f)
+                guard Files.exists(path), !files.contains(where: { $0.path == f }) else { continue }
+                try put(path, Files.join(kept, "new", f))
+                list.append(["path": J(f), "wrote": J(hash(path)), "lock": true])
+            }
             try Files.write(Files.join(kept, "list.json"), (["files": .array(list), "folders": J(folders.map { J($0) })] as JSON).dump())
             for (f, inBase) in files {
                 let path = Files.join(root, f)
@@ -76,15 +89,17 @@ enum Red {
         /// kept one holds somebody's newer work.
         func restore(later: Bool = false) throws {
             guard let note = JSON.parse(Files.read(Files.join(kept, "list.json"))) else { try? FileManager.default.removeItem(atPath: kept); return }     // it had not begun
-            let files = note["files"].arr.map { (path: Files.join(root, $0["path"].s), mine: Files.join(kept, "new", $0["path"].s), wrote: $0["wrote"].str) }
+            // After a kill nobody knows who changed another lockfile, the command or somebody since: git shows it, and it stays.
+            let files = note["files"].arr.filter { !(later && $0["lock"].truthy) }.map { (path: Files.join(root, $0["path"].s), mine: Files.join(kept, "new", $0["path"].s), wrote: $0["wrote"].str) }
             if later {
                 let newer = files.filter { ![$0.wrote, hash($0.mine)].contains(hash($0.path)) }.map(\.path)
                 guard newer.isEmpty else {
-                    throw StudioError.value("an earlier run was killed while the change was out, and since then somebody changed \(newer.prefix(5).joined(separator: ", ")). "
-                        + "Your files from before that run are in \(kept)/new: take from there what you need, then delete \(kept)")
+                    // The command line shows the first 300 characters of an error: where the files are comes first.
+                    throw StudioError.value("your files are in \(kept)/new: a run was killed while the change was out, and since then somebody worked on "
+                        + newer.prefix(5).map { String($0.dropFirst(root.count + 1)) }.joined(separator: ", ") + ". Take what you need, then delete the folder studio-red")
                 }
             }
-            for f in files { if Files.exists(f.mine) { try put(f.mine, f.path) } else if Files.exists(f.path) { try FileManager.default.removeItem(atPath: f.path) } }
+            for f in files where hash(f.mine) != hash(f.path) { if Files.exists(f.mine) { try put(f.mine, f.path) } else if Files.exists(f.path) { try FileManager.default.removeItem(atPath: f.path) } }
             for d in note["folders"].strings { rmdir(d) }                        // the inner ones come first, and a folder with something in it stays
             try FileManager.default.removeItem(atPath: kept)
         }
