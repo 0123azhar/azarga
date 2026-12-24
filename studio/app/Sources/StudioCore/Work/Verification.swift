@@ -113,23 +113,34 @@ public enum Verification {
     /// earlier fix did not hold: pilot app #15–#22 closed the same alarm symptom six times on simulator proof while a repeating
     /// notification left by the first build kept firing. [{id, title, root_cause, files}]
     public static func repeats(_ workId: Int, files: [String] = []) -> [JSON] {
+        earlierReports(workId, files).filter { $0["state"].s == "done" }.sorted { $0["id"].int < $1["id"].int }.suffix(5).map { r in
+            let st = ((try? DB.one("SELECT state FROM wf WHERE work_id=?", r["id"].int)) ?? nil).flatMap { JSON.parse($0["state"].str) } ?? [:]
+            return ["id": r["id"], "title": J(r["title"].s.cut(120)), "root_cause": J(st["build"]["root_cause"].s.cut(240)),
+                    "files": J(Array(filesChanged(r["id"].int)).sorted().prefix(8).map { $0 })]
+        }
+    }
+
+    /// The `links` of an item (from `repeats`) that today's rule still makes. An earlier item that is open again by now stays linked.
+    static func stillRepeats(_ workId: Int, _ links: [JSON], files: [String]) -> [JSON] {
+        let ids = links.isEmpty ? [] : Set(earlierReports(workId, files).map { $0["id"].int })
+        return links.filter { ids.contains($0["id"].int) }
+    }
+
+    /// Earlier items, in any state, with the same symptom or a fix in the same files.
+    private static func earlierReports(_ workId: Int, _ files: [String]) -> [JSON] {
         guard let cur = try? DB.work(workId), reportsProblem(cur), cur["payload"]["delivery"].isNull else { return [] }
-        var rows = sameSymptom(workId, cur).filter { $0["state"].s == "done" }
+        var rows = sameSymptom(workId, cur)
         let mine = Set(files)
         if cur["kind"].s == "fix", !mine.isEmpty {
             let seen = Set(rows.map { $0["id"].int }), usual = filesOfEveryFix(before: workId, cur["project"]), telling = mine.subtracting(usual)
             let words = symptom(cur), old = earlier(than: workId, cur), everyday = everyday(words, old)
-            for o in old where o.row["state"].s == "done" && o.row["kind"].s == "fix" && !seen.contains(o.row["id"].int) {
+            for o in old where o.row["kind"].s == "fix" && !seen.contains(o.row["id"].int) {
                 let shared = filesChanged(o.row["id"].int).intersection(mine), told = shared.subtracting(usual)
                 guard shared.count * 2 >= mine.count else { continue }
                 if !told.isEmpty && told.count * 2 >= telling.count || !words.intersection(o.symptom).subtracting(everyday).isEmpty { rows.append(o.row) }
             }
         }
-        return rows.sorted { $0["id"].int < $1["id"].int }.suffix(5).map { r in
-            let st = ((try? DB.one("SELECT state FROM wf WHERE work_id=?", r["id"].int)) ?? nil).flatMap { JSON.parse($0["state"].str) } ?? [:]
-            return ["id": r["id"], "title": J(r["title"].s.cut(120)), "root_cause": J(st["build"]["root_cause"].s.cut(240)),
-                    "files": J(Array(filesChanged(r["id"].int)).sorted().prefix(8).map { $0 })]
-        }
+        return rows
     }
 
     /// Completion criteria for a repeat: the cause is found in history, proven by a test that failed first, and every way the earlier
@@ -213,10 +224,10 @@ public enum Verification {
     static func norm(_ s: String) -> String { s.lowercased().split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") }
 
     /// Criteria an independent QA answer omitted or claimed without non-device evidence become real QA findings, not a pass.
-    /// A check matches its criterion as `Proof.qaCheck` says.
+    /// `report` has its checks by the words of the criteria (`Proof.named`).
     static func qaFindings(_ criteria: [String], _ report: JSON) -> [JSON] {
         criteria.enumerated().compactMap { i, criterion in
-            guard let c = Proof.qaCheck(report, i, criterion) else {
+            guard let c = Proof.qaCheck(report, criterion) else {
                 return ["severity": "P1", "title": "Acceptance criterion was not checked", "detail": J("\(Proof.id(i)): \(criterion)"), "file": ""]
             }
             if ["real-device", "owner"].contains(c["method"].s) { return nil } // the gate enforces provenance (Proof.requirements drops owner on discipline criteria) // provenance is enforced by the proof gate

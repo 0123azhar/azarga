@@ -534,15 +534,28 @@ final class WorkflowTests: WorkflowBase {
         XCTAssertFalse(AppState.runStep(w, "nonsense")["ok"].truthy)
     }
 
-    /// Pilot app #28 was linked to five items by an earlier rule, and kept their criteria for good.
-    func testAStepThatRunsAgainAsksAnewWhatTheWorkRepeats() throws {
-        let w = try Projects.enqueue(slug, "fix", "Recorded note is lost")
-        try Workflow.save(w, "acceptance_gate", ["work_id": .int(w), "project": J(slug), "repeat_of": [["id": 1, "title": "Dark colours"]]])
-        func linked() throws -> JSON? { JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", w)?["state"].str)?["repeat_of"] }
+    /// Pilot app #28 was linked to five items by an earlier rule, and kept their criteria for good. What it does repeat stays, also when the
+    /// earlier item is open again.
+    func testAStepThatRunsAgainDropsTheLinksThatNoLongerHold() throws {
+        let real = try Projects.enqueue(slug, "fix", "The recorded note is lost"), other = try Projects.enqueue(slug, "feature", "Dark colours")
+        let w = try Projects.enqueue(slug, "fix", "Recorded note is lost again")
+        func save(_ links: [Int]) throws {
+            try Workflow.save(w, "acceptance_gate", ["work_id": .int(w), "project": J(slug), "repeat_of": .array(links.map { ["id": .int($0)] }),
+                                                     "qa": ["commit": "abc", "passed": true]])
+        }
+        func kept() throws -> (links: [Int], judged: String) {
+            let st = JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", w)?["state"].str) ?? [:]
+            return (st["repeat_of"].arr.map { $0["id"].int }, st["qa"]["commit"].s)
+        }
+        try save([real, other])
         try Workflow.rerun(w, from: "verify", asked: false)
-        XCTAssertEqual(try linked()?.arr.count, 1, "the studio's own way back changes nothing")
+        XCTAssertEqual(try kept().links, [real, other], "the studio's own way back changes nothing")
         XCTAssertTrue(AppState.runStep(w, "verify")["ok"].truthy)
-        XCTAssertEqual(try linked()?.arr.count, 0)
+        XCTAssertEqual(try kept().links, [real])
+        XCTAssertEqual(try kept().judged, "", "QA judged another list of criteria")
+        try save([real])
+        XCTAssertTrue(AppState.runStep(w, "verify")["ok"].truthy)
+        XCTAssertEqual(try kept().judged, "abc", "the same code and the same criteria: its verdict stands")
     }
 
     // The request was about the earlier result. An owner who approved it afterwards released a build that nobody had asked them about.

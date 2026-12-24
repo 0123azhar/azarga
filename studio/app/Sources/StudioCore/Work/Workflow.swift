@@ -481,7 +481,7 @@ public enum Workflow {
         // A re-check looks again only when the look failed before.
         let looks = Look.applies(w, p, files: s["build"]["files"].strings) && (!pick.recheck || !Look.findings(s["qa"]).isEmpty)
         s["qa_runs"] = .int(s["qa_runs"].int + 1)
-        let (data, r) = try Experts.dispatch(wid, "qa", "qa", "Independent QA: \(w["title"].s)",
+        let (answer, r) = try Experts.dispatch(wid, "qa", "qa", "Independent QA: \(w["title"].s)",
                                              pick.recheck ? recheckPrompt(s["qa"], since: since, acc: acc)
                                                 + (fixing ? "\nREPORTED PROBLEM: \(problem.cut(300))\n" : "\n") + scope + (looks ? Look.review : "") : scope + whatToReview(s, open) + checkAdvice + "If a check hangs or "
                                              + "times out, report it as a P1 finding with its last output instead of rerunning or working around it. "
@@ -496,6 +496,8 @@ public enum Workflow {
                                              + "Files changed: \(s["build"]["files"].strings.joined(separator: ", "))" + (looks ? Look.review : ""), Schemas.qaReport,
                                              risk: Verification.risk(wid, kind: w["kind"].s), acceptance: acc, avoidProvider: s["build"]["provider"].str,
                                              tier: pick.tier, attempt: s["debug_round"].int)
+        var data = answer
+        data["acceptance_checks"] = Proof.named(answer, acc)
         s["reopened"] = .null
         try commit(p, &s, "qa", r, "test: QA for work \(wid)")
         let qaHead = Git.head(p["workdir"].s)                    // QA's own test commit: the next re-check diffs from here
@@ -532,7 +534,7 @@ public enum Workflow {
         let repeated = !passed && s["qa"]["passed"] == .bool(false) && s["qa"]["commit"].s != candidate && !blocking.isEmpty
             && titles(blocking) == titles(s["qa"]["findings"].arr)
         try Experts.outcome(r["id"].optInt, "verified", passed ? "pass" : "fail")
-        s["qa"] = ["passed": .bool(passed), "provider": r["provider"], "findings": .array(blocking), "acceptance_checks": Proof.kept(data, acc), "by_text": true,
+        s["qa"] = ["passed": .bool(passed), "provider": r["provider"], "findings": .array(blocking), "acceptance_checks": data["acceptance_checks"],
                    "proof_gaps": .array(inScope.filter { $0["kind"].s == "proof-gap" } + accGaps), "follow_ups": .array(outOfScope),
                    "look": looks ? data["look"] : s["qa"]["look"],
                    "gaps_only": .bool(gapsOnly), "commit": J(candidate), "head": J(qaHead), "cause": J(cause), "recheck": .bool(pick.recheck),
@@ -839,7 +841,11 @@ public enum Workflow {
         if !["verify", "debug"].contains(key) { st["qa"]["commit"] = .null }      // the same code after those two: its verdict stands
         if ["qa", "acceptance_gate", "device", "audit"].contains(key) { st["reopened"] = true }
         if st["device_run"]["result"].s != "pass" { st["device_run"] = .null }
-        if asked, st["repeat_of"].arr.count > 0 { st["repeat_of"] = .array(Verification.repeats(workId, files: st["build"]["files"].strings)) }      // by today's rule
+        let links = st["repeat_of"].arr, held = asked ? Verification.stillRepeats(workId, links, files: st["build"]["files"].strings) : links
+        if held.count < links.count {                            // other criteria than those that QA has judged
+            st["repeat_of"] = .array(held)
+            st["qa"]["commit"] = .null
+        }
         if asked { st["answered"] = true; st["qa_fix_round"] = .null; st["debug_round"] = .int(st["debug_round"].int + 1) }
         try save(workId, key, st)
     }

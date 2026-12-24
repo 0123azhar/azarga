@@ -43,7 +43,7 @@ extension Workflow {
     /// Prompt for a re-check: the earlier report, and only the diff since it.
     static func recheckPrompt(_ prior: JSON, since: String, acc: [String]) -> String {
         let open = prior["findings"].arr + prior["doubts"].arr
-        let checks = acc.enumerated().compactMap { i, text in Proof.qaCheck(prior, i, text).map { (Proof.id(i), text, $0) } }.prefix(12).map { id, text, c in
+        let checks = acc.enumerated().compactMap { i, text in Proof.qaCheck(prior, text).map { (Proof.id(i), text, $0) } }.prefix(12).map { id, text, c in
             "- \(id): \(text.cut(100)): \(c["passed"].truthy ? "passed" : "not passed") [\(c["method"].s)] \(c["evidence"].s.cut(160))"
         }
         return "RE-CHECK. QA already reviewed this work at \(prior["commit"].s.cut(10)) and its report stands except where the fix since then changes it. "

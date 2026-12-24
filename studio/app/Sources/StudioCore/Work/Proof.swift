@@ -32,19 +32,18 @@ public enum Proof {
         ["Establish the root cause", "Prove the reported behavior works", "Explain why the related earlier attempt"].contains { c.hasPrefix($0) }
     }
 
-    /// QA's acceptance check for criterion `i`: by its text, else by its number ("AC2: …"). A number is only right for the list that QA was
-    /// given: a report that the studio has `kept` goes by the text alone.
-    static func qaCheck(_ report: JSON, _ i: Int, _ criterion: String) -> JSON? {
-        let want = Verification.norm(criterion), cid = id(i), checks = report["acceptance_checks"].arr
-        return checks.first { [split($0["criterion"].s).1, $0["criterion"].s].map(Verification.norm).contains(want) }
-            ?? (report["by_text"].truthy ? nil : checks.first { [split($0["criterion"].s).0, $0["criterion"].s.trimmed.uppercased()].contains(cid) })
+    /// QA's acceptance check for a criterion, by its text. A number ("AC2: …") says nothing here: the list can have changed since.
+    static func qaCheck(_ report: JSON, _ criterion: String) -> JSON? {
+        let want = Verification.norm(criterion)
+        return report["acceptance_checks"].arr.first { [split($0["criterion"].s).1, $0["criterion"].s].map(Verification.norm).contains(want) }
     }
 
-    /// QA's checks as the studio keeps them (with `by_text`): each with the words of its criterion and no number. The list can change afterwards, and a verdict
-    /// must not move on to the criterion that gets its number.
-    static func kept(_ report: JSON, _ criteria: [String]) -> JSON {
-        .array(criteria.enumerated().compactMap { i, text in
-            qaCheck(report, i, text).map { c in
+    /// The checks of a report that has just come in, each with the words of its criterion. QA may shorten those and give the number, which is
+    /// right as long as `criteria` is the list that QA was given. Kept by number, a verdict moved on to the criterion that got the number later.
+    static func named(_ report: JSON, _ criteria: [String]) -> JSON {
+        let byNumber = { (cid: String) in report["acceptance_checks"].arr.first { [split($0["criterion"].s).0, $0["criterion"].s.trimmed.uppercased()].contains(cid) } }
+        return .array(criteria.enumerated().compactMap { i, text in
+            (qaCheck(report, text) ?? byNumber(id(i))).map { c in
                 var c = c
                 c["criterion"] = J(text)
                 return c
@@ -72,7 +71,7 @@ public enum Proof {
                     }
                 }
             }
-            let q = qaCheck(report, i, c)
+            let q = qaCheck(report, c)
             if let q, q["method"].s == "real-device" || (q["method"].s == "owner" && !discipline) {
                 if why["real-device"] == nil { why["real-device"] = "QA" }
                 if q["method"].s == "owner", why["owner"] == nil { why["owner"] = "QA" }
@@ -124,7 +123,9 @@ public enum Proof {
             owner.first { r in                                   // by the words that the owner was asked; the number can have moved since
                 let asked = (JSON.parse(r["detail"].s) ?? [:])["checks"].strings.map(Verification.norm)
                 if asked.isEmpty { return [cid, "reported-behavior"].contains(r["check_name"].s) }
-                return asked.contains(Verification.norm(text)) || asked.contains(Verification.norm(text.trimmed.cut(240)))       // as `quickChecks` asks
+                if asked.contains(Verification.norm(text)) { return true }
+                let short = { (s: String) in Verification.norm(s.trimmed.cut(240)) }               // as `quickChecks` asks
+                return asked.contains(short(text)) && (r["check_name"].s == cid || criteria.filter { short($0) == short(text) }.count < 2)
             }
         }
         func cite(_ r: JSON) -> String {
