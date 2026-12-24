@@ -418,22 +418,35 @@ final class WorkflowTests: WorkflowBase {
         XCTAssertEqual(try stepKeys(run.w), run.keys)
     }
 
-    /// Pilot app #28: QA said that only a run on a device was missing. A tablet was connected, and the owner was asked to do it.
+    /// Pilot app #28: QA said that only a run on a device was missing. A tablet was connected, and the owner was asked to do it. A probe in that
+    /// run shows the behaviour; that the app starts does not.
     func testAMissingDeviceRunIsMadeBeforeTheOwnerIsAsked() throws {
         try Config.set("learn.needs.enabled", false)
         defer { try? Config.set("learn.needs.enabled", true) }
-        func run(_ result: JSON) throws -> (w: Int, keys: [String], state: JSON) {
+        let found = "Bluetooth headphones are found.", checks: [JSON] = [["criterion": J(found), "method": "real-device", "passed": false, "evidence": "needs a device"]]
+            + ProofGap.fixCriteria.enumerated().map { i, text in ["criterion": J("AC\(i + 2): \(text)"), "method": "automated", "passed": true, "evidence": "seen"] }
+        var qa = ProofGap.explicitFinding.obj; qa["acceptance_checks"] = .array(checks)
+        func run(_ title: String, _ result: JSON) throws -> (w: Int, keys: [String], state: JSON, asked: String) {
             try DB.kvSet("sim_device_run", [result])
-            return try fixRun("Clear the old request at launch", qa: ProofGap.explicitFinding, debug: ["files_changed": [], "fix_summary": "no change"],
-                              payload: ["acceptance": ["Bluetooth headphones are found."]])
+            let r = try fixRun(title, qa: .object(qa), debug: ["files_changed": [], "fix_summary": "no change"], payload: ["acceptance": [J(found)]])
+            return (r.w, r.keys, r.state, try XCTUnwrap(DB.work(r.w))["next_action"].s)
         }
-        let done = try run(["result": "pass", "summary": "installed and launched"])
-        XCTAssertEqual(done.state["device_run"]["result"].s, "pass")
-        let blocked = try run(["result": "blocked", "blocker": "the tablet is locked"])
-        XCTAssertEqual(blocked.state["device_run"]["result"].s, "blocked")
-        XCTAssertTrue(blocked.state["blocked"].s.hasPrefix("verification needed:"), blocked.state["blocked"].s)
-        XCTAssertTrue(try XCTUnwrap(DB.work(blocked.w))["next_action"].s.contains("the tablet is locked"), "the owner hears what stood in the way")
-        XCTAssertEqual(blocked.keys.filter { !$0.hasPrefix("build") && !$0.hasPrefix("qa") && !$0.hasPrefix("quick_fix") }, [], "no model step")
+        let starts = try run("Export button is grey", ["result": "pass"])
+        XCTAssertEqual(starts.state["device_run"]["result"].s, "pass")
+        XCTAssertEqual(starts.state["verification"]["missing"].strings, ["AC1 (physical device)"])
+        XCTAssertTrue(starts.asked.contains("it stayed up; only a person can confirm this"), starts.asked)
+        let away = try run("Search finds nothing", ["result": "blocked", "blocker": "the tablet is locked"])
+        XCTAssertTrue(away.asked.contains("the tablet is locked"), away.asked)
+        for r in [starts, away] { XCTAssertEqual(r.keys.filter { $0.hasPrefix("debug") || $0.hasPrefix("audit") }, [], "no model step") }
+        let shown = try run("Menu closes too early", ["result": "pass", "probes": [["id": "AC1", "pass": true, "detail": "one device found"]]])
+        XCTAssertEqual(shown.state["verification"]["status"].s, "passed", shown.state.dump())
+        XCTAssertTrue(shown.keys.contains { $0.hasPrefix("audit") }, "a probe is the agent's own proof: another one looks at it")
+    }
+
+    func testADeviceThatStopsAnsweringIsNoDefect() {
+        XCTAssertTrue(Apple.stalled("hung: no output for 600 s", [], on: "Tablet").hasPrefix("Tablet stopped answering"))
+        XCTAssertEqual(Apple.stalled("hung: no output for 600 s", ["testExport failed"], on: "Tablet"), "", "it failed before")
+        XCTAssertEqual(Apple.stalled(nil, [], on: "Tablet"), "")
     }
 
     /// Work 23 replay: QA said "the fix is correct" but marked the AlarmKit criterion simulator/not passed and the discipline

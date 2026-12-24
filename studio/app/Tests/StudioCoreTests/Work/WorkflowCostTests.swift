@@ -146,14 +146,15 @@ final class WorkflowCostTests: WorkflowBase {
         }
         let old = try Projects.enqueue(slug, "fix", "Old"), w = try Projects.enqueue(slug, "fix", "New"), row = try XCTUnwrap(DB.work(w))
         try spent(w, "qa:0", 600)
-        for (key, n) in [("qa:0", 900), ("qa:0.7", 950), ("qa:1", 150), ("qa:2", 100)] { try spent(old, key, n) }
-        XCTAssertNil(try Experts.usualRecheck(slug), "two say nothing yet")
-        XCTAssertThrowsError(try Experts.checkBudget(row, w, "qa", 1, continuing: false))
-        try spent(old, "qa:3", 700)
+        for (key, n) in [("qa:2", 900), ("qa:3", 150), ("qa:4", 100)] { try spent(old, key, n) }
+        XCTAssertNil(try Experts.usualRecheck(slug), "two say nothing yet: the first review came in round 2")
+        XCTAssertThrowsError(try Experts.checkBudget(row, w, "qa", 1, continuing: false, recheck: true))
+        try spent(old, "qa:5", 700)
         XCTAssertEqual(try Experts.usualRecheck(slug), 150, "one expensive one does not count for more")
-        XCTAssertNoThrow(try Experts.checkBudget(row, w, "qa", 1, continuing: false))
+        XCTAssertNoThrow(try Experts.checkBudget(row, w, "qa", 1, continuing: false, recheck: true))
+        XCTAssertThrowsError(try Experts.checkBudget(row, w, "qa", 1, continuing: false), "a full review after the item was reopened")
         try spent(w, "qa:1", 300)
-        XCTAssertThrowsError(try Experts.checkBudget(row, w, "qa", 2, continuing: false), "900 of 1,000 are spent")
+        XCTAssertThrowsError(try Experts.checkBudget(row, w, "qa", 2, continuing: false, recheck: true), "900 of 1,000 are spent")
     }
 
     func testWorkCostByNodeModelAndRound() throws {

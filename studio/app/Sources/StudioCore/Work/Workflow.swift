@@ -495,7 +495,7 @@ public enum Workflow {
                                              + "Add regression tests for behavior the existing tests miss; never a test that only searches the source text.\nBuilder's root cause: \(s["build"]["root_cause"].s)\nBuilder's summary: \(s["build"]["summary"].s)\n"
                                              + "Files changed: \(s["build"]["files"].strings.joined(separator: ", "))" + (looks ? Look.review : ""), Schemas.qaReport,
                                              risk: Verification.risk(wid, kind: w["kind"].s), acceptance: acc, avoidProvider: s["build"]["provider"].str,
-                                             tier: pick.tier, attempt: s["debug_round"].int)
+                                             tier: pick.tier, attempt: s["debug_round"].int, recheck: pick.recheck)
         var data = answer
         data["acceptance_checks"] = Proof.named(answer, acc)
         s["reopened"] = .null

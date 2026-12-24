@@ -285,11 +285,13 @@ public enum Experts {
         try DB.x("UPDATE steps SET \(keys.map { $0 + "=?" }.joined(separator: ", ")) WHERE id=?", args: keys.map { f[$0]! } + [id])
     }
 
-    /// What a re-check by QA usually costs in this app: the median of the last 20, nil for fewer than 3. It reads only the diff since the last
+    /// What a re-check by QA usually costs in this app: the median of the last 20, nil for fewer than 3 (the first review of
+    /// an item is none, whatever round it came in). It reads only the diff since the last
     /// report, so the price of this item's first review says little: pilot app #27 stopped before a re-check of about 45k tokens, because
     /// its first review had cost 204k of the 400k.
     static func usualRecheck(_ project: String) throws -> Int? {
-        let spent = try DB.q("SELECT tokens FROM steps WHERE project=? AND node='qa' AND state='done' AND key<>'qa:0' AND key NOT LIKE 'qa:0.%' ORDER BY id DESC LIMIT 20", project)
+        let spent = try DB.q("SELECT tokens FROM steps WHERE project=? AND node='qa' AND state='done' "
+                                + "AND id NOT IN (SELECT MIN(id) FROM steps WHERE node='qa' AND state='done' GROUP BY work_id) ORDER BY id DESC LIMIT 20", project)
             .map { r in (JSON.parse(r["tokens"].str) ?? [:]) }.map { $0["input"].int + $0["output"].int }.filter { $0 > 0 }.sorted()
         return spent.count < 3 ? nil : spent[spent.count / 2]
     }
@@ -301,7 +303,7 @@ public enum Experts {
     /// The item cap never blocks QA: it checks work already paid for, so the overdraw is one QA run at most. QA has its own cap
     /// instead (node_token_budget.qa, payload node_budget.qa): a QA/debug loop stops with the open problem named, not at 1.5M.
     /// The block names the problem still open and where the tokens went, so the cap never hides the real error.
-    static func checkBudget(_ w: JSON, _ workId: Int, _ node: String, _ attempt: Int, continuing: Bool = true) throws {
+    static func checkBudget(_ w: JSON, _ workId: Int, _ node: String, _ attempt: Int, continuing: Bool = true, recheck: Bool = false) throws {
         let cap = w["payload"]["token_budget"].optInt ?? Config.get("work_token_budget").int
         // a per-step cap (node_token_budget, e.g. qa) stops a loop of one step long before the whole item's budget is gone
         let nodeCap = w["payload"]["node_budget"][node].optInt ?? Config.get("node_token_budget")[node].int
@@ -315,7 +317,7 @@ public enum Experts {
             if r["node"].s == node { last = n; least = min(least, n) }
         }
         var forecast = attempt == 0 ? 0 : continuing ? last : least == .max ? 0 : least
-        if node == "qa", attempt > 0, let usual = try usualRecheck(w["project"].s) { forecast = min(forecast, usual) }
+        if recheck, let usual = try usualRecheck(w["project"].s) { forecast = min(forecast, usual) }
         let mine = by[node]?.n ?? 0
         let overNode = nodeCap > 0 && mine > 0 && (mine >= nodeCap || mine + forecast > nodeCap)
         guard overNode || (cap > 0 && node != "qa" && (spent >= cap || spent + forecast > cap)) else { return }
@@ -358,7 +360,7 @@ public enum Experts {
     public static func dispatch(_ workId: Int, _ node: String, _ kind: String, _ title: String, _ instructions: String, _ model: Model,
                                 risk: String = "low", needs: [String] = [], acceptance: [String] = [], avoidProvider: String? = nil,
                                 secondOf: Int? = nil, tier: String? = nil, attempt: Int = 0, write: [String]? = nil, specialist: String? = nil,
-                                timeoutS: Double = 1800, continueSession: JSON? = nil) throws -> (JSON, JSON) {
+                                timeoutS: Double = 1800, continueSession: JSON? = nil, recheck: Bool = false) throws -> (JSON, JSON) {
         try control(workId)
         let key = "\(node):\(attempt)"
         if let done = try DB.one("SELECT * FROM steps WHERE work_id=? AND key=? AND state='done' ORDER BY id DESC", workId, key),
@@ -372,7 +374,7 @@ public enum Experts {
             guard let w = try DB.work(workId), let p = try DB.project(w["project"].str) else { throw StudioError.value("unknown work \(workId)") }
             let cwd = p["workdir"].s, project = w["project"].s
             // A failed provider call can spend tokens before Studio switches provider or raises the tier.
-            try checkBudget(w, workId, node, attempt, continuing: continueSession != nil)
+            try checkBudget(w, workId, node, attempt, continuing: continueSession != nil, recheck: recheck)
             // The provider that holds an interrupted session goes on with it, if the owner's choice, the reserve and the app's policy still allow it.
             let holder = orphan.flatMap { $0["session_id"].truthy ? $0["provider"].str : nil }
             let (rr, extra) = try route(workId, node, kind, risk: risk, needs: needs, avoidProvider: avoidProvider, exclude: tried,
