@@ -112,6 +112,6 @@ struct SetupSheet: View {
 
     func recheck() {
         checking = true
-        store.fetch({ Setup.invalidate(); return Setup.report() }) { _ in checking = false; store.refresh() }
+        store.fetch({ Setup.invalidate(); return Setup.report(wait: true) }) { _ in checking = false; store.refresh() }
     }
 }

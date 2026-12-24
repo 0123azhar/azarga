@@ -10,7 +10,9 @@ struct CodeRef: Codable, Hashable { var slug: String, title: String, ref: String
 struct CodeWindow: View {
     @EnvironmentObject var store: Store
     let ref: CodeRef
+    @Environment(\.controlActiveState) private var window
     @State private var data: JSON = .null
+    @State private var reading = false
     @State private var tab = "Diff"
     @State private var commit: String?                 // short sha filter
     @State private var file: String?                   // path filter
@@ -21,10 +23,12 @@ struct CodeWindow: View {
                 Image(systemName: "chevron.left.forwardslash.chevron.right").foregroundStyle(Theme.accent)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(ref.title).font(.title3.weight(.medium)).foregroundStyle(Theme.text)
-                    Text("\(data["title"].s)  ·  \(data["commits"].arr.count) commit(s), \(data["files"].arr.count) file(s)").font(.caption).foregroundStyle(Theme.muted)
+                    if !data["commits"].isNull { Text("\(data["title"].s)  ·  \(data["commits"].arr.count) commit(s), \(data["files"].arr.count) file(s)").font(.caption).foregroundStyle(Theme.muted) }
                 }
                 Spacer()
                 Picker("Show", selection: $tab) { ForEach(["Diff", "Log", "Agent"], id: \.self) { Text($0) } }.pickerStyle(.segmented).frame(width: 220).labelsHidden()
+                Button(action: load) { Image(systemName: "arrow.clockwise") }.buttonStyle(Pill()).disabled(reading)
+                    .accessibilityLabel("Read it again").help("Read the commits, the log and the agent's report again")
                 Button { open("Xcode", file) } label: { Label("Xcode", systemImage: "hammer") }.buttonStyle(Pill())
                 Button { open("Visual Studio Code", file) } label: { Label("VS Code", systemImage: "curlybraces") }.buttonStyle(Pill())
             }
@@ -53,11 +57,20 @@ struct CodeWindow: View {
         .frame(minWidth: 900, minHeight: 520)
         .navigationTitle(ref.title)
         .onAppear(perform: load)
+        // "View code" brings back the window that is open for this step, and the step may have made more commits since
+        .onChange(of: window) { if window == .key, !data.isNull { load() } }
     }
 
     func load() {
-        let r = ref
-        store.fetch({ try AppState.code(r.slug, JSON.parse(r.ref) ?? [:]) }) { data = $0 }
+        guard !reading else { return }
+        reading = true
+        WindowReader.read({ [ref] in try AppState.code(ref.slug, JSON.parse(ref.ref) ?? [:]) }) { r in
+            reading = false
+            switch r {
+            case .success(let now): if now != data { data = now }
+            case .failure(let e): if data["commits"].isNull { data = ["error": J("\(e)")] } else { store.say("Not read again: \(e)", failed: true) }
+            }
+        }
     }
 
     func open(_ appName: String, _ path: String?) {

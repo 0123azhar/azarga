@@ -71,6 +71,7 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 20).padding(.vertical, 12)
             }
+            .id(page)                                    // each page opens at its beginning, and one app's half-done choices never show on another's
             if let app {
                 Composer(slug: app["slug"].s, oses: app["choices"].arr.filter { $0["on"].truthy }.map { $0["family"].s }).id(app["slug"].s)
                     .padding(.horizontal, 20).padding(.vertical, 12)
@@ -122,8 +123,15 @@ struct ContentView: View {
 struct DeviceLight: View {
     let signal: JSON
     let recheck: () -> Void
-    private func dot(_ c: Color, glow: Bool) -> some View {
-        Circle().fill(c).frame(width: 9, height: 9).shadow(color: glow ? c.opacity(0.8) : .clear, radius: 5)
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var shapes
+    /// The dot, or a symbol of the same size for who asks macOS not to tell things by colour alone.
+    @ViewBuilder private func dot(_ c: Color, glow: Bool) -> some View {
+        if shapes, c != Theme.muted { Image(systemName: glow ? "checkmark.circle.fill" : "exclamationmark.triangle.fill").font(.system(size: 9)).foregroundStyle(c) }
+        else { Circle().fill(c).frame(width: 9, height: 9).shadow(color: glow ? c.opacity(0.8) : .clear, radius: 5) }
+    }
+    private var spoken: String {
+        let devices = signal["devices"].arr.map { "\($0["name"].s): \($0["state"].s == "ready" ? "ready" : "not ready")" }
+        return devices.isEmpty ? firstNonEmpty(signal["title"].s, "Checking device") : devices.joined(separator: ", ")
     }
     var body: some View {
         let st = signal["state"].s
@@ -149,6 +157,7 @@ struct DeviceLight: View {
             .overlay(Capsule().stroke(c.opacity(st == "ready" ? 0.8 : 0.4)))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(spoken).accessibilityHint("Checks the devices again")
         .help(signal["detail"].s.isEmpty ? "Checking the connected device…" : signal["detail"].s + " Click to re-check.")
     }
 }
@@ -207,18 +216,24 @@ private struct PauseStyle: ViewModifier {
 /// The answer of the last action, in every window that has actions of its own.
 struct NoticeBar: View {
     @EnvironmentObject var store: Store
+    @Environment(\.controlActiveState) private var window
     var body: some View {
-        if !store.message.isEmpty {
-            HStack {
-                Image(systemName: store.failed ? "exclamationmark.triangle" : "info.circle").foregroundStyle(store.failed ? Theme.bad : Theme.accent)
-                    .accessibilityLabel(store.failed ? "Failed" : "Done")
-                Text(store.message).textSelection(.enabled)
-                Spacer()
-                Button { store.say("") } label: { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close this notice")
+        VStack(spacing: 0) { if !store.message.isEmpty { notice } }
+            .onChange(of: store.message) {               // VoiceOver does not notice a line that appears above the page
+                if window == .key, !store.message.isEmpty { AccessibilityNotification.Announcement((store.failed ? "Failed: " : "") + store.message).post() }
             }
-            .font(.callout).foregroundStyle(Theme.text)
-            .padding(10).glass(RoundedRectangle(cornerRadius: 14, style: .continuous), tint: (store.failed ? Theme.bad : Theme.accent).opacity(0.25))
-            .padding(.horizontal, 20).padding(.vertical, 8)
+    }
+
+    private var notice: some View {
+        HStack {
+            Image(systemName: store.failed ? "exclamationmark.triangle" : "info.circle").foregroundStyle(store.failed ? Theme.bad : Theme.accent)
+                .accessibilityLabel(store.failed ? "Failed" : "Done")
+            Text(store.message).textSelection(.enabled)
+            Spacer()
+            Button { store.say("") } label: { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close this notice")
         }
+        .font(.callout).foregroundStyle(Theme.text)
+        .padding(10).glass(RoundedRectangle(cornerRadius: 14, style: .continuous), tint: (store.failed ? Theme.bad : Theme.accent).opacity(0.25))
+        .padding(.horizontal, 20).padding(.vertical, 8)
     }
 }

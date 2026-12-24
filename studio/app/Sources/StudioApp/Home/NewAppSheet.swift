@@ -16,6 +16,7 @@ struct NewAppSheet: View {
     @State private var busy = false
     @State private var error = ""
     @State private var plats: Set<String> = ["ios", "ipados"]
+    @State private var prefix = Projects.bundlePrefix ?? ""
     @State private var repo = ""
     @State private var base = "HEAD"
     @State private var check: JSON = [:]
@@ -54,6 +55,11 @@ struct NewAppSheet: View {
             TextField("Name", text: $name).textFieldStyle(.roundedBorder)
             Picker("Kind", selection: $kind) { ForEach(["app", "game", "tool"], id: \.self) { Text($0) } }.pickerStyle(.segmented)
             platformFields
+            if simulatorMissing {
+                Text("This Mac has no iOS Simulator yet, so the studio can only compile this app, not test it. The Setup checklist on Home has the command that gets it.")
+                    .font(.caption).foregroundStyle(Theme.warn).fixedSize(horizontal: false, vertical: true)
+            }
+            if !plats.isEmpty { identifierFields }
             Picker("Repository", selection: $github) {
                 Text("New private GitHub repo").tag("private"); Text("New public GitHub repo").tag("public"); Text("Local only").tag("none")
             }
@@ -62,6 +68,24 @@ struct NewAppSheet: View {
                 .font(.caption).foregroundStyle(.secondary).lineLimit(2)
         }
     }
+
+    private var simulatorMissing: Bool {
+        !plats.isDisjoint(with: ["ios", "ipados"]) && store.state["setup"]["items"].arr.contains { $0["id"].s == "ios-simulator" && !$0["ok"].truthy }
+    }
+
+    /// Apple knows an app by its identifier for good, so its owner decides on it here and not after the first upload.
+    private var identifierFields: some View {
+        let own = prefix.trimmed, slug = Projects.slugify(name), id = Projects.defaultBundle(slug.isEmpty ? "app" : slug, prefix: own.isEmpty ? nil : own)
+        return Group {
+            TextField("Identifier prefix, for example com.yourname", text: $prefix).textFieldStyle(.roundedBorder).autocorrectionDisabled()
+            Text(own.isEmpty ? "Without your own prefix the app is called \(id), a placeholder that Apple may refuse. You can set yours later with `studio bundle`, but not after the first upload."
+                 : validPrefix ? "Apple will know the app as \(id). This cannot change after the first upload. The prefix is kept for your next apps."
+                 : "Use letters, digits, hyphens and periods, like com.yourname.")
+                .font(.caption).foregroundStyle(own.isEmpty || !validPrefix ? Theme.warn : .secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var validPrefix: Bool { prefix.trimmed.isEmpty || Projects.isBundle(prefix.trimmed) }
 
     private var existingFields: some View {
         Group {
@@ -93,9 +117,12 @@ struct NewAppSheet: View {
     private var createButton: some View {
         Button(busy ? "Creating…" : "Create") {
             busy = true; error = ""
-            let n = name, k = kind, pl = Projects.apple.filter { plats.contains($0) }, g = github == "none" ? nil : github
+            let n = name, k = kind, pl = Projects.apple.filter { plats.contains($0) }, g = github == "none" ? nil : github, own = prefix.trimmed
             let slug = Projects.slugify(n)
-            store.fetch({ try Projects.new(n, kind: k, platforms: pl, github: g) }) { r in
+            store.fetch({
+                if !own.isEmpty, own != Projects.bundlePrefix { try Projects.setBundlePrefix(own) }
+                return try Projects.new(n, kind: k, platforms: pl, github: g)
+            }) { r in
                 busy = false
                 if let e = r["error"].str {
                     error = e
@@ -103,7 +130,7 @@ struct NewAppSheet: View {
                 } else { store.say("Created \(r["name"].s)"); store.refresh(); opened(r["slug"].s); dismiss() }
             }
         }
-        .keyboardShortcut(.defaultAction).disabled(Projects.slugify(name).isEmpty || plats.isEmpty || busy)
+        .keyboardShortcut(.defaultAction).disabled(Projects.slugify(name).isEmpty || plats.isEmpty || !validPrefix || busy)
     }
 
     private var adoptButton: some View {

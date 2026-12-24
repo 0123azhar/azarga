@@ -6,6 +6,7 @@ import StudioCore
 
 struct FilesPane: View {
     @ObservedObject var editor: FileEditor
+    var live = false                                        // an agent is at work: look again now and then
     @State private var files: [String] = []
     @State private var changed: Set<String> = []
     @State private var filter = ""
@@ -32,6 +33,7 @@ struct FilesPane: View {
                             Button { editor.file.open(f) } label: {
                                 HStack(spacing: 5) {
                                     Circle().fill(changed.contains(f) ? Theme.warn : Color.clear).frame(width: 6, height: 6)
+                                        .accessibilityLabel("Changed").accessibilityHidden(!changed.contains(f))
                                     Text(verbatim: (f as NSString).lastPathComponent).foregroundStyle(Theme.text)
                                     Text(verbatim: (f as NSString).deletingLastPathComponent).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.head)
                                     Spacer(minLength: 0)
@@ -69,14 +71,19 @@ struct FilesPane: View {
             }
         }
         .background(Theme.bg)
-        .onAppear { editor.file.refresh(); reload() }
+        .task(id: live) {
+            repeat {
+                editor.file.refresh(); reload()
+                try? await Task.sleep(for: .seconds(10))
+            } while live && !Task.isCancelled
+        }
     }
 
     private func reload() {
         let root = editor.file.root
         DispatchQueue.global(qos: .userInitiated).async {
             let l = OwnerFiles.list(root)
-            DispatchQueue.main.async { files = l.files; changed = l.changed }
+            DispatchQueue.main.async { if files != l.files { files = l.files }; if changed != l.changed { changed = l.changed } }
         }
     }
 }

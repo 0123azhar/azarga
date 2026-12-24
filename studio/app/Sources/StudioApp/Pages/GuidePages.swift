@@ -295,7 +295,7 @@ struct GuidePage: View {
                     entry(code: "\(t["name"].s)(\(t["params"].s))", help: t["help"].s, copy: t["name"].s, tool: true)
                 }
                 ForEach(Array(c["bridges"].arr.enumerated()), id: \.offset) { _, b in
-                    Text(verbatim: "\(b["name"].s) tools: " + b["tools"].strings.joined(separator: ", ")).font(.caption).foregroundStyle(Theme.muted)
+                    Text(verbatim: "\(b["name"].s) tools, as far as its server has them: " + b["tools"].strings.joined(separator: ", ")).font(.caption).foregroundStyle(Theme.muted)
                         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 }
             }

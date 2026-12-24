@@ -275,20 +275,17 @@ struct WorkTerminalWindow: View {
     @EnvironmentObject var store: Store
     let id: Int
     @StateObject private var term = TermSession()
-    @State private var w: JSON = .null
+    @State private var seen: WorkGlance?
+    @State private var gone = false
     @State private var tab = 0
-    @State private var spans: [String] = []
-    @State private var progress = ""
     @State private var root = ""
-    private let timer = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
 
     var body: some View {
+        let g = seen ?? WorkGlance(), running = g.state == "running"
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
-                Text("#\(id)  \(w["title"].s)").font(.headline).foregroundStyle(Theme.text).lineLimit(1).textSelection(.enabled).help(w["title"].s)
-                if !w["state"].s.isEmpty {
-                    Chip(text: w["state"].s.replacingOccurrences(of: "_", with: " "), color: Color.result(w["state"].s == "running" ? "cur" : w["state"].s))
-                }
+                Text("#\(id)  \(g.title)").font(.headline).foregroundStyle(Theme.text).lineLimit(1).textSelection(.enabled).help(g.title)
+                if !g.state.isEmpty { Chip(text: g.state.replacingOccurrences(of: "_", with: " "), color: Color.result(running ? "cur" : g.state)) }
                 Spacer()
                 Picker("Show", selection: $tab) { Text("Terminal").tag(0); Text("Timeline").tag(1); Text("Files").tag(2) }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 Button { tab = 0; term.restart() } label: { Image(systemName: "arrow.clockwise") }
@@ -296,17 +293,27 @@ struct WorkTerminalWindow: View {
                     .buttonStyle(.borderless).help("Start the terminal again: live activity first, Ctrl-C for a shell")
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
-            if !progress.isEmpty {
-                Text(progress).font(.caption).foregroundStyle(Theme.muted).lineLimit(2).textSelection(.enabled).padding(.horizontal, 12).padding(.bottom, 6)
+            if gone { Text("This work item is not in the studio any more.").font(.callout).foregroundStyle(Theme.warn).padding(.horizontal, 12).padding(.bottom, 6) }
+            if !g.why.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Label(g.why, systemImage: "hourglass").font(.callout).foregroundStyle(Theme.warn).lineLimit(3).textSelection(.enabled).help(g.why)
+                    Spacer(minLength: 0)
+                    AnswerButton(work: id)
+                }
+                .padding(.horizontal, 12).padding(.bottom, 6)
+            }
+            if !g.progress.isEmpty {
+                Text(g.progress).font(.caption).foregroundStyle(Theme.muted).lineLimit(2).textSelection(.enabled).padding(.horizontal, 12).padding(.bottom, 6)
             }
             Divider().overlay(Theme.line)
+            NoticeBar()
             ZStack {
                 TerminalView(session: term).opacity(tab == 0 ? 1 : 0)      // kept alive behind the timeline
                 if tab == 1 {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 3) {
-                            if spans.isEmpty { Text("No timeline yet. Steps, agent calls and tool calls appear here as the run progresses.").foregroundStyle(Theme.muted) }
-                            ForEach(Array(spans.enumerated()), id: \.offset) { _, l in
+                            if g.timeline.isEmpty { Text("No timeline yet. Steps, agent calls and tool calls appear here as the run progresses.").foregroundStyle(Theme.muted) }
+                            ForEach(Array(g.timeline.enumerated()), id: \.offset) { _, l in
                                 Text(verbatim: l).foregroundStyle(l.contains(" ✗ ") ? Theme.bad : l.hasSuffix(" running") ? Theme.accent : Theme.text)
                             }
                         }
@@ -314,22 +321,32 @@ struct WorkTerminalWindow: View {
                     }
                     .background(Theme.bg)
                 }
-                if tab == 2, !root.isEmpty { FilesPane(editor: store.editor(root)) }
+                if tab == 2, !root.isEmpty { FilesPane(editor: store.editor(root), live: running) }
             }
         }
         .background(Theme.bg)
         .frame(minWidth: 560, minHeight: 320)
-        .navigationTitle("#\(id) \(w["title"].s)")
+        .navigationTitle("#\(id) \(g.title)")
         .preferredColorScheme(.dark)
-        .onAppear { load(); let c = WorkTerminal.command(id); root = c.cwd; term.configure(c.args, cwd: c.cwd) }
+        .onAppear {
+            WindowReader.read({ [id] in WorkTerminal.command(id) }) { if let c = try? $0.get() { root = c.cwd; term.configure(c.args, cwd: c.cwd) } }
+        }
         .onDisappear { term.stop() }
-        .onReceive(timer) { _ in load() }
+        .onChange(of: store.message) { load() }                             // an action has just changed something, maybe this item
+        .task(id: running) {                                                // ends with the window
+            while !Task.isCancelled {
+                load()
+                try? await Task.sleep(for: .seconds(running ? 2 : 10))
+            }
+        }
     }
 
+    /// What it shows stays when the database cannot be read for a moment.
     private func load() {
-        let now = (try? DB.work(id)).flatMap { $0 } ?? .null
-        if now != w { w = now }
-        let sp = (try? Spans.tree(id)) ?? []; if sp != spans { spans = sp }
-        let pr = now.isNull ? "" : AppState.progress(now); if pr != progress { progress = pr }
+        WindowReader.read(named: "work \(id)", { [id] in try WorkGlance.read(id) }) { r in
+            guard case .success(let now) = r else { return }
+            gone = now == nil
+            if let now, now != seen { seen = now }
+        }
     }
 }

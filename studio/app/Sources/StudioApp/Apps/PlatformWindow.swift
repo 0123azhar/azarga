@@ -322,7 +322,10 @@ struct PlatformWindow: View {
                             .buttonStyle(Pill(primary: true)).disabled(store.busy.contains(key))
                             .help("Runs \(n.title) and the steps after it again on work #\(wid), which keeps its history")
                     } else if n.state == "cur stuck" {
-                        Text("Needs your decision: see Home in the main window.").font(.caption).foregroundStyle(Theme.warn)
+                        if Question.about(work: n.work, in: store.state) == nil {      // such as an app that is deactivated
+                            Text("Needs your decision: see its app's page in the main window.").font(.caption).foregroundStyle(Theme.warn)
+                        }
+                        AnswerButton(work: n.work)
                     }
                 }
             } else {
