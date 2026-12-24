@@ -418,6 +418,24 @@ final class WorkflowTests: WorkflowBase {
         XCTAssertEqual(try stepKeys(run.w), run.keys)
     }
 
+    /// Pilot app #28: QA said that only a run on a device was missing. A tablet was connected, and the owner was asked to do it.
+    func testAMissingDeviceRunIsMadeBeforeTheOwnerIsAsked() throws {
+        try Config.set("learn.needs.enabled", false)
+        defer { try? Config.set("learn.needs.enabled", true) }
+        func run(_ result: JSON) throws -> (w: Int, keys: [String], state: JSON) {
+            try DB.kvSet("sim_device_run", [result])
+            return try fixRun("Clear the old request at launch", qa: ProofGap.explicitFinding, debug: ["files_changed": [], "fix_summary": "no change"],
+                              payload: ["acceptance": ["Bluetooth headphones are found."]])
+        }
+        let done = try run(["result": "pass", "summary": "installed and launched"])
+        XCTAssertEqual(done.state["device_run"]["result"].s, "pass")
+        let blocked = try run(["result": "blocked", "blocker": "the tablet is locked"])
+        XCTAssertEqual(blocked.state["device_run"]["result"].s, "blocked")
+        XCTAssertTrue(blocked.state["blocked"].s.hasPrefix("verification needed:"), blocked.state["blocked"].s)
+        XCTAssertTrue(try XCTUnwrap(DB.work(blocked.w))["next_action"].s.contains("the tablet is locked"), "the owner hears what stood in the way")
+        XCTAssertEqual(blocked.keys.filter { !$0.hasPrefix("build") && !$0.hasPrefix("qa") && !$0.hasPrefix("quick_fix") }, [], "no model step")
+    }
+
     /// Work 23 replay: QA said "the fix is correct" but marked the AlarmKit criterion simulator/not passed and the discipline
     /// criterion owner/not passed; the studio then ran build→qa→debug×4 (14× the 40k small-fix target). Now it stops after the
     /// first QA (plus the free device step) and asks the owner.

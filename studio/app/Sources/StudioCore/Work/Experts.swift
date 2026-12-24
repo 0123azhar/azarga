@@ -285,10 +285,19 @@ public enum Experts {
         try DB.x("UPDATE steps SET \(keys.map { $0 + "=?" }.joined(separator: ", ")) WHERE id=?", args: keys.map { f[$0]! } + [id])
     }
 
+    /// What a re-check by QA usually costs in this app: the median of the last 20, nil for fewer than 3. It reads only the diff since the last
+    /// report, so the price of this item's first review says little: pilot app #27 stopped before a re-check of about 45k tokens, because
+    /// its first review had cost 204k of the 400k.
+    static func usualRecheck(_ project: String) throws -> Int? {
+        let spent = try DB.q("SELECT tokens FROM steps WHERE project=? AND node='qa' AND state='done' AND key<>'qa:0' AND key NOT LIKE 'qa:0.%' ORDER BY id DESC LIMIT 20", project)
+            .map { r in (JSON.parse(r["tokens"].str) ?? [:]) }.map { $0["input"].int + $0["output"].int }.filter { $0 > 0 }.sorted()
+        return spent.count < 3 ? nil : spent[spent.count / 2]
+    }
+
     /// Spending cap per work item: fresh tokens (input + output; cached reads are cheap and not counted) over all its steps.
     /// 0 turns it off; payload `token_budget` overrides the config for one item. A repeat round (debug, QA re-check) is forecast
     /// from the last run of the same step when it continues that step's session (its context only grows), or from the cheapest
-    /// earlier run when it starts fresh, so the item stops before a round that cannot fit instead of one round past the cap.
+    /// earlier run when it starts fresh (for a QA re-check at most `usualRecheck`), so the item stops before a round that cannot fit instead of one round past the cap.
     /// The item cap never blocks QA: it checks work already paid for, so the overdraw is one QA run at most. QA has its own cap
     /// instead (node_token_budget.qa, payload node_budget.qa): a QA/debug loop stops with the open problem named, not at 1.5M.
     /// The block names the problem still open and where the tokens went, so the cap never hides the real error.
@@ -305,7 +314,8 @@ public enum Experts {
             by[r["node"].s, default: (0, 0)].runs += 1
             if r["node"].s == node { last = n; least = min(least, n) }
         }
-        let forecast = attempt == 0 ? 0 : continuing ? last : least == .max ? 0 : least
+        var forecast = attempt == 0 ? 0 : continuing ? last : least == .max ? 0 : least
+        if node == "qa", attempt > 0, let usual = try usualRecheck(w["project"].s) { forecast = min(forecast, usual) }
         let mine = by[node]?.n ?? 0
         let overNode = nodeCap > 0 && mine > 0 && (mine >= nodeCap || mine + forecast > nodeCap)
         guard overNode || (cap > 0 && node != "qa" && (spent >= cap || spent + forecast > cap)) else { return }
