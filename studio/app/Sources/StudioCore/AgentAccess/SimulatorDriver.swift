@@ -293,8 +293,9 @@ struct SimulatorDriver {
         case "AXPickerWheel": try at(e.spot, "wheel", ["text": J(text)])
         case "AXSlider":
             guard let percent = Double(text.replacingOccurrences(of: "%", with: "").trimmed), (0...100).contains(percent) else { throw StudioError.value("a slider takes a number from 0 to 100") }
-            let now = try at(e.spot, "slide", ["to": .double(percent / 100)])["at"].optDbl.map { Int(($0 * 100).rounded()) }
-            if let now, abs(Double(now) - percent) >= 1 { return "moved \(e.role) \"\(e.label)\" towards \(text.cut(60)): it is at \(now)% now" }
+            if let now = try at(e.spot, "slide", ["to": .double(percent / 100)])["at"].optDbl.map({ $0 * 100 }), abs(now - percent) > 1.5 {
+                return "moved \(e.role) \"\(e.label)\" towards \(text.cut(60)): it is at \(Int(now.rounded()))% now"
+            }
         default:
             try at(e.spot, "tap")
             do { try send(["do": "type", "text": J(text)]) } catch StudioError.value(Self.noField) {      // on a busy Mac the first tap opens the keyboard, but the field does not get it

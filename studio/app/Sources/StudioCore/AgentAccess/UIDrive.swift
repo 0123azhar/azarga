@@ -273,6 +273,20 @@ public enum UIDrive {
         return SimulatorWindow.screen(Node(ax: app), title: title)?.ax
     }
 
+    /// What a person would call an element of a Mac window. An empty field often has nothing but the grey text in it.
+    static func name(_ get: (String) -> String) -> String {
+        firstNonEmpty(get(kAXTitleAttribute), get(kAXDescriptionAttribute), get("AXLabel"), get(kAXPlaceholderValueAttribute), get(kAXHelpAttribute))
+    }
+
+    /// Where a scroll without a target begins in a Mac app: the first element is mostly a title or a toolbar, and nothing scrolls there.
+    private static func middle(_ project: String) -> CGPoint? {
+        guard session(project)["platform"].s != "ios-sim" else { return nil }
+        let app = AXUIElementCreateApplication(pid(project))
+        guard let w = attr(app, kAXFocusedWindowAttribute) ?? attr(app, kAXMainWindowAttribute) else { return nil }
+        let f = frame(w as! AXUIElement)
+        return f.width > 0 && f.height > 0 ? CGPoint(x: f.midX, y: f.midY) : nil
+    }
+
     /// Visible elements worth reporting (actionable, or carrying text), in reading order. Capped for token cost.
     static func elements(_ project: String, cap: Int = 200) -> [El] {
         let p = pid(project)
@@ -284,7 +298,7 @@ public enum UIDrive {
             guard depth < 40, out.count < cap, seen < 5000 else { return }
             seen += 1
             let role = str(e, kAXRoleAttribute)
-            let label = firstNonEmpty(str(e, kAXTitleAttribute), str(e, kAXDescriptionAttribute), str(e, "AXLabel"), str(e, kAXHelpAttribute))
+            let label = name { str(e, $0) }
             let value = str(e, kAXValueAttribute), f = frame(e)
             if f.width > 0, f.height > 0, !["AXApplication", "AXWindow", "AXMenuBar", "AXMenuBarItem"].contains(role),
                actionable.contains(role) || !label.isEmpty || (!value.isEmpty && role == "AXStaticText"),
@@ -559,6 +573,7 @@ public enum UIDrive {
         let els = elements(project, cap: 50)
         let pt: CGPoint
         if id != nil || !label.isEmpty { let e = try target(project, id, label); pt = CGPoint(x: e.frame.midX, y: e.frame.midY) }
+        else if let m = middle(project) { pt = m }
         else if let e = els.first { pt = CGPoint(x: e.frame.midX, y: e.frame.midY) } else { throw StudioError.value("nothing on screen") }
         CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
         let steps = scrollSteps(dy)

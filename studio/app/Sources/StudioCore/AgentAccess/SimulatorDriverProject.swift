@@ -82,14 +82,14 @@ enum SimulatorDriverProject {
             case "slide":
                 guard let s = under(app.sliders) else { return ["error": "the slider is gone"] }
                 let goal = number("to")
-                var aim = goal, was = -1.0
-                for _ in 0..<4 {                                                                              // one drag ends up to a tenth beside it
-                    s.adjust(toNormalizedSliderPosition: aim)
+                s.adjust(toNormalizedSliderPosition: goal)                                                    // ends up to a tenth beside it, and does not move for less
+                for n in 0..<4 {
                     pause(0.3)
-                    let at = Double(s.normalizedSliderPosition)
+                    let at = Double(s.normalizedSliderPosition), way = Double(s.frame.width) - 36             // the thumb is about 36 points wide, and iOS takes the first 10 for a tap
                     out["at"] = at
-                    if abs(goal - at) < 0.01 || at == was { break }                                           // it moves in steps
-                    (aim, was) = (min(1, max(0, aim + goal - at)), at)
+                    if abs(goal - at) < 0.01 || n == 3 { break }
+                    let thumb = s.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 18 + at * way, dy: Double(s.frame.height) / 2))
+                    thumb.press(forDuration: 0.1, thenDragTo: thumb.withOffset(CGVector(dx: (goal - at) * way + (goal > at ? 10 : -10), dy: 0)), withVelocity: 60, thenHoldForDuration: 0.2)
                 }
             default:
                 let seen = screen(asked ? alert : top, size: top.frame.size, asked: asked, front: front)

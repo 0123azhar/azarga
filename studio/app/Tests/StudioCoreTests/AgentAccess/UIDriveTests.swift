@@ -193,6 +193,15 @@ final class KeyTests: XCTestCase {
 final class BugHuntScrollReplyTests: XCTestCase {
     // ui_scroll/computer_scroll replied "scrolled <dy>" with the distance asked for, not the 40-point steps actually sent
     // (capped at ±10 000): 300 scrolled 280, 50 000 scrolled 10 000 and 0 scrolled -40.
+    /// An empty field of a Mac window has only the grey text in it: `studio window … type --in Name` did not find it.
+    func testAMacFieldIsNamedByItsGreyText() {
+        func name(_ a: [String: String]) -> String { UIDrive.name { a[$0] ?? "" } }
+        XCTAssertEqual(name(["AXPlaceholderValue": "Name", "AXHelp": "Your first name"]), "Name")
+        XCTAssertEqual(name(["AXTitle": "First name", "AXPlaceholderValue": "Name"]), "First name")
+        XCTAssertEqual(name(["AXHelp": "Your first name"]), "Your first name")
+        XCTAssertEqual(name([:]), "")
+    }
+
     func testScrollReplySaysTheDistanceActuallyScrolled() {
         XCTAssertEqual(UIDrive.scrolled(300), "scrolled 280")
         XCTAssertEqual(UIDrive.scrolled(-300), "scrolled -280")
