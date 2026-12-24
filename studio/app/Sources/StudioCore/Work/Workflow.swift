@@ -341,7 +341,10 @@ public enum Workflow {
     static func verify(_ s: inout JSON) throws -> String? {
         try stage(s, "verify", "build and test")
         let (w, p) = try ctx(s), wid = s["work_id"].int, before = try lastEvidence(wid)
-        let res = try runChecks(wid, p)
+        let checked = s["checked_sha"].s, same = !checked.isEmpty && checked == Git.state(p["workdir"].s)
+        s["checked_sha"] = .null                                 // for one time: whoever asks for the checks again gets them
+        if same { Activity.append(wid, "✓ the repair's checks passed on exactly this code: not repeated") }
+        let res = same ? s["verify"] : try runChecks(wid, p)
         s["verify"] = res
         if s["debug_round"].int == 0 { Lessons.outcome(wid, passed: res["ok"].truthy) }   // memory learns from the first try
         if res["ok"].truthy {
@@ -405,7 +408,7 @@ public enum Workflow {
         setCandidateRoute(&s, r)
         // A debug fix is provisional until the complete project suite passes. Keeping it
         // uncommitted lets the next round see the failure and prevents a bad fix landing.
-        let checks = try runChecks(wid, p)
+        let before = try lastEvidence(wid), checks = try runChecks(wid, p)
         if !checks["ok"].truthy {
             try candidateOutcome(&s, "rejected", "repair candidate did not pass checks: " + checks["results"].arr.map { $0["summary"].s.cut(160) }.joined(separator: "; "))
             var repair = s["repair"]; repair["outcome"] = "rejected"; s["repair"] = repair
@@ -417,6 +420,8 @@ public enum Workflow {
             return "verify"
         }
         s["candidate_sha"] = J(try commit(p, &s, "debug", r, "fix: debug round \(rnd) for work \(wid)") ?? Git.head(p["workdir"].s))
+        try proves(wid, since: before, s["candidate_sha"].s)
+        (s["verify"], s["checked_sha"]) = (checks, J(Git.state(p["workdir"].s)))
         if !data["root_cause"].s.trimmed.isEmpty { s["latest_cause"] = data["root_cause"] }
         try candidateOutcome(&s, "verified", "repair candidate passed checks")
         var repair = s["repair"]; repair["outcome"] = "verified"; s["repair"] = repair
@@ -507,7 +512,9 @@ public enum Workflow {
         // fix whatever its severity (work 22's P2 "legacy notification never cleared" was the real cause, and was dropped).
         // Out-of-scope findings never fail the item: they are saved as follow-up work that suggest_work offers (work 23's QA
         // round 105 reviewed beyond its diff). A defect that could cause the reported problem is always in scope.
-        let all = data["findings"].arr
+        // A re-check names the earlier findings that are gone, too: they are no open findings (the second repair of work 29 got one to fix).
+        let all = data["findings"].arr.filter { $0["kind"].s != "fixed" }, gone = data["findings"].arr.count - all.count
+        if gone > 0 { Activity.append(wid, "QA: \(gone) earlier finding(s) fixed") }
         let outOfScope = all.filter { $0["scope"].s == "out-of-scope" && $0["kind"].s != "proof-gap" && !(fixing && $0["explains_report"].truthy) }
         if !outOfScope.isEmpty {
             try AppState.addFollowUps(p["slug"].s, wid, outOfScope)
@@ -534,7 +541,7 @@ public enum Workflow {
         }
         let blocking = plain + (gapsOnly ? [] : defects.filter { ["P0", "P1"].contains($0["severity"].s) || (fixing && $0["explains_report"].truthy) }
             + accFindings.filter { f in !accGaps.contains(f) })
-        let passed = (data["verdict"].s == "pass" || (defects.isEmpty && (!all.isEmpty || awaitingObservation))) && blocking.isEmpty
+        let passed = (data["verdict"].s == "pass" || (defects.isEmpty && (!all.isEmpty || gone > 0 || awaitingObservation))) && blocking.isEmpty
         let titles = { (f: [JSON]) in Set(f.map { Verification.norm($0["title"].s) }) }
         let repeated = !passed && s["qa"]["passed"] == .bool(false) && s["qa"]["commit"].s != candidate && !blocking.isEmpty
             && titles(blocking) == titles(s["qa"]["findings"].arr)
@@ -822,6 +829,7 @@ public enum Workflow {
         st["blocked"] = .null
         st["answered"] = true
         st["debug_changed"] = .null
+        st["checked_sha"] = .null
         if st["device_run"]["result"].s != "pass" { st["device_run"] = .null }   // a blocked or missing device run is tried again
         st["qa_fix_round"] = .null                               // a fresh start: QA findings that remain get fix rounds again
         st["qa_runs"] = .null                                   // and QA its round cap
@@ -847,7 +855,7 @@ public enum Workflow {
         try DB.x("UPDATE steps SET key=key||'.'||id, state=CASE state WHEN 'done' THEN state ELSE 'cancelled' END WHERE work_id=? AND state IN ('done','running','paused')", workId)
         let request = key == "release" ? [] : ["gate_approval", "approval"]        // the owner was asked about the earlier result
         if !request.isEmpty { try Approvals.withdraw(workId, "an earlier step runs again") }
-        for old in ["blocked", "debug_changed", "qa_runs"] + request { st[old] = .null }
+        for old in ["blocked", "debug_changed", "checked_sha", "qa_runs"] + request { st[old] = .null }
         if !["verify", "debug"].contains(key), !verdictStands(st, from: key) { st["qa"]["commit"] = .null }      // the same code after those two: its verdict stands
         if ["qa", "acceptance_gate", "device", "audit"].contains(key) { st["reopened"] = true }
         if st["device_run"]["result"].s != "pass" { st["device_run"] = .null }

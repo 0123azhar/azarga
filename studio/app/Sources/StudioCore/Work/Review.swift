@@ -50,10 +50,10 @@ extension Workflow {
             + "Review only `git diff \(since.cut(12))..HEAD`; do not re-read the rest of the change.\nEarlier open findings:\n"
             + (open.isEmpty ? "- none" : lines(open)) + "\n"
             + "Earlier acceptance checks:\n" + (checks.isEmpty ? "- none\n" : checks.joined(separator: "\n") + "\n")
-            + "Say for each earlier finding whether the diff fixes it; report only new defects the diff introduces. The studio's build and tests "
+            + "List each earlier finding again: kind fixed when the diff fixes it, its earlier kind when it is still open. Besides these, report only new defects the diff introduces. The studio's build and tests "
             + "already passed at this commit: do not rerun the full suite; run only a test that covers the diff when it needs fresh evidence. "
             + "Re-check with fresh evidence only the acceptance criteria this diff can affect; copy every other check from the earlier report unchanged, "
-            + "its evidence prefixed 'carried from QA at \(prior["commit"].s.cut(10)):'. A simulator is not real-device evidence. Mark each finding kind "
+            + "its evidence prefixed 'carried from QA at \(prior["commit"].s.cut(10)):'. A simulator is not real-device evidence. Mark each other finding kind "
             + "defect or proof-gap, and explains_report when it alone could cause the reported problem."
     }
 }

@@ -156,6 +156,18 @@ final class SimulatorDriverTests: Base {
         """)
     }
 
+    /// A SwiftUI menu is a button with a name around one without. A reviewer reported the inner one as "an extra button with no label".
+    func testAMenuIsOneButton() throws {
+        try session(shown([part(9, "Sound", "Built-in tone", 1, [20, 100, 360, 52]), part(9, "", "", 2, [40, 116, 320, 20]), part(48, "Sound", "", 3, [40, 116, 49, 20]),
+                           part(75, "Row", "", 1, [20, 200, 360, 52]), part(9, "", "", 2, [330, 210, 40, 30]), part(9, "", "", 1, [20, 300, 40, 40])]))
+        XCTAssertEqual(UIDrive.view("demo").1, """
+        0 Button "Sound" = "Built-in tone" @200,126
+        1 Button @350,225
+        2 Cell "Row" @200,226
+        3 Button @40,320
+        """, "a button without a name in a row, or by itself, is a fault to be seen")
+    }
+
     /// The test in the simulator, for `ask`: a process that runs, and a folder that nobody reads.
     private func silentDriver(_ command: String = "sleep 60") throws -> () -> [Process] {
         addTeardownBlock { [was = (SimulatorDriver.begin, SimulatorDriver.patience)] in (SimulatorDriver.begin, SimulatorDriver.patience) = was }

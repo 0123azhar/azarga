@@ -246,7 +246,7 @@ final class OwnerStopsTests: WorkflowBase {
             if !during { try commit() }
             try Scheduler(maxParallel: 1).drain()
             try assertThrough(w, what)
-            XCTAssertEqual(checks(), debug ? 4 : during ? 1 : 2, what)
+            XCTAssertEqual(checks(), debug ? 3 : during ? 1 : 2, what)                  // a repair that passed them is not checked twice
             XCTAssertEqual(try DB.q("SELECT 1 FROM steps WHERE work_id=? AND node IN ('quick_fix','build')", w).count, 1, what)
             XCTAssertEqual(commits(of: path).first, "owner: \(what)")
             XCTAssertEqual(file("NOTES.md"), "an hour of writing\n", what)
