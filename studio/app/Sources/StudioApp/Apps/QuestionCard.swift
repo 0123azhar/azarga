@@ -16,23 +16,24 @@ struct QuestionCard: View {
                 Image(systemName: "sparkles").foregroundStyle(Theme.accent).accessibilityHidden(true)
                 Text(q.text).foregroundStyle(Theme.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
+            if let a = store.held.about(q.work) { HeldAnswer(answer: a) }
             Group {
-                if !q.checks.isEmpty { failures(key) }
+                if !q.checks.isEmpty { failures }
                 ViewThatFits(in: .horizontal) {                      // beside each other only when every choice can be read
-                    HStack { choices(key) }.fixedSize()
-                    VStack(alignment: .leading) { choices(key) }
+                    HStack { choices }.fixedSize()
+                    VStack(alignment: .leading) { choices }
                 }
             }
-            .disabled(store.busy.contains(key))
+            .disabled(store.busy.contains(key) || store.held.about(q.work) != nil)
         }
         .confirmationDialog("Cancel #\(q.work)?", isPresented: $confirmCancel) {
-            Button("Cancel work item", role: .destructive) { answer(Decide.cancel, key) }
+            Button("Cancel work item", role: .destructive) { answer(Decide.cancel) }
             Button("Keep it", role: .cancel) {}
         } message: { Text(WorkRow.whatCancelDoes) }
     }
 
     /// Several quick checks: tick what fails. One answer has to name them all, because the studio takes the others as working.
-    private func failures(_ key: String) -> some View {
+    private var failures: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("If a check fails, tick it. The ones you leave open are recorded as working.").font(.caption).foregroundStyle(Theme.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -42,22 +43,39 @@ struct QuestionCard: View {
                 }
                 .toggleStyle(.checkbox)
             }
-            Button { answer(q.failing(failed), key) } label: { Text(failed.isEmpty ? "❌  Report what fails" : "❌  \(failed.sorted().joined(separator: ", ")) fail\(failed.count == 1 ? "s" : "")") }
+            Button { answer(q.failing(failed)) } label: { Text(failed.isEmpty ? "❌  Report what fails" : "❌  \(failed.sorted().joined(separator: ", ")) fail\(failed.count == 1 ? "s" : "")") }
                 .buttonStyle(Pill(primary: !failed.isEmpty)).disabled(failed.isEmpty)
         }
     }
 
-    private func choices(_ key: String) -> some View {
+    private var choices: some View {
         ForEach(Array(q.buttons.enumerated()), id: \.offset) { i, choice in
-            Button { if choice == Decide.cancel { confirmCancel = true } else { answer(choice, key) } } label: { Text(choice).multilineTextAlignment(.leading) }
+            Button { if choice == Decide.cancel { confirmCancel = true } else { answer(choice) } } label: { Text(choice).multilineTextAlignment(.leading) }
                 .buttonStyle(Pill(primary: i == 0 && failed.isEmpty))
                 .disabled(choice == Decide.verified && !failed.isEmpty)       // "it works" and a ticked check contradict each other
         }
     }
 
-    private func answer(_ choice: String, _ key: String) {
-        let work = q.work
-        store.act(key: key) { try AppState.act(work, choice) } done: { if $0["ok"].truthy { failed = [] } }
+    private func answer(_ choice: String) {
+        store.answer(q, choice) { if $0["ok"].truthy { failed = [] } }
+    }
+}
+
+/// An answer that is not on record yet, and the way back.
+struct HeldAnswer: View {
+    @EnvironmentObject var store: Store
+    let answer: HeldAnswers.Answer
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "clock").foregroundStyle(Theme.accent).accessibilityHidden(true)
+            TimelineView(.periodic(from: .now, by: 1)) { t in
+                Text("#\(answer.work): “\(answer.said)” is recorded in \(answer.left(at: t.date)) s").monospacedDigit()
+                    .foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            Button("Undo") { store.undoAnswer(answer.work) }.buttonStyle(Pill(primary: true))
+                .accessibilityLabel("Undo the answer about #\(answer.work)")
+        }
     }
 }
 

@@ -156,6 +156,23 @@ final class AppStateTests: Base {
         XCTAssertEqual(try AppState.state()["decisions"].arr, [])
     }
 
+    /// An answer waits some seconds for an Undo. Meanwhile the phone can answer, and the studio asks for something else about the same work.
+    func testAnAnswerCountsOnlyForTheQuestionThatWasShown() throws {
+        func ask(_ build: String) throws -> String {
+            let (id, _) = try Approvals.request("demo", "upload", scope("build", J(build)), workId: w, summary: "Upload")
+            try DB.workSet(w, ["state": "waiting_approval", "blocker": "approval \(id)"])
+            return id
+        }
+        _ = try ask("7")
+        let shown = try XCTUnwrap(Question.about(work: w, in: AppState.state()))
+        let next = try ask("8"), now = try XCTUnwrap(Question.about(work: w, in: AppState.state()))
+        XCTAssertEqual(shown.text, now.text, "the owner cannot tell them apart by their words")
+        XCTAssertFalse(try AppState.act(w, Decide.approve, asked: shown.key)["ok"].truthy)
+        XCTAssertEqual(try DB.one("SELECT state FROM approvals WHERE id=?", next)?["state"].s, "pending")
+        XCTAssertTrue(try AppState.act(w, Decide.approve, asked: now.key)["ok"].truthy)
+        XCTAssertEqual(try DB.one("SELECT state FROM approvals WHERE id=?", next)?["state"].s, "approved")
+    }
+
     func testAppSectionsShowProgressPerPlatform() throws {
         try DB.x("UPDATE projects SET platforms=? WHERE slug='demo'", "[\"ios\", \"ipados\", \"macos-appstore\"]")
         try DB.workSet(w, ["state": "blocked", "stage": "debug", "blocker": "iPad is locked"])

@@ -177,6 +177,24 @@ final class Store: ObservableObject {
         }
     }
 
+    /// Answers to the studio's questions that can still be taken back.
+    @Published private(set) var held = HeldAnswers()
+
+    /// Answer a question. What goes on record waits a moment first, so that a wrong click can be undone.
+    func answer(_ q: Question, _ choice: String, done: ((JSON) -> Void)? = nil) {
+        let key = "decide-\(q.work)"
+        guard HeldAnswers.holds(choice) else { return act(key: key, { try AppState.act(q.work, choice, asked: q.key) }, done: done) }
+        guard !busy.contains(key), let a = held.hold(q.work, choice) else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + HeldAnswers.seconds) { [weak self] in
+            guard let self, held.take(a) else { return }
+            act(key: key, { try AppState.act(q.work, choice, asked: q.key) }, done: done)
+        }
+    }
+
+    func undoAnswer(_ work: Int) {
+        if held.undo(work) { say("Taken back. Nothing was recorded, and #\(work) still waits for your answer.") }
+    }
+
     var decisions: [JSON] { state["decisions"].arr }
 
     /// False while the database cannot be read. An empty list then says nothing, and must not look like "there is none".
