@@ -248,6 +248,10 @@ public enum AppState {
                              "blocked": "blocked, needs you", "failed": "failed, needs you", "waiting_quota": "waiting for provider quota", "paused": "paused",
                              "done": "finished", "cancelled": "cancelled"]
 
+    /// The state of an item for its owner. What only waits for them to try it is finished work, not a problem.
+    static func words(_ w: JSON) -> String { Workflow.needsCheck(w) ? "built and tested, ready for you to try" : stateWords[w["state"].s] ?? w["state"].s }
+    private static func others(_ n: Int) -> String { n < 1 ? "" : n == 1 ? " So does one other item." : " So do \(n) other items." }
+
     /// Re-run workflow step `key` on work item `id` itself, keeping its history (state, findings, evidence, rounds). Work #24 was
     /// a copy queued this way: it lost #23's QA report and evidence and started its loop from nothing. A running item must be paused
     /// first. A done or blocked run picks up at that step; one that never started starts there.
@@ -345,8 +349,7 @@ public enum AppState {
                      rows.map { $0["n"].int > 1 ? "\($0["name"].s) ×\($0["n"].int)" : $0["name"].s }.joined(separator: " → ")]
         let st = ((try? DB.one("SELECT state FROM wf WHERE work_id=?", id)) ?? nil).flatMap { JSON.parse($0["state"].str) } ?? [:]
         let max = Config.get("debug_rounds").int, running = w["state"].s == "running"
-        let spent = Spans.costLine(id)
-        if !spent.isEmpty { parts.append(spent) }
+        for line in [Spans.timeLine(id), Spans.costLine(id)] where !line.isEmpty { parts.append(line) }
         if w["state"].s == "paused", (try? Scheduler.hasRun(w) && DB.one("SELECT 1 FROM steps WHERE work_id=? AND state='paused' AND ended IS NULL LIMIT 1", id) != nil) == true {
             parts.append("its agent still ends this step: change files after that")
         }
@@ -445,12 +448,12 @@ public enum AppState {
             if cutOff { for i in work.indices where work[i]["state"].s == "running" { work[i]["state"] = "queued" } }     // a start queues it again
             let confirmed = (try? Workflow.confirmed(p["slug"].s)) ?? []
             let cur = current(work), until = p["state"].s == "paused" ? "you reactivate the app" : paused ? "you press Resume everything" : ""
-            func words(_ st: String) -> String { st == "queued" && !until.isEmpty ? "queued until \(until)" : stateWords[st] ?? st }
+            func words(_ w: JSON) -> String { w["state"].s == "queued" && !until.isEmpty ? "queued until \(until)" : Self.words(w) }
             var nowText = "No work queued yet."
-            if let c = cur, Workflow.needsCheck(c) { nowText = "Now: #\(c["id"].int) “\(c["title"].s.cut(90))” is built and tested, and needs your check." }
+            if let c = cur, Workflow.needsCheck(c) { nowText = "Now: #\(c["id"].int) “\(c["title"].s.cut(90))” is built and tested, and needs your check." + others(work.filter { Workflow.needsCheck($0) }.count - 1) }
             else if let c = cur {
                 let st = c["state"].s, open = !["done", "cancelled"].contains(st)
-                nowText = "\(open ? "Now" : "Last"): #\(c["id"].int) “\(c["title"].s.cut(90))” is \(words(st))"
+                nowText = "\(open ? "Now" : "Last"): #\(c["id"].int) “\(c["title"].s.cut(90))” is \(words(c))"
                     + (c["blocker"].truthy && st != "done" ? " (\(c["blocker"].s.cut(160)))" : (try Workflow.advisedAgainst(c["id"].int)).map { ": \($0)" } ?? "") + "."
             }
             let trouble = folderTrouble(p)
@@ -465,7 +468,7 @@ public enum AppState {
                 }
                 let lead = mine.first { $0["id"].int == cur?["id"].int } ?? mine.last
                 pl["open"] = .int(mine.count)
-                pl["work"] = J(lead.map { "\(mine.count) open work item\(mine.count == 1 ? "" : "s") · #\($0["id"].int) \(words($0["state"].s))" } ?? "No open work")
+                pl["work"] = J(lead.map { "\(mine.count) open work item\(mine.count == 1 ? "" : "s") · #\($0["id"].int) \(words($0))" } ?? "No open work")
                 return pl
             }
             out.append(["slug": p["slug"], "name": p["name"], "kind": p["kind"], "state": p["state"], "now": J(nowText),

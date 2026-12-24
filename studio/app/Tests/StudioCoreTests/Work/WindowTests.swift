@@ -41,6 +41,13 @@ final class QuestionTests: WorkflowBase {
         let page = try XCTUnwrap(AppState.apps().first { $0["slug"].s == slug })["now"].s, own = try XCTUnwrap(WorkGlance.read(w)).why
         XCTAssertEqual(page, "Now: #\(w) “Wake-up alarm” is built and tested, and needs your check.")
         for text in [q.text, page, own] { XCTAssertFalse(text.contains("verification needed") || text.contains("STUCK"), text) }
+        // Six finished features read "blocked=5" in the status and "blocked, needs you" on the app's page, as if nothing had got done.
+        let other = try Projects.enqueue(slug, "feature", "Snooze")
+        try DB.workSet(other, ["state": "blocked", "blocker": "verification needed: AC1 (owner check)", "next_action": "Try it"])
+        XCTAssertEqual(try AppState.apps().first { $0["slug"].s == slug }?["now"].s, "Now: #\(other) “Snooze” is built and tested, and needs your check. So does one other item.")
+        var out = CLI.Out()
+        try CLI.status(slug, &out)
+        XCTAssertTrue(out.rows.contains { $0.contains("built and tested, ready for you to try: Snooze") }, out.rows.joined(separator: "\n"))
     }
 
     /// An answer waits some seconds for an Undo. When the work was built again meanwhile and stopped for the same reason, the question read the

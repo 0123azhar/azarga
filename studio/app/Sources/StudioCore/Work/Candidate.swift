@@ -86,7 +86,7 @@ extension Workflow {
         try Experts.goOn(workId)
         return results
     }
-    private static func check(_ workId: Int, _ p: JSON, _ before: () throws -> Void) throws -> JSON {
+    private static func check(_ workId: Int, _ p: JSON, _ before: @escaping () throws -> Void) throws -> JSON {
         if Config.get("workflow.checks").s == "sim" {
             var seq = try DB.kvGet("sim_checks").arr
             let res = seq.isEmpty ? "pass" : seq.removeFirst().s
@@ -100,7 +100,8 @@ extension Workflow {
             let results = try Checks.run(p, workId, before: before)
             return ["ok": .bool(results.allSatisfy { $0["result"].s == "pass" }), "results": .array(results)]
         }
-        let results = try checkTargets(p).map { try before(); return try runTarget(p["slug"].s, workId, $0) }
+        let targets = checkTargets(p), one = { t in Result { try before(); return try runTarget(p["slug"].s, workId, t) } }
+        let results = try (ProcessInfo.processInfo.physicalMemory < TestRuns.roomy ? targets.map(one) : together(targets.map { t in { one(t) } })).map { try $0.get() }
         if let blk = results.first(where: { $0["result"].s == "blocked" }) { throw StudioError.blocked(blk["blocker"].s) }
         return ["ok": .bool(results.allSatisfy { $0["result"].s == "pass" }),
                 "results": .array(results.map { ["target": $0["target"], "result": $0["result"], "summary": $0["summary"], "errors": $0["errors"]] })]

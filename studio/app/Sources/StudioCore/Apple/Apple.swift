@@ -285,7 +285,7 @@ public enum Apple {
     }
 
     /// Build or test one platform. platform: macos | ios-device | ios-build | ios-sim. Returns result, summary, errors, blocker.
-    public static func xcode(_ project: String, _ workId: Int?, _ platform: String, _ action: String = "test", device: JSON? = nil, agent: Bool = false) throws -> JSON {
+    public static func xcode(_ project: String, _ workId: Int?, _ platform: String, _ action: String = "test", device: JSON? = nil, agent: Bool = false, only: String = "") throws -> JSON {
         guard let p = try DB.project(project) else { throw StudioError.value("unknown project \(project)") }
         if project == "game-producer" {
             guard platform == "macos" else { return ["result": "fail", "summary": "studio self-QA supports macos only", "errors": []] }
@@ -341,7 +341,9 @@ public enum Apple {
             (kind, target, os, sdk, devName) = ("simulator", "Simulator \(d["name"].s)", d["runtime"].s, tc["sdks"]["iphonesimulator"].s, d["name"].s)
         default: throw StudioError.value("unknown platform \(platform)")
         }
-        if action == "test" { args += ["-resultBundlePath", bundle] }
+        let some = action == "test" ? TestRuns.only(only, p["workdir"].s, proj) : []
+        if action == "test" { args += ["-resultBundlePath", bundle] + TestRuns.quick + some }
+        let version = workId == nil || !some.isEmpty ? nil : try? Git.tree(p["workdir"].s)
         let t0 = now()
         let label = "Xcode \(action) \(platform)"
         func start() -> (run: ShResult, hung: String?) { XcodeWatch.run(args + signing, cwd: p["workdir"].s, workId: workId, label: label, log: logPath) }
@@ -390,8 +392,10 @@ public enum Apple {
         if !ok, !errs.isEmpty { summary += " | " + errs.prefix(6).joined(separator: " | ") }
         if let left { summary += " | " + left }
         let result = ok ? "pass" : (blk.isEmpty ? "fail" : "blocked")
-        let eid = try record(project, workId, kind, check, target, result, summary, logPath: logPath, sdk: sdk, os: os, device: devName,
-                             detail: ["duration_s": .int(Int((now() - t0).rounded())), "xcode": tc["xcode"], "tests": tests ?? .null, "blocker": J(blk),
+        if !some.isEmpty, let t = tests, t["passed"].int + t["failed"].int + t["skipped"].int == 0 { summary = "no test is called \(only)" + (errs.isEmpty ? "" : " | " + summary) }
+        let same = version != nil && version == (try? Git.tree(p["workdir"].s)) ? version : nil       // edited meanwhile: nobody knows what was tested
+        let eid = try record(project, workId, some.isEmpty ? kind : TestRuns.some, check, target, result, summary, logPath: logPath, sdk: sdk, os: os, device: devName,
+                             detail: ["duration_s": .int(Int((now() - t0).rounded())), "xcode": tc["xcode"], "code": J(same), "tests": tests ?? .null, "blocker": J(blk),
                                      "info_plist": J(plist)])
         return ["result": J(result), "summary": J(summary), "errors": J(errs), "blocker": J(blk), "evidence_id": .int(eid), "kind": J(kind),
                 "target": J(target), "tests": tests ?? .null, "log": J(logPath), "derived_data": J(dd)]
