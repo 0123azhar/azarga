@@ -55,6 +55,12 @@ final class OwnerMCPTests: Base {
         XCTAssertTrue(rpc(m, "set_specialist", ["specialist": "apple_engineering", "app": "demo", "os": "macos", "clear": true]).hasPrefix("OK"))
         XCTAssertTrue(Config.get("routing.scoped").obj.isEmpty)
         XCTAssertTrue(rpc(m, "set_specialist", ["effort": "high"]).contains("missing argument 'specialist'"))
+        // "instructions" is called "details" here. Ignored without a word, the work was queued without them.
+        let odd = rpc(m, "queue_work", ["app": "demo", "kind": "fix", "title": "Odd", "instructions": "Steps: …"])
+        XCTAssertTrue(odd.hasPrefix("FAIL") && odd.contains("unknown argument 'instructions'; it takes app, kind, title, os, details"), odd)
+        XCTAssertNil(try DB.one("SELECT id FROM work WHERE title='Odd'"))
+        XCTAssertTrue(rpc(m, "queue_work", ["project": "demo", "name": "x"]).contains("unknown arguments 'name', 'project'"), "what is wrong comes before what is missing")
+        XCTAssertTrue(rpc(m, "studio_overview", ["verbose": true]).hasPrefix("OK"), "nothing is lost where there is nothing to say")
         XCTAssertTrue(try dumpRows("SELECT * FROM audit WHERE actor='chat'").contains("queue_work"))
     }
 

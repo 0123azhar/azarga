@@ -19,7 +19,7 @@ extension Workflow {
         "research": ["decide"], "decide": ["plan", "", "research"], "plan": ["build"], "quick_fix": ["quick_fix", "build", "qa", ""], "build": ["verify"], "verify": ["qa", "debug", "give_up", ""],
         "debug": ["verify", "qa_unresolved", "give_up"], "give_up": [""], "qa": ["acceptance_gate", "debug", "qa_unresolved"],
         "acceptance_gate": ["package", "", "device", "audit", "debug", "qa_unresolved"], "device": ["acceptance_gate", "debug", "qa_unresolved"],
-        "audit": ["acceptance_gate", "debug", "qa_unresolved"], "qa_unresolved": ["package", ""],
+        "audit": ["acceptance_gate", "debug", "qa_unresolved"], "qa_unresolved": ["package", "", "acceptance_gate"],
         "package": ["gate"], "gate": ["release", "", "package"], "release": ["", "package"],
     ]
 

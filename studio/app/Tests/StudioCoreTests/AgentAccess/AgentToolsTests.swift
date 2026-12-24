@@ -132,7 +132,7 @@ final class AgentToolsTests: Base {
         XCTAssertEqual(e.call("term_read"), "OK: no sessions running")
         // ctrl-c ends a command, also one that has only just started; the session then reports its exit
         XCTAssertTrue(e.call("term_run", ["command": "echo up; sleep 30", "wait_s": 0]).hasPrefix("OK: still running as session 2"))
-        let interrupted = e.call("term_write", ["session": 2, "key": "ctrl-c", "wait_s": 10])
+        let interrupted = e.call("term_write", ["session": 2, "key": "ctrl-c"])
         XCTAssertTrue(interrupted.contains("exit 130"), interrupted)
         XCTAssertEqual(AgentTerm.key("ctrl-c"), "\u{03}")
         XCTAssertNil(AgentTerm.environment().keys.first { $0.contains("TOKEN") })

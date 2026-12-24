@@ -380,7 +380,7 @@ public final class OwnerMCP {
                            i("x", coord, required: false), i("y", coord, required: false), i("dy", coord, required: false)]) { [unowned self] a in
                 let srv = try MCPServer(role: "qa", project: a["app"].s, actor: actor)
                 var args = a
-                args["app"] = .null
+                args["app"] = .null; args["action"] = .null
                 let out = srv.call("ui_" + a["action"].s.lowercased(), args)
                 lastImage = srv.lastImage
                 return out
@@ -391,7 +391,7 @@ public final class OwnerMCP {
                            i("offset", offset, required: false), i("limit", 1...AgentFiles.maxRead, required: false), .init(name: "ignore_case", type: "boolean", required: false)]) { [unowned self] a in
                 guard ["list", "search", "read"].contains(a["action"].s.lowercased()) else { throw StudioError.value("action must be list, search or read") }
                 var args = a
-                args["app"] = .null
+                args["app"] = .null; args["action"] = .null
                 return try MCPServer(role: "release", project: a["app"].s, actor: actor).call("file_" + a["action"].s.lowercased(), args)
             },
             .init(name: "studio_guide", desc: "What the studio can do and how: no topic lists the capabilities; a topic (a question in plain words) returns the matching guide entries (screen, commands, owner tools) and manual text.",
@@ -426,6 +426,7 @@ public final class OwnerMCP {
         guard let t = own.first(where: { $0.name == name }) ?? (theirs ? connected.first { $0.name == name } : nil) else { return MCPServer.fmt(false, "unknown tool \(name)") }
         let out: String
         do {
+            try MCPServer.known(t, args)
             out = try ToolRegistry.invoke(t, args)              // missing argument, then bounds, then the tool
         } catch {
             out = MCPServer.fmt(false, "\(name): \("\(error)".cut(300))")
