@@ -219,8 +219,17 @@ final class WorkflowCostTests: WorkflowBase {
         let t = try Bench.report()
         XCTAssertTrue(t[0].hasPrefix("run\ttask\tmode"))
         XCTAssertTrue(t.contains { $0.hasPrefix(r["id"].s) && $0.contains("\t32k\t") && $0.hasSuffix("held") }, t.joined(separator: "\n"))
-        XCTAssertTrue(t.contains { $0.hasPrefix("ui: studio uses 2.0x the fresh tokens") }, t.joined(separator: "\n"))
+        XCTAssertTrue(t.contains { $0.hasPrefix("ui: studio vs a single agent: fresh tokens 2.0x (too few runs to tell: 1 and 1, 3 of each needed)") }, t.joined(separator: "\n"))
         try Bench.save(Bench.load() + [["id": "s2", "task": "ui", "mode": "single"]])
         XCTAssertEqual(Bench.load().map { $0["id"].s }, ["s1", "s2"], "bounded: newest bench.keep runs")
+    }
+
+    /// One lucky run decided which way of working was better.
+    func testABenchmarkRatioCountsOnlyWhenTheRunsAreApart() {
+        XCTAssertEqual(Bench.compare([20, 22, 30], [10, 11, 9]), "2.2x")
+        XCTAssertEqual(Bench.compare([9, 11, 10], [20, 30, 22]), "0.5x")
+        XCTAssertEqual(Bench.compare([20, 22, 10], [10, 11, 9]), "2.0x (no clear difference: the runs overlap)")
+        XCTAssertEqual(Bench.compare([20, 22], [10, 11, 9]), "2.1x (too few runs to tell: 2 and 3, 3 of each needed)")
+        XCTAssertNil(Bench.compare([], [10]))
     }
 }
