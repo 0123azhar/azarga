@@ -85,11 +85,28 @@ enum Workbench {
 
     static func edit(_ path: String, _ text: String, from cwd: String = FileManager.default.currentDirectoryPath) throws -> String {
         let full = Files.resolve(path.hasPrefix("/") ? path : Files.join(cwd, path)), all = try blocks(text), now = try AgentFiles.text(full, path)
-        func lines(_ l: [String], _ end: String) -> String { l.isEmpty ? "" : l.joined(separator: "\n") + end }
-        return try AgentFiles.edit(full, path, all.map { b in
-            let last = !now.contains(lines(b.old, "\n")) && now.hasSuffix(lines(b.old, ""))      // the file ends without a line end
-            return (lines(b.old, last ? "" : "\n"), lines(b.new, last ? "" : "\n"), false)
-        })
+        var lines = now.utf8.split(separator: 10, omittingEmptySubsequences: false).map { String(decoding: $0, as: UTF8.self) }, places: [String] = []
+        let ended = lines.last == ""                                     // the file ends with a line end: what comes after it is no line
+        if ended { lines.removeLast() }
+        func same(_ a: String, _ b: String) -> Bool { a == b || a == b + "\r" }
+        for (k, b) in all.enumerated() {
+            let which = all.count > 1 ? "edit \(k + 1): " : "", n = b.old.count
+            guard n > 0 else { throw StudioError.value(which + "a block needs at least one old line, to say where") }
+            guard b.old != b.new else { throw StudioError.value(which + "old and new are the same") }
+            func at(_ fits: (String, String) -> Bool) -> [Int] { lines.count < n ? [] : (0...lines.count - n).filter { i in (0..<n).allSatisfy { fits(lines[i + $0], b.old[$0]) } } }
+            let hits = at(same)
+            guard let i = hits.first else {
+                let like = at { $0.trimmed == $1.trimmed }.first
+                throw StudioError.value(which + "old lines not found in \(path): \(b.old[0].trimmed.cut(80)); whole lines must match"
+                    + (like.map { ". They are at line \($0 + 1) with other spaces at the start or end" } ?? ""))
+            }
+            guard hits.count == 1 else { throw StudioError.value(which + "the old lines occur \(hits.count) times in \(path), at lines \(hits.prefix(6).map { "\($0 + 1)" }.joined(separator: ", ")); add a line around them") }
+            let end = lines[i].hasSuffix("\r") ? "\r" : ""
+            lines.replaceSubrange(i..<i + n, with: b.new.map { $0 + end })
+            places.append(b.new.count > 1 ? "\(i + 1)-\(i + b.new.count)" : "\(i + 1)")
+        }
+        try Files.write(full, lines.joined(separator: "\n") + (ended && !lines.isEmpty ? "\n" : ""))
+        return "OK: edited \(path) at line \(places.joined(separator: ", "))"
     }
 
     // MARK: Tools
@@ -164,6 +181,9 @@ enum Workbench {
         guard let app = apps.first(where: { "\($0.processIdentifier)" == who }) ?? apps.first(where: { $0.localizedName?.lowercased() == who.lowercased() }) else {
             throw StudioError.value("no app \(who) is running; there are " + apps.filter { $0.activationPolicy == .regular }.compactMap(\.localizedName).sorted().joined(separator: ", "))
         }
+        // The owner's Stop, and the apps that are never to be looked at, count here as for the agents.
+        if let id = app.bundleIdentifier, Config.get("privacy.protected_apps").strings.contains(id) { throw StudioError.value("\(app.localizedName ?? who) is a protected app (Privacy & Security)") }
+        try Privacy.use("app", s)
         var session: JSON = ["platform": "macos"]
         StoredProcess.remember(app.processIdentifier, in: &session)
         try Files.write(UIDrive.sessionPath(s), session.dump())

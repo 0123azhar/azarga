@@ -47,6 +47,8 @@ final class ScratchTests: Base {
         let w = try Projects.enqueue("shop", "feature", "Sell")
         try Config.set("notify.channels", ["popup"])
         try Config.set("remote.smtp_password", "hunter2-hunter2")
+        try DB.kvSet(Remote.key, ["pid": .int(Int(getpid())), "tokens": ["secret": 1]])
+        for pool in ["claude_sub", "codex_sub"] { try fresh(pool, 96) }
 
         let r = CLI.main(["scratch", "new", "shop", "--name", "Try One"])
         XCTAssertEqual(r.code, 0, r.out)
@@ -60,6 +62,9 @@ final class ScratchTests: Base {
             XCTAssertEqual(try DB.work(w)?["state"].s, "paused")
             XCTAssertEqual(Config.get("notify.channels"), ["sim"])
             XCTAssertTrue(Config.get("providers.claude.sim").truthy)
+            XCTAssertEqual(Config.get("proof.device"), false, "nothing goes onto the owner's iPhone")
+            XCTAssertTrue(try DB.kvGet(Remote.key).isNull, "the owner's running server is not this studio's")
+            XCTAssertEqual(try DB.q("SELECT DISTINCT used_pct FROM quota").map { $0["used_pct"].dbl }, [10])
             XCTAssertTrue(try DB.kvGet("paused_all").truthy)
             XCTAssertEqual(try DB.project("other")?["state"].s, "paused")
             XCTAssertFalse((Files.read(Files.join(home, "studio", "config.json")) ?? "hunter2").contains("hunter2"))
@@ -103,6 +108,16 @@ final class ScratchTests: Base {
         for bad in [["scratch", "new", "nope"], ["scratch", "remove", "nope"], ["scratch", "remove"], ["scratch", "dance"], ["scratch", "settle"], ["scratch", "new", "--simulator", "watch"]] {
             XCTAssertEqual(CLI.main(bad).code, 1, "\(bad)")
         }
+    }
+
+    func testAScratchStudioStaysWhileItsSimulatorCannotBeDeleted() throws {
+        simulators()
+        XCTAssertEqual(CLI.main(["scratch", "new", "--name", "ui", "--simulator", "iphone"]).code, 0)
+        TrialSimulator.ctl = { _ in ShResult(code: 124, out: "", err: "timeout") }
+        let r = CLI.main(["scratch", "remove", "ui"])
+        XCTAssertEqual(r.code, 1)
+        XCTAssertTrue(r.out.contains("does not answer"), r.out)
+        XCTAssertEqual(Scratch.list().count, 1)
     }
 
     func testOnlyATrialSimulatorIsDeletedAndNobodyElseGetsIt() throws {

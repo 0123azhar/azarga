@@ -39,13 +39,26 @@ final class WorkbenchTests: WorkflowBase {
         let good = run("edit", f, stdin: "<<<<<<< old\ntwo \"$x\" \\n\n=======\n2 'y'\n2b\n>>>>>>> new\n\n<<<<<<<\nthree\n=======\n>>>>>>>\n<<<<<<<\nfour\n=======\n4\n>>>>>>>\n")
         XCTAssertEqual(good.code, 0, good.out)
         XCTAssertEqual(Files.read(f), "one\n2 'y'\n2b\n4")
-        for (bad, says) in [("<<<<<<<\none\n=======\n1\n>>>>>>>\n<<<<<<<\nmissing\n=======\nx\n>>>>>>>\n", "edit 2: old text not found"), ("", "no blocks"), ("hello", "outside a block"),
+        for (bad, says) in [("<<<<<<<\none\n=======\n1\n>>>>>>>\n<<<<<<<\nmissing\n=======\nx\n>>>>>>>\n", "edit 2: old lines not found"), ("", "no blocks"), ("hello", "outside a block"),
                             ("<<<<<<<\none\n=======\n1\n", "not closed"), ("<<<<<<<\non\n=======\nx\n>>>>>>>\n", "FAIL")] {
             let r = run("edit", f, stdin: bad)
             XCTAssertEqual(r.code, 1, bad)
             XCTAssertTrue(r.out.contains(says), r.out)
             XCTAssertEqual(Files.read(f), "one\n2 'y'\n2b\n4", "nothing is changed: \(bad)")
         }
+    }
+
+    // `count = 1` is no line of `let discount = 1`.
+    func testABlockHoldsWholeLines() throws {
+        let f = Files.join(tmp, "a.swift")
+        try Files.write(f, "let discount = 1\r\n    let b = 2\r\nx\nx\n")
+        for (old, says) in [("count = 1", "not found"), ("let b = 2", "at line 2 with other spaces"), ("x", "occur 2 times in"), ("", "not found")] {
+            let r = run("edit", f, stdin: "<<<<<<<\n\(old)\n=======\nnew\n>>>>>>>\n")
+            XCTAssertEqual(r.code, 1, old)
+            XCTAssertTrue(r.out.contains(says), r.out)
+        }
+        XCTAssertEqual(run("edit", f, stdin: "<<<<<<<\n    let b = 2\n=======\n    let b = 3\n    let c = 4\n>>>>>>>\n").out, "OK: edited \(f) at line 2-3\n")
+        XCTAssertEqual(Files.read(f), "let discount = 1\r\n    let b = 3\r\n    let c = 4\r\nx\nx\n")
     }
 
     // MARK: call
@@ -151,5 +164,11 @@ final class WorkbenchTests: WorkflowBase {
         XCTAssertTrue(r.out.hasPrefix("FAIL: stop here: claude_sub"), r.out)
         XCTAssertFalse(r.out.contains("codex_sub"))
         XCTAssertEqual(run("usage").code, 0)
+        XCTAssertEqual(run("usage", "--pool", "cluade", "--stop-at", "97").code, 1, "a mistyped pool is no good news")
+        XCTAssertEqual(run("quota-set", "claude_sub", "seven_day", "99").code, 0)
+        try DB.x("DELETE FROM quota WHERE pool='claude_sub' AND win='five_hour'")
+        XCTAssertEqual(run("usage", "--pool", "claude", "--stop-at", "97").code, 1, "entered by hand, without the time of the reset")
+        try DB.x("DELETE FROM quota")
+        XCTAssertEqual(run("usage", "--pool", "claude", "--stop-at", "97").code, 1, "nothing is known")
     }
 }

@@ -25,11 +25,13 @@ enum TrialSimulator {
 
     /// Ends and deletes the simulator with this UDID, if it is a trial's. Any other one is left alone.
     static func delete(_ udid: String) throws {
-        let all = JSON.parse(ctl(["list", "devices", "-j"]).out)?["devices"].obj.values.flatMap(\.arr) ?? []
+        let r = ctl(["list", "devices", "-j"])
+        guard r.ok, let list = JSON.parse(r.out), case .object = list["devices"] else { throw StudioError.value("the simulator service does not answer: \(r.text.trimmed.cut(200)); try again") }
+        let all = list["devices"].obj.values.flatMap(\.arr)
         guard let d = all.first(where: { $0["udid"].s == udid }) else { return }
         guard isOne(d["name"].s) else { throw StudioError.value("\(d["name"].s) is not a trial simulator; it stays") }
         _ = ctl(["shutdown", udid])
-        let r = ctl(["delete", udid])
-        guard r.ok else { throw StudioError.value("the simulator \(d["name"].s) could not be deleted: \(r.text.trimmed.cut(300))") }
+        let gone = ctl(["delete", udid])
+        guard gone.ok else { throw StudioError.value("the simulator \(d["name"].s) could not be deleted: \(gone.text.trimmed.cut(300))") }
     }
 }

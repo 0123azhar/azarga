@@ -1,6 +1,7 @@
 #!/bin/bash
 # Local checks, the same from Terminal and VS Code. Usage: studio/app/check.sh local [SWILCHAIN_DIR] | pinned | toolkit | simulator | private [FILE]  (local: SwilChain checkout (default ../swilchain-public beside the repo, else ../swilchain) + Studio against it; pinned: Studio against Package.resolved; toolkit: plugin scripts, tests and installers; simulator: the hands-on driver, on a trial iPhone and iPad; private: nothing of yours in what you are about to publish)
 set -euo pipefail
+FILE="${2:-}"; case "$FILE" in ""|/*) ;; *) FILE="$PWD/$FILE" ;; esac      # what the caller names is relative to where the caller is
 cd "$(dirname "$0")"
 REPO="$(cd ../.. && pwd)"
 MODE="${1:-}"
@@ -84,10 +85,13 @@ case "$MODE" in
   private)
     # The repository is public. Looks through FILE and all that differs from the last release, also the commit texts, for home folders and for
     # the words in ~/.game-studio/private-names (one regular expression a line: your name, your devices, apps you have not announced).
+    [ -z "$FILE" ] || [ -r "$FILE" ] || fail "cannot read $FILE"
     cd "$REPO"; NAMES="$HOME/.game-studio/private-names"; BASE="$(git describe --tags --abbrev=0 --match 'v*' 2> /dev/null || git rev-list --max-parents=0 HEAD | tail -1)"
     { echo '/Users/[a-z]'; if [ -f "$NAMES" ]; then grep -v '^[[:space:]]*$' "$NAMES" || true; fi; } > "$HOME_DIR/names"
-    { git diff "$BASE" | grep '^+' || true; git log "$BASE..HEAD" --format='%B'; git ls-files --others --exclude-standard -- '*.swift' '*.md' '*.json' '*.sh' | while IFS= read -r f; do cat "$f"; done; if [ -n "${2:-}" ]; then cat "$2"; fi; } > "$LOG"
-    if grep -niE -f "$HOME_DIR/names" "$LOG" | cut -c1-200 | head -20 | grep .; then echo "FAIL: private words since $BASE (above)"; exit 1; fi
+    { git diff "$BASE" | grep '^+' || true; git log "$BASE..HEAD" --format='%B'; git ls-files --others --exclude-standard -- '*.swift' '*.md' '*.json' '*.sh' | while IFS= read -r f; do cat "$f"; done; if [ -n "$FILE" ]; then cat "$FILE"; fi; } > "$LOG"
+    FOUND=0; grep -niE -f "$HOME_DIR/names" "$LOG" > "$HOME_DIR/found" 2>&1 || FOUND=$?      # 0: found, 1: nothing, more: a word that is no expression
+    if [ "$FOUND" != 1 ]; then sed -n 1,20p "$HOME_DIR/found" | cut -c1-200
+      [ "$FOUND" = 0 ] && echo "FAIL: private words since $BASE (above)" || echo "FAIL: grep could not look for the words in $NAMES (above)"; exit 1; fi
     echo "OK: nothing private since $BASE$([ -f "$NAMES" ] || echo " (no $NAMES, so only home folders were looked for)")" ;;
   *) echo "FAIL: usage: check.sh local [SWILCHAIN_DIR] | pinned | toolkit | simulator | private [FILE]"; exit 1 ;;
 esac

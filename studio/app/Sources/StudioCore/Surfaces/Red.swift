@@ -1,6 +1,8 @@
 // `studio red`: does the test fail without the change? Puts the changed sources of any git repository back to how they were, runs a command,
-// and restores them. Done by hand it was forgotten, or left the change half taken out.
+// and restores them. Done by hand it was forgotten, or left the change half taken out. The files are somebody's work, so each one is copied
+// to .git/studio-red before it is touched, and a run that was killed is put right by the next one, but never over newer work.
 @_spi(Internal) import SwilChainCore
+import CryptoKit
 import Foundation
 
 enum Red {
@@ -12,57 +14,134 @@ enum Red {
         return !["md", "txt", "png", "jpg", "json", "resolved", "lock"].contains((name as NSString).pathExtension)
     }
 
-    static func run(_ command: String, base: String, minutes: Double, from cwd: String = FileManager.default.currentDirectoryPath) throws -> (ok: Bool, head: String, rows: [String]) {
+    /// One repository, and the folder in its .git that holds the copies while the change is out.
+    private struct Repo {
+        let root: String, kept: String
+
+        init(_ cwd: String) throws {
+            func git(_ a: String...) throws -> String {
+                let r = Sh.run(["git", "-C", cwd] + a, timeout: 60)
+                guard r.ok else { throw StudioError.value("git \(a[0]): \(r.text.trimmed.cut(300))") }
+                return r.out.trimmed
+            }
+            root = try git("rev-parse", "--show-toplevel")
+            kept = Files.join(try git("rev-parse", "--absolute-git-dir"), "studio-red")
+        }
+
         func git(_ a: String...) throws -> String {
-            let r = Sh.run(["git", "-C", cwd, "-c", "core.quotePath=false"] + a, timeout: 60)
+            let r = Sh.run(["git", "-C", root] + a, timeout: 60)
             guard r.ok else { throw StudioError.value("git \(a[0]): \(r.text.trimmed.cut(300))") }
             return r.out
         }
-        let root = try git("rev-parse", "--show-toplevel").trimmed, kept = Files.join(try git("rev-parse", "--absolute-git-dir").trimmed, "studio-red")
-        try restore(kept, root)                                                 // of a run that was killed
-        let changed = try git("diff", "--name-only", "--no-renames", "-z", base, "--", ":/").components(separatedBy: "\0").filter { !$0.isEmpty && isSource($0) }
-        guard !changed.isEmpty else { throw StudioError.value("no source file differs from \(base); --base main compares with a branch") }
-        var before: [String: Data?] = [:]
-        for f in changed {
-            let r = Sh.run(["git", "-C", root, "show", "\(base):\(f)"], timeout: 60)
-            before[f] = r.ok ? Data(r.out.utf8) : .some(nil)                    // nil: the change adds this file
-        }
-        for f in changed where Files.exists(Files.join(root, f)) {
-            let copy = Files.join(kept, "files", f)
-            try Files.mkdir((copy as NSString).deletingLastPathComponent)
-            try FileManager.default.copyItem(atPath: Files.join(root, f), toPath: copy)
-        }
-        try Files.write(Files.join(kept, "list.json"), J(changed.map { J($0) }).dump())
 
-        let signals = [SIGINT, SIGTERM, SIGHUP].map { ($0, signal($0, SIG_IGN)) }        // Control-C ends the command, not the way back
-        defer { for (s, old) in signals { signal(s, old) } }
-        let r: ShResult
-        do {
-            defer { do { try restore(kept, root) } catch { Workbench.say("the files could not be put back: \(error); they are in \(kept)") } }
-            for (f, d) in before {
-                let path = Files.join(root, f)
-                if let d { try d.write(to: URL(fileURLWithPath: path)) } else { try FileManager.default.removeItem(atPath: path) }
+        /// The changed sources, whether the base has them, and those that stay as they are: links and submodules are no text to put back.
+        func changes(since base: String) throws -> (files: [(path: String, inBase: Bool)], left: [String]) {
+            var files: [(path: String, inBase: Bool)] = [], left: [String] = []
+            let raw = try git("diff", "--raw", "--no-renames", "--no-abbrev", "-z", base).components(separatedBy: "\0")       // ":100644 100755 sha sha M", "path"
+            for k in stride(from: 0, to: raw.count - 1, by: 2) where isSource(raw[k + 1]) {
+                let modes = raw[k].dropFirst().split(separator: " ").prefix(2)
+                if modes.contains("120000") || modes.contains("160000") { left.append(raw[k + 1]) } else { files.append((raw[k + 1], modes.first != "000000")) }
             }
-            r = Sh.run(["/bin/bash", "-c", command], cwd: cwd, timeout: minutes * 60)
+            for f in try git("ls-files", "--others", "--exclude-standard", "-z").components(separatedBy: "\0") where !f.isEmpty && isSource(f) {
+                let type = try? FileManager.default.attributesOfItem(atPath: Files.join(root, f))[.type] as? FileAttributeType
+                if type == .typeRegular { files.append((f, false)) } else { left.append(f) }
+            }
+            return (files, left)
         }
-        let out = r.text.lines, built = !out.contains { Rx(#"error: .*(cannot find|has no member|no such module|cannot convert|extra argument|missing argument)|SyntaxError|ImportError|ModuleNotFoundError"#).test($0) }
-        let telling = out.filter { Rx(#"(?i)\berror:|\bfail(ed|ure)?\b|✘|assert"#).test($0) }, rows = (telling.isEmpty ? Array(out.suffix(8)) : telling).prefix(15).map { $0.trimmed.cut(300) }
-        let what = "without the change (\(changed.count) file\(changed.count == 1 ? "" : "s") as in \(base), now restored)"
-        if r.ok { return (false, "the command also passes \(what): it proves nothing about it", ["taken out: " + changed.prefix(12).joined(separator: ", ")]) }
-        return built ? (true, "fails \(what), as it should", Array(rows))
-            : (false, "does not build \(what): that a name is missing is no proof; look whether another test fails for the right reason", Array(rows))
+
+        /// Copies every file, notes what will stand in its place, and only then takes the change out.
+        func takeOut(_ files: [(path: String, inBase: Bool)], _ base: String) throws {
+            var list: [JSON] = [], folders: [String] = []
+            for (f, inBase) in files {
+                let path = Files.join(root, f), old = Files.join(kept, "old", f)
+                if Files.exists(path) { try put(path, Files.join(kept, "new", f)) }
+                if inBase {
+                    try Files.mkdir((old as NSString).deletingLastPathComponent)
+                    let r = Sh.run(["/bin/sh", "-c", #"git -C "$1" cat-file --filters "$2" > "$3""#, "sh", root, "\(base):\(f)", old], timeout: 60)
+                    guard r.ok else { throw StudioError.value("git cat-file \(f): \(r.text.trimmed.cut(200))") }
+                    if try git("ls-tree", "-z", base, "--", f).hasPrefix("100755") { chmod(old, 0o755) }
+                    var d = (path as NSString).deletingLastPathComponent
+                    while !Files.exists(d), !folders.contains(d) { folders.append(d); d = (d as NSString).deletingLastPathComponent }
+                }
+                list.append(["path": J(f), "wrote": inBase ? J(hash(old)) : .null])
+            }
+            try Files.write(Files.join(kept, "list.json"), (["files": .array(list), "folders": J(folders.map { J($0) })] as JSON).dump())
+            for (f, inBase) in files {
+                let path = Files.join(root, f)
+                if inBase { try put(Files.join(kept, "old", f), path) } else { try FileManager.default.removeItem(atPath: path) }
+            }
+        }
+
+        /// Puts the kept files back. `later`: the copies are from a run that was killed, so a file that is neither the one it wrote nor the
+        /// kept one holds somebody's newer work.
+        func restore(later: Bool = false) throws {
+            guard let note = JSON.parse(Files.read(Files.join(kept, "list.json"))) else { try? FileManager.default.removeItem(atPath: kept); return }     // it had not begun
+            let files = note["files"].arr.map { (path: Files.join(root, $0["path"].s), mine: Files.join(kept, "new", $0["path"].s), wrote: $0["wrote"].str) }
+            if later {
+                let newer = files.filter { ![$0.wrote, hash($0.mine)].contains(hash($0.path)) }.map(\.path)
+                guard newer.isEmpty else {
+                    throw StudioError.value("an earlier run was killed while the change was out, and since then somebody changed \(newer.prefix(5).joined(separator: ", ")). "
+                        + "Your files from before that run are in \(kept)/new: take from there what you need, then delete \(kept)")
+                }
+            }
+            for f in files { if Files.exists(f.mine) { try put(f.mine, f.path) } else if Files.exists(f.path) { try FileManager.default.removeItem(atPath: f.path) } }
+            for d in note["folders"].strings { rmdir(d) }                        // the inner ones come first, and a folder with something in it stays
+            try FileManager.default.removeItem(atPath: kept)
+        }
+
+        /// A copy with today's date, so that a build notices it.
+        private func put(_ from: String, _ to: String) throws {
+            try Files.mkdir((to as NSString).deletingLastPathComponent)
+            try Data(contentsOf: URL(fileURLWithPath: from)).write(to: URL(fileURLWithPath: to))
+            if let mode = try FileManager.default.attributesOfItem(atPath: from)[.posixPermissions] { try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: to) }
+        }
+
+        private func hash(_ path: String) -> String? {
+            (try? Data(contentsOf: URL(fileURLWithPath: path))).map { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() }
+        }
     }
 
-    /// Puts the kept files back. What a change added has a copy too, so every changed file ends as it was; one that the change deleted goes.
-    private static func restore(_ kept: String, _ root: String) throws {
-        guard let list = JSON.parse(Files.read(Files.join(kept, "list.json"))) else { try? FileManager.default.removeItem(atPath: kept); return }
-        for f in list.strings {
-            let path = Files.join(root, f), copy = Files.join(kept, "files", f)
-            guard Files.exists(copy) else { try? FileManager.default.removeItem(atPath: path); continue }
-            try Files.mkdir((path as NSString).deletingLastPathComponent)
-            try Data(contentsOf: URL(fileURLWithPath: copy)).write(to: URL(fileURLWithPath: path))
-            if let mode = try? FileManager.default.attributesOfItem(atPath: copy)[.posixPermissions] { try? FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: path) }
+    /// Control-C and a caller that ends this command end what it runs, and then the files go back.
+    private static func untilStopped<T>(_ stop: Sh.CancellationToken, _ body: () throws -> T) rethrows -> T {
+        let sources = [SIGINT, SIGTERM, SIGHUP].map { s in
+            let old = signal(s, SIG_IGN), source = DispatchSource.makeSignalSource(signal: s, queue: .global())
+            source.setEventHandler { stop.cancel() }
+            source.resume()
+            return (s, old, source)
         }
-        try FileManager.default.removeItem(atPath: kept)
+        defer { for (s, old, source) in sources { source.cancel(); signal(s, old) } }
+        return try body()
+    }
+
+    static func run(_ command: String, base: String, minutes: Double, from cwd: String = FileManager.default.currentDirectoryPath,
+                    stop: Sh.CancellationToken = .init()) throws -> (ok: Bool, head: String, rows: [String]) {
+        let repo = try Repo(cwd), lock = open(repo.kept + ".lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0 else {
+            if lock >= 0 { close(lock) }
+            throw StudioError.value("another studio red runs in this repository; wait until it has ended")
+        }
+        defer { close(lock) }
+        try repo.restore(later: true)
+        let from = try repo.git("merge-base", base, "HEAD").trimmed              // what a branch's base got since then is not part of the change
+        let (files, left) = try repo.changes(since: from)
+        guard !files.isEmpty else { throw StudioError.value("no source file differs from \(base)" + (base == "HEAD" ? "; --base main compares with a branch" : "")) }
+
+        let r = try untilStopped(stop) { () throws -> ShResult in
+            defer { do { try repo.restore() } catch { Workbench.say("the files could not be put back: \(error); they are in \(repo.kept)/new") } }
+            try repo.takeOut(files, from)
+            return Sh.run(["/bin/bash", "-c", command], cwd: Files.isDir(cwd) ? cwd : repo.root, timeout: minutes * 60, cancellation: stop)
+        }
+        let what = "without the change (\(files.count) file\(files.count == 1 ? "" : "s") as in \(base), now restored)", out = r.text.lines
+        let rows = left.isEmpty ? [] : ["left as they are, being links, folders or submodules: " + left.prefix(8).joined(separator: ", ")]
+        if stop.isCancelled { return (false, "stopped; the files are restored", rows) }
+        if r.ok { return (false, "the command also passes \(what): it proves nothing about it", ["taken out: " + files.map(\.path).prefix(12).joined(separator: ", ")] + rows) }
+        let end = out.filter { !$0.trimmed.isEmpty }.suffix(5).map { $0.trimmed.cut(300) }
+        if r.code == 124 { return (false, "the command took longer than \(minutes.formatted()) min \(what): no proof; --minutes gives it more", rows + end) }
+        if r.code == 126 || r.code == 127 { return (false, "the command could not be run \(what): no proof", rows + end) }
+        let unbuilt = Rx(#"error: .*(cannot find|has no member|no such module|cannot convert|extra argument|missing argument)|SyntaxError|ImportError|ModuleNotFoundError"#)
+        let telling = out.filter { Rx(#"(?i)\berror:|\bfail(ed|ure)?\b|✘|assert"#).test($0) }.prefix(15).map { $0.trimmed.cut(300) }, shown = rows + (telling.isEmpty ? end : telling)
+        return out.contains(where: unbuilt.test)
+            ? (false, "does not build \(what): that a name is missing is no proof; look whether another test fails for the right reason", shown)
+            : (true, "fails \(what), as it should", shown)
     }
 }

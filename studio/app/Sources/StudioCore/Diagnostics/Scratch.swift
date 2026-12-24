@@ -74,6 +74,8 @@ enum Scratch {
         let home = Config.gsHome()
         guard let meta = JSON.parse(Files.read(Files.join(home, mark))) else { throw StudioError.value("this is not a scratch studio") }
         try Replay.simulate(home)
+        try Config.set("proof.device", false)                   // what is made here never goes onto the owner's iPhone or iPad
+        try Config.set("proof.device_tests", false)
         if !meta["simulator"].s.isEmpty { try Config.set("apple.simulator", meta["simulator"]) }
         let app = meta["app"].s
         var what = "a sample app “\(app)” with every kind of control"
@@ -90,7 +92,7 @@ enum Scratch {
                 try DB.x("UPDATE work SET state='paused' WHERE state IN ('running','queued','waiting_quota')")
                 try DB.x("UPDATE approvals SET state='expired' WHERE state='pending'")
                 try DB.x("DELETE FROM leases")
-                try DB.x("DELETE FROM kv WHERE key IN ('throttle','approval_hmac_key','popup_seen')")
+                try DB.x("DELETE FROM kv WHERE key IN ('throttle','quota_room','quota_factor','approval_hmac_key','popup_seen','keychain') OR key=? OR key LIKE 'device_attempt:%'", Remote.key)
             }
             what = "a copy of the studio's data; " + note
         } else {
@@ -98,6 +100,7 @@ enum Scratch {
             try Files.write(Files.join(p["workdir"].s, "App", "ContentView.swift"), playground)
             try Git.check(p["workdir"].s, "-c", "user.name=studio", "-c", "user.email=studio@localhost", "commit", "-q", "-am", "feat: one of each control")
         }
+        try Replay.freshQuota()
         try Projects.pauseAll()
         return what
     }

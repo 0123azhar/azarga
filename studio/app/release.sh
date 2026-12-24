@@ -3,14 +3,17 @@
 # NOTES.md holds only what is new, for the people who use azarga; the script adds the rest of the text. Run it on main after the merge.
 # The release is made only after every check passed for exactly the commit it names. --install then builds and installs the app.
 set -euo pipefail
+NOTES="${1:-}"; case "$NOTES" in ""|/*) ;; *) NOTES="$PWD/$NOTES" ;; esac
 cd "$(dirname "$0")"
 REPO="$(cd ../.. && pwd)"; fail() { echo "FAIL: $*"; exit 1; }
-NOTES="${1:-}"; [ -s "$NOTES" ] || fail "usage: release.sh NOTES.md [--install]; NOTES.md says what is new"
+[ -s "$NOTES" ] || fail "usage: release.sh NOTES.md [--install]; NOTES.md says what is new"
 V="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$REPO/plugins/game-studio/.claude-plugin/plugin.json")"
 git -C "$REPO" fetch -q --tags origin main || fail "cannot reach origin"
 C="$(git rev-parse HEAD)"
 [ "$C" = "$(git rev-parse origin/main)" ] || fail "HEAD is not origin/main; a release is a commit of main"
 [ -z "$(git -C "$REPO" status --porcelain --untracked-files=no)" ] || fail "commit your changes first; a release has to be what was checked"
+NEW="$(git -C "$REPO" ls-files --others --exclude-standard -- studio/app/Sources studio/app/Tests plugins studio/vscode-mcp)"
+[ -z "$NEW" ] || fail "these files are not in the commit, but the checks would use them: $NEW"
 [ -z "$(git tag -l "v$V")" ] || fail "v$V is released already; raise the version in plugin.json first"
 gh auth status > /dev/null 2>&1 || fail "gh is not signed in (gh auth login)"
 

@@ -45,13 +45,7 @@ public enum Replay {
             try DB.x("DELETE FROM leases")
             try DB.x("DELETE FROM kv WHERE key IN ('paused_all','throttle','approval_hmac_key','popup_seen')")
         }
-        var sim: JSON = [:]
-        for prov in Providers.names() {
-            sim[prov] = ["used_pct": 10]
-            let pool = Config.get("providers.\(prov).pool").str ?? prov
-            for win in ["five_hour", "seven_day"] { try Quota.record(pool, win, 10, now() + 3600, "provider-reported", "replay") }
-        }
-        try DB.kvSet("sim", sim)
+        try freshQuota()
 
         let spanMark = try DB.one("SELECT COALESCE(MAX(id),0) m FROM spans")?["m"].int ?? 0
         let auditMark = try DB.one("SELECT COALESCE(MAX(seq),0) m FROM audit")?["m"].int ?? 0
@@ -83,6 +77,18 @@ public enum Replay {
         try Config.set("notify.popup", false)
         try Config.set("vscode.auto_update", false)
         try Config.set("products_dir", J(Files.join(home, "apps")))
+    }
+
+    /// Usage under which every simulated model may work. The copied readings are the owner's, and work waited for the owner's real reset.
+    static func freshQuota() throws {
+        var sim: JSON = [:]
+        try DB.x("DELETE FROM quota")
+        for prov in Providers.names() {
+            sim[prov] = ["used_pct": 10]
+            let pool = Config.get("providers.\(prov).pool").str ?? prov
+            for win in ["five_hour", "seven_day"] { try Quota.record(pool, win, 10, now() + 3600, "provider-reported", "replay") }
+        }
+        try DB.kvSet("sim", sim)
     }
 
     /// The app's folder at its last commit, in `home`/apps, with no remote to push to.
