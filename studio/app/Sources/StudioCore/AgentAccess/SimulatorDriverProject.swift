@@ -79,7 +79,18 @@ enum SimulatorDriverProject {
             case "home": away(app)
             case "drag": at("y").press(forDuration: 0.05, thenDragTo: at("to"), withVelocity: XCUIGestureVelocity(number("speed")), thenHoldForDuration: 0)
             case "wheel": if let w = under(app.pickerWheels) { w.adjust(toPickerWheelValue: text) } else { return ["error": "the picker wheel is gone"] }
-            case "slide": if let s = under(app.sliders) { s.adjust(toNormalizedSliderPosition: number("to")) } else { return ["error": "the slider is gone"] }
+            case "slide":
+                guard let s = under(app.sliders) else { return ["error": "the slider is gone"] }
+                let goal = number("to")
+                var aim = goal, was = -1.0
+                for _ in 0..<4 {                                                                              // one drag ends up to a tenth beside it
+                    s.adjust(toNormalizedSliderPosition: aim)
+                    pause(0.3)
+                    let at = Double(s.normalizedSliderPosition)
+                    out["at"] = at
+                    if abs(goal - at) < 0.01 || at == was { break }                                           // it moves in steps
+                    (aim, was) = (min(1, max(0, aim + goal - at)), at)
+                }
             default:
                 let seen = screen(asked ? alert : top, size: top.frame.size, asked: asked, front: front)
                 guard asked, seen["error"] != nil, !alert.exists else { return seen }                        // the question went away meanwhile

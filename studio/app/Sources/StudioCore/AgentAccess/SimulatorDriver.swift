@@ -263,10 +263,11 @@ struct SimulatorDriver {
 
     // ------------------------------------------------------------------ what a person would do
     typealias Pick = (Screen) throws -> UIDrive.El
-    private func at(_ p: CGPoint, _ step: String, _ more: JSON = [:]) throws {
+    @discardableResult
+    private func at(_ p: CGPoint, _ step: String, _ more: JSON = [:]) throws -> JSON {
         var c = more
         c["do"] = J(step); c["x"] = .double(p.x); c["y"] = .double(p.y)
-        try send(c)
+        return try send(c)
     }
 
     func tap(_ pick: Pick) throws -> String {
@@ -292,7 +293,8 @@ struct SimulatorDriver {
         case "AXPickerWheel": try at(e.spot, "wheel", ["text": J(text)])
         case "AXSlider":
             guard let percent = Double(text.replacingOccurrences(of: "%", with: "").trimmed), (0...100).contains(percent) else { throw StudioError.value("a slider takes a number from 0 to 100") }
-            try at(e.spot, "slide", ["to": .double(percent / 100)])
+            let now = try at(e.spot, "slide", ["to": .double(percent / 100)])["at"].optDbl.map { Int(($0 * 100).rounded()) }
+            if let now, abs(Double(now) - percent) >= 1 { return "moved \(e.role) \"\(e.label)\" towards \(text.cut(60)): it is at \(now)% now" }
         default:
             try at(e.spot, "tap")
             do { try send(["do": "type", "text": J(text)]) } catch StudioError.value(Self.noField) {      // on a busy Mac the first tap opens the keyboard, but the field does not get it

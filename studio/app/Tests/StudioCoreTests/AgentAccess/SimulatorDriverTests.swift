@@ -125,6 +125,12 @@ final class SimulatorDriverTests: Base {
         try session(shown(form + [part(33, "Volume", "50%", 1, [20, 420, 360, 30])]))
         XCTAssertEqual(try UIDrive.type("demo", "11 h", id: nil, label: "Hour"), "set AXPickerWheel \"Hour\" to 11 h")
         XCTAssertEqual(try UIDrive.type("demo", "80%", id: nil, label: "Volume"), "set AXSlider \"Volume\" to 80%")
+        let usual = SimulatorDriver.ask                          // it said "set to 80%", and the slider stood at 88
+        for (at, said) in [(0.804, "set AXSlider \"Volume\" to 80%"), (0.88, "moved AXSlider \"Volume\" towards 80%: it is at 88% now")] {
+            SimulatorDriver.ask = { d, c in c["do"].s == "slide" ? ["done": true, "at": .double(at)] : try usual(d, c) }
+            XCTAssertEqual(try UIDrive.type("demo", "80%", id: nil, label: "Volume"), said)
+        }
+        SimulatorDriver.ask = usual
         XCTAssertThrowsError(try UIDrive.type("demo", "loud", id: nil, label: "Volume")) { XCTAssertTrue("\($0)".contains("0 to 100"), "\($0)") }
         XCTAssertEqual(steps.map { $0["do"].s }, ["wheel", "slide"])
         XCTAssertEqual(steps[1]["to"].dbl, 0.8)

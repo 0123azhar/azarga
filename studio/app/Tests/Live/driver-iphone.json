@@ -6,7 +6,7 @@
   {"tool": "app_ui", "args": {"app": "trial", "action": "key", "key": "cmd+a"}, "expect": "pressed", "without": "FAIL"},
   {"tool": "app_ui", "args": {"app": "trial", "action": "type", "text": "Neu"}, "expect": "\"Neu\"", "without": "FAIL"},
   {"tool": "app_ui", "args": {"app": "trial", "action": "key", "key": "return"}, "expect": "sent Neu", "without": "FAIL"},
-  {"tool": "app_ui", "args": {"app": "trial", "action": "type", "label": "Volume", "text": "80%"}, "expect": "Volume is 8", "without": "FAIL"},
+  {"tool": "app_ui", "args": {"app": "trial", "action": "type", "label": "Volume", "text": "80%"}, "expect": "OK: set AXSlider", "without": "FAIL"},
   {"tool": "app_ui", "args": {"app": "trial", "action": "type", "id": 8, "text": "11 h"}, "expect": "Hour is 11", "without": "FAIL"},
   {"tool": "app_ui", "args": {"app": "trial", "action": "scroll", "dy": 30, "label": "11 h"}, "expect": "Hour is 12", "without": "FAIL"},
   {"tool": "app_ui", "args": {"app": "trial", "action": "scroll", "dy": -30, "label": "12 h"}, "expect": "Hour is 11", "without": "FAIL"},
