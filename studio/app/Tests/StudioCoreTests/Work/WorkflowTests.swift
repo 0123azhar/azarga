@@ -176,6 +176,19 @@ final class WorkflowTests: WorkflowBase {
         XCTAssertEqual(rows.map { "\($0["node"].s):\($0["outcome"].s)" }, ["build:rejected", "debug:verified"])
     }
 
+    /// Pilot app #29: after each repair both suites ran twice on the same commit, a minute each time.
+    func testChecksThatPassedOnARepairAreNotRepeatedOnTheSameCode() throws {
+        try DB.kvSet("sim_checks", ["fail", "pass", "unused"])
+        let w = try Projects.enqueue(slug, "fix", "Fix a failing check")
+        let out = try Workflow.run(w)
+        XCTAssertEqual(try DB.kvGet("sim_checks"), ["unused"])
+        XCTAssertTrue(Activity.tail(w).contains("not repeated"), Activity.tail(w))
+        let row = try XCTUnwrap(try DB.q("SELECT result, commit_sha FROM evidence WHERE work_id=? AND kind='simulated' ORDER BY id", w).last)
+        XCTAssertEqual(row["result"].s, "pass")
+        XCTAssertEqual(row["commit_sha"].s, out["candidate_sha"].s, "what passed is proof for the commit of the repair")
+        XCTAssertTrue(out["checked_sha"].isNull, "for one time only: whoever asks for the checks later gets them")
+    }
+
     func testDebugGivesUpWithFailureRecord() throws {
         try DB.kvSet("sim_checks", .array(Array(repeating: "fail", count: 10)))
         let w = try Projects.enqueue(slug, "fix", "Fix crash")
@@ -368,6 +381,15 @@ final class WorkflowTests: WorkflowBase {
         let old = try Schemas.finding.validate(["severity": "P1", "title": "t", "detail": "d", "file": ""])
         XCTAssertEqual(old["kind"].s, "defect")
         XCTAssertFalse(old["explains_report"].truthy)
+    }
+
+    /// Pilot app #29: a re-check wrote "Sound row overlaps: fixed by this diff" among its findings, and the next repair began.
+    func testAFindingThatIsFixedIsNotOpen() throws {
+        let fixed: JSON = ["severity": "P1", "title": "The sound row overlaps", "detail": "gone", "file": "A.swift", "kind": "fixed", "explains_report": true]
+        let r = try fixRun("Editor overlaps", qa: ["verdict": "fail", "findings": [fixed]], debug: ["files_changed": ["A.swift"], "fix_summary": "fixed"])
+        XCTAssertFalse(r.keys.contains("debug:1"), "\(r.keys)")
+        XCTAssertEqual(r.state["qa"]["findings"], [])
+        XCTAssertTrue(Workflow.recheckPrompt(["findings": [fixed]], since: "abc", acc: []).contains("kind: fixed"))
     }
 
     /// A fix whose simulated QA and debug answers are `qa` and `debug`, run once: its model steps in order and its saved run state.

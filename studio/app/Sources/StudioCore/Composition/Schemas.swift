@@ -44,8 +44,8 @@ public enum Schemas {
         Field("root_cause", .str), Field("behavior_evidence", .str, "evidence the requested behavior works, or the exact device/manual check still required"), notes, platformFact])
     public static let finding = Model("Finding", [Field("severity", .lit(["P0", "P1", "P2", "P3"])), Field("title", .str), Field("detail", .str),
         Field("file", .str),
-        Field("kind", .lit(["defect", "proof-gap"]), "defect: the code is wrong or incomplete and a code change would fix it; proof-gap: the code "
-              + "looks right and only evidence a real device or the owner can give is missing", fallback: "defect"),
+        Field("kind", .lit(["defect", "proof-gap", "fixed"]), "defect: the code is wrong or incomplete and a code change would fix it; proof-gap: the code "
+              + "looks right and only evidence a real device or the owner can give is missing; fixed: an earlier finding that is gone now", fallback: "defect"),
         Field("explains_report", .bool, "true when this defect alone could cause the problem the owner reported", fallback: false),
         Field("scope", .lit(["in-scope", "out-of-scope"]), "in-scope: caused by this change, or it blocks an acceptance criterion or the reported "
               + "problem; out-of-scope: anything else (pre-existing or unrelated code, improvements). Out-of-scope findings become follow-up work "

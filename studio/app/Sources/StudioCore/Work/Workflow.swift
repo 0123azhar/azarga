@@ -338,18 +338,27 @@ public enum Workflow {
         return requestedCriteria(w).isEmpty && Factory.mode(p) != .auto ? nil : "qa"
     }
 
+    /// The project's checks, and whether the code was the same all the time: what is saved meanwhile goes into the commit that follows, unchecked.
+    private static func checks(_ wid: Int, _ p: JSON) throws -> (results: JSON, whole: Bool) {
+        let was = Git.state(p["workdir"].s), results = try runChecks(wid, p)
+        return (results, Git.state(p["workdir"].s) == was)
+    }
+
     static func verify(_ s: inout JSON) throws -> String? {
         try stage(s, "verify", "build and test")
         let (w, p) = try ctx(s), wid = s["work_id"].int, before = try lastEvidence(wid)
-        let res = try runChecks(wid, p)
+        let checked = s["checked_sha"].s, same = !checked.isEmpty && checked == Git.state(p["workdir"].s)
+        s["checked_sha"] = .null                                 // for one time: whoever asks for the checks again gets them
+        if same { Activity.append(wid, "✓ the repair's checks passed on exactly this code: not repeated") }
+        let (res, whole) = same ? (s["verify"], true) : try checks(wid, p)
         s["verify"] = res
         if s["debug_round"].int == 0 { Lessons.outcome(wid, passed: res["ok"].truthy) }   // memory learns from the first try
         if res["ok"].truthy {
             if try pending(p, s) {                                   // the owner has corrected it, or a fix that failed before passes now
                 s["candidate_sha"] = J(try commit(p, &s, "verify", s["candidate_route"], "fix: \(w["title"].s)") ?? Git.head(p["workdir"].s))
-                try proves(wid, since: before, s["candidate_sha"].s)
+                if whole { try proves(wid, since: before, s["candidate_sha"].s) }        // else the proof gate checks the commit
             }
-            s["verified_sha"] = J(Git.state(p["workdir"].s))
+            s["verified_sha"] = whole ? J(Git.state(p["workdir"].s)) : .null
             try candidateOutcome(&s, "verified", "checks passed")
             Lessons.confirm(&s, p["slug"].s, "verify")
             return w["payload"]["reviewed"].truthy && s["debug_round"].int == 0 ? nil : "qa"      // only the base branch came in: nothing new to review
@@ -405,7 +414,7 @@ public enum Workflow {
         setCandidateRoute(&s, r)
         // A debug fix is provisional until the complete project suite passes. Keeping it
         // uncommitted lets the next round see the failure and prevents a bad fix landing.
-        let checks = try runChecks(wid, p)
+        let before = try lastEvidence(wid), (checks, whole) = try checks(wid, p)
         if !checks["ok"].truthy {
             try candidateOutcome(&s, "rejected", "repair candidate did not pass checks: " + checks["results"].arr.map { $0["summary"].s.cut(160) }.joined(separator: "; "))
             var repair = s["repair"]; repair["outcome"] = "rejected"; s["repair"] = repair
@@ -417,6 +426,10 @@ public enum Workflow {
             return "verify"
         }
         s["candidate_sha"] = J(try commit(p, &s, "debug", r, "fix: debug round \(rnd) for work \(wid)") ?? Git.head(p["workdir"].s))
+        if whole {
+            try proves(wid, since: before, s["candidate_sha"].s)
+            (s["verify"], s["checked_sha"]) = (checks, J(Git.state(p["workdir"].s)))
+        }
         if !data["root_cause"].s.trimmed.isEmpty { s["latest_cause"] = data["root_cause"] }
         try candidateOutcome(&s, "verified", "repair candidate passed checks")
         var repair = s["repair"]; repair["outcome"] = "verified"; s["repair"] = repair
@@ -507,7 +520,10 @@ public enum Workflow {
         // fix whatever its severity (work 22's P2 "legacy notification never cleared" was the real cause, and was dropped).
         // Out-of-scope findings never fail the item: they are saved as follow-up work that suggest_work offers (work 23's QA
         // round 105 reviewed beyond its diff). A defect that could cause the reported problem is always in scope.
-        let all = data["findings"].arr
+        // A re-check names the earlier findings that are gone, too: they are no open findings (the second repair of work 29 got one to fix).
+        let all = data["findings"].arr.filter { $0["kind"].s != "fixed" }, gone = data["findings"].arr.count - all.count
+        if gone > 0 { Activity.append(wid, "QA: \(gone) earlier finding(s) fixed") }
+        let left = data["verdict"].s == "pass" ? [] : unanswered(data["findings"].arr, pick.recheck ? s["qa"]["findings"].arr + s["qa"]["doubts"].arr : open)
         let outOfScope = all.filter { $0["scope"].s == "out-of-scope" && $0["kind"].s != "proof-gap" && !(fixing && $0["explains_report"].truthy) }
         if !outOfScope.isEmpty {
             try AppState.addFollowUps(p["slug"].s, wid, outOfScope)
@@ -532,9 +548,9 @@ public enum Workflow {
             let missed = Look.missed(data)
             if missed.isEmpty { try AppState.dropFollowUp(p["slug"].s, Look.later(wid)) } else { try AppState.addFollowUps(p["slug"].s, wid, [Look.followUp(wid, missed)]) }
         }
-        let blocking = plain + (gapsOnly ? [] : defects.filter { ["P0", "P1"].contains($0["severity"].s) || (fixing && $0["explains_report"].truthy) }
+        let blocking = plain + left + (gapsOnly ? [] : defects.filter { ["P0", "P1"].contains($0["severity"].s) || (fixing && $0["explains_report"].truthy) }
             + accFindings.filter { f in !accGaps.contains(f) })
-        let passed = (data["verdict"].s == "pass" || (defects.isEmpty && (!all.isEmpty || awaitingObservation))) && blocking.isEmpty
+        let passed = (data["verdict"].s == "pass" || (defects.isEmpty && (!all.isEmpty || gone > 0 || awaitingObservation))) && blocking.isEmpty
         let titles = { (f: [JSON]) in Set(f.map { Verification.norm($0["title"].s) }) }
         let repeated = !passed && s["qa"]["passed"] == .bool(false) && s["qa"]["commit"].s != candidate && !blocking.isEmpty
             && titles(blocking) == titles(s["qa"]["findings"].arr)
@@ -628,7 +644,7 @@ public enum Workflow {
             for it in ledger["items"].arr where it["why"]["real-device"].s == "QA" {     // QA saw a hardware need the rules missed: weak label
                 Learn.label(it["criterion"].s, device: true, owner: it["why"]["owner"].s == "QA", weight: 0.5, source: "qa")
             }
-            Lessons.confirm(&s, p["slug"].s, "proof", proof: firstNonEmpty(s["device_run"]["summary"].s, "owner check"))
+            Lessons.confirm(&s, p["slug"].s, "proof", proof: firstNonEmpty(s["device_run"]["summary"].s, Lessons.byOwner))
             Lessons.repeatCase(s, w, p["slug"].s)
             s["proof_failure"] = .null
             s["verification"] = ["status": "passed", "commit": J(candidate)]
@@ -822,6 +838,7 @@ public enum Workflow {
         st["blocked"] = .null
         st["answered"] = true
         st["debug_changed"] = .null
+        st["checked_sha"] = .null
         if st["device_run"]["result"].s != "pass" { st["device_run"] = .null }   // a blocked or missing device run is tried again
         st["qa_fix_round"] = .null                               // a fresh start: QA findings that remain get fix rounds again
         st["qa_runs"] = .null                                   // and QA its round cap
@@ -847,7 +864,7 @@ public enum Workflow {
         try DB.x("UPDATE steps SET key=key||'.'||id, state=CASE state WHEN 'done' THEN state ELSE 'cancelled' END WHERE work_id=? AND state IN ('done','running','paused')", workId)
         let request = key == "release" ? [] : ["gate_approval", "approval"]        // the owner was asked about the earlier result
         if !request.isEmpty { try Approvals.withdraw(workId, "an earlier step runs again") }
-        for old in ["blocked", "debug_changed", "qa_runs"] + request { st[old] = .null }
+        for old in ["blocked", "debug_changed", "checked_sha", "qa_runs"] + request { st[old] = .null }
         if !["verify", "debug"].contains(key), !verdictStands(st, from: key) { st["qa"]["commit"] = .null }      // the same code after those two: its verdict stands
         if ["qa", "acceptance_gate", "device", "audit"].contains(key) { st["reopened"] = true }
         if st["device_run"]["result"].s != "pass" { st["device_run"] = .null }
@@ -862,75 +879,6 @@ public enum Workflow {
         }
         if asked { st["answered"] = true; st["qa_fix_round"] = .null; st["debug_round"] = .int(st["debug_round"].int + 1) }
         try save(workId, start, st)
-    }
-
-    /// Record the owner's quick-check answers for the candidate: one owner-observed evidence row per check. `failed` names the
-    /// checks (ids like AC2) that still fail; empty means every check took `passed`. All passing rechecks only the zero-token proof
-    /// gate; any failure returns the same work item to the bounded debug loop with the observation, preserving its history.
-    /// What the owner can answer for a stopped run, whatever stopped it (proof gate, token budget, a failure): the candidate
-    /// and the quick checks of every criterion still missing owner or real-device evidence. nil = nothing a person can add.
-    public static func ownerPending(_ workId: Int) throws -> JSON? {
-        guard let w = try DB.work(workId), let row = try DB.one("SELECT state FROM wf WHERE work_id=?", workId),
-              let st = JSON.parse(row["state"].s) else { return nil }
-        if st["blocked"].s.hasPrefix("verification needed:") {
-            return ["candidate": st["verification"]["commit"], "checks": st["verification"]["checks"], "ids": st["verification"]["ids"], "notes": st["verification"]["notes"], "gate": true]
-        }
-        let candidate = firstNonEmpty(st["candidate_sha"].s, st["proof"]["commit"].s, st["verification"]["commit"].s)
-        guard !candidate.isEmpty else { return nil }              // nothing built yet: there is nothing to test on a device
-        let ledger = try Proof.ledger(w, criteria: acceptance(st, w), report: st["qa"], candidate: candidate, extraOwner: Set(st["audit_owner"].strings))
-        let checks = Proof.quickChecks(ledger)
-        guard !checks.isEmpty else { return nil }
-        return ["candidate": J(candidate), "checks": J(checks.map { $0["check"].s }), "ids": J(checks.map { $0["id"].s }), "notes": J(checks.map { $0["how"].s }), "gate": false]
-    }
-
-    public static func ownerVerification(_ workId: Int, passed: Bool, failed: [String] = [], note: String = "", actor: String) throws {
-        guard let w = try DB.work(workId), let row = try DB.one("SELECT next, state FROM wf WHERE work_id=?", workId),
-              var st = JSON.parse(row["state"].s), let pend = try ownerPending(workId) else {
-            throw StudioError.value("work #\(workId) has no criterion waiting for owner or physical-device evidence")
-        }
-        let candidate = pend["candidate"].s
-        let checks = pend["checks"].strings, ids = pend["ids"].strings
-        let failing = Set(failed.map { $0.uppercased() })
-        if !failing.isSubset(of: ids) { throw StudioError.value("work #\(workId) has no check named \(failing.subtracting(ids).sorted().joined(separator: ", "))") }
-        let extra = note.trimmed.isEmpty ? "" : " (owner: \(note.trimmed.cut(300)))"
-        var bad: [String] = []
-        if !ids.isEmpty, ids.count == checks.count {
-            for (cid, check) in zip(ids, checks) {
-                let ok = failing.isEmpty ? passed : !failing.contains(cid)
-                if !ok { bad.append("[\(cid)] \(check)") }
-                _ = try Verification.recordOwner(w, candidate: candidate, passed: ok, detail: ok ? "" : "owner reports this check still fails: \(check)\(extra)",
-                                                 checks: [check], checkId: cid)
-                if !ok { Learn.label(check, device: true, owner: true, weight: 1, source: "owner") }
-            }
-        } else {                                                 // a run saved before checks had ids: one answer for all of them
-            if !passed { bad = checks.isEmpty ? ["the reported behavior"] : checks }
-            _ = try Verification.recordOwner(w, candidate: candidate, passed: passed,
-                                             detail: passed ? "" : "owner reports this check still fails: " + bad.joined(separator: "; ") + extra, checks: checks)
-        }
-        let observation = "owner reports this check still fails: " + bad.joined(separator: "; ") + extra
-        st["blocked"] = .null
-        st["answered"] = true
-        st["verification"]["commit"] = J(candidate)
-        st["verification"]["status"] = J(bad.isEmpty ? "owner-passed" : "owner-failed")
-        if bad.isEmpty {
-            // Owner evidence that completes the proof closes the work at the zero-token gate: no device run or model audit again.
-            let ledger = try Proof.ledger(w, criteria: acceptance(st, w), report: st["qa"], candidate: candidate, extraOwner: Set(st["audit_owner"].strings))
-            if ledger["proven"].truthy { st["owner_proven"] = J(candidate) }
-            let resume = row["next"].s
-            try save(workId, ledger["proven"].truthy || pend["gate"].truthy || resume.isEmpty ? "acceptance_gate" : resume, st)
-        } else {
-            let finding: JSON = ["severity": "P1", "title": "Physical-device acceptance failed", "detail": J(observation), "file": ""]
-            st["qa"]["doubts"] = .array(doubts(st))               // this answer is about something else
-            st["qa"]["passed"] = false
-            st["qa"]["findings"] = [finding]
-            st["verify"] = ["ok": false, "results": [finding]]
-            st["qa_fix_round"] = .int(st["qa_fix_round"].int + 1)
-            st["debug_changed"] = .null
-            st["proof_failure"] = "owner"
-            try save(workId, "debug", st)
-        }
-        try DB.workSet(workId, ["state": "queued", "not_before": 0, "blocker": "", "next_action": "", "attempts": 0])
-        try DB.audit("work.owner_verification", actor: actor, project: w["project"].s, work: workId, ["result": J(passed ? "pass" : "fail"), "commit": J(candidate)])
     }
 
     /// Run or resume one work item to completion and return its final state. A finished step is never run again: after a crash

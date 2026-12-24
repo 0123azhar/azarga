@@ -17,6 +17,50 @@ final class ReviewTests: WorkflowBase {
         XCTAssertTrue(Workflow.recheckPrompt(["findings": [], "doubts": [lost]], since: "abc123", acc: []).contains("- P0 Deletes all data"))
     }
 
+    /// What is still open has to come back as what it was: a minor defect that explains the report blocks only by that mark.
+    func testARecheckHearsWhatEachFindingWas() {
+        let minor: JSON = ["severity": "P2", "title": "Old alarm stays", "file": "A.swift", "kind": "defect", "explains_report": true]
+        let gap: JSON = ["severity": "P1", "title": "Not seen on a phone", "file": "", "kind": "proof-gap"]
+        let text = Workflow.recheckPrompt(["findings": [minor, gap]], since: "abc123", acc: [])
+        XCTAssertTrue(text.contains("- P2 Old alarm stays (A.swift) [defect, explains_report]") && text.contains("- P1 Not seen on a phone [proof-gap]"), text)
+        XCTAssertTrue(text.contains("proof-gap when the repair looks right and only a device or the owner can confirm it"), text)
+        let many = Workflow.recheckPrompt(["findings": .array((1...12).map { ["severity": "P1", "title": J("Finding \($0).")] })], since: "abc123", acc: [])
+        XCTAssertTrue(many.contains("Finding 12."), "it answers for each of them")
+    }
+
+    /// The re-check fails the change, but its report names only one of two earlier findings, as fixed. That is no pass.
+    func testAFailedRecheckPassesOnlyWhenEveryEarlierFindingIsGone() throws {
+        func gone(_ t: String) -> JSON { ["severity": "P1", "title": J(t), "detail": "d", "file": "App/A.swift", "kind": "fixed"] }
+        for (fixed, passes) in [([gone("Deletes all data")], false), ([gone("Deletes all data"), gone("Never rings")], true)] {
+            let data: JSON = ["qa": ["verdict": "fail", "findings": .array(fixed)], "debug": ["files_changed": [], "fix_summary": ""]]
+            try DB.kvSet("sim", ["claude": ["used_pct": 10], "codex": ["used_pct": 30]])
+            let w = try Projects.enqueue(slug, "feature", "Night mode \(passes)")
+            var st = try Workflow.run(w)
+            st["debug_round"] = 1                                 // after a repair: a new review, not the answer of the last one
+            st["qa"]["passed"] = false
+            st["qa"]["findings"] = [lost, ["severity": "P1", "title": "Never rings", "detail": "d", "file": "App/A.swift"]]
+            try Files.write(Files.join(p["workdir"].s, "App/A\(passes).swift"), "// repaired\n")
+            _ = try Git.commit(p["workdir"].s, "fix: both", trailers: [])
+            st["candidate_sha"] = J(Git.head(p["workdir"].s))
+            try DB.kvSet("sim", ["claude": ["used_pct": 10, "data": data], "codex": ["used_pct": 30, "data": data]])
+            try Workflow.save(w, "qa", st)
+            let out = try? Workflow.run(w)
+            XCTAssertEqual(out?["qa"]["passed"].truthy ?? false, passes, Activity.tail(w))
+        }
+    }
+
+    func testAnEarlierFindingThatAFailedReviewLeavesOutIsStillOpen() {
+        func f(_ title: String, _ kind: String = "defect") -> JSON { ["severity": "P1", "title": J(title), "kind": J(kind)] }
+        let long = String(repeating: "The snooze button hides the time ", count: 8), was = [f(long), f("Never rings")]
+        func open(_ now: [JSON]) -> [String] { Workflow.unanswered(now, was).map { $0["title"].s } }
+        XCTAssertEqual(open([f(long.cut(160), "fixed")]), ["Never rings"], "it copies the title as far as it was shown")
+        XCTAssertEqual(open([f("never  RINGS", "proof-gap")]), [long], "an answer that only a device can confirm is one, too")
+        XCTAssertEqual(open([f(long.cut(160), "fixed"), f("Never rings")]), [])
+        XCTAssertEqual(open([f("Snooze is gone", "fixed"), f("The ringing is back", "fixed")]), [], "two answers in other words")
+        XCTAssertEqual(open([f("Something new")]), []); XCTAssertEqual(open([]), [])
+        XCTAssertEqual(Workflow.unanswered([f("x", "fixed")], []), [])
+    }
+
     /// Findings of the checks and of the proof gate are none of a review: those run again.
     func testOnlyAReviewLeavesDoubts() {
         XCTAssertEqual(Workflow.doubts(["qa": ["passed": false, "findings": [lost], "doubts": [lost]]]).count, 1)

@@ -278,6 +278,12 @@ struct WorkRow: View {
                 }
                 .disabled(store.busy.contains(key) || store.held.waits(id))
             }
+            if w["confirmed"].truthy {
+                Button { store.act(key: key) { AppState.updateWork(id, action: "ask-again") } } label: { Label("Ask me again", systemImage: "arrow.uturn.backward") }
+                    .accessibilityLabel("Ask me again about #\(id)")
+                    .buttonStyle(.borderless).disabled(store.busy.contains(key))
+                    .help("You answered that it works. If that was a mistake, take it back here: the answer counts no longer, and the studio asks you again")
+            }
         }
         .padding(.leading, 48)
         if !w["run_provider"].s.isEmpty {

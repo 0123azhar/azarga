@@ -246,13 +246,31 @@ final class OwnerStopsTests: WorkflowBase {
             if !during { try commit() }
             try Scheduler(maxParallel: 1).drain()
             try assertThrough(w, what)
-            XCTAssertEqual(checks(), debug ? 4 : during ? 1 : 2, what)
+            XCTAssertEqual(checks(), debug ? 3 : during ? 1 : 2, what)                  // a repair that passed them is not checked twice
             XCTAssertEqual(try DB.q("SELECT 1 FROM steps WHERE work_id=? AND node IN ('quick_fix','build')", w).count, 1, what)
             XCTAssertEqual(commits(of: path).first, "owner: \(what)")
             XCTAssertEqual(file("NOTES.md"), "an hour of writing\n", what)
             XCTAssertEqual(Git.run(repo, "for-each-ref", "refs/studio-taken"), "", what)
             let st = try state(w)
             XCTAssertTrue(Git.differ(repo, st["base"].s, st["candidate_sha"].s).contains(path), "\(what): \(Activity.tail(w))")
+        }
+    }
+
+    // The checks of a repair ran for a minute, and the owner saved a file meanwhile. The repair's commit took that in, and it counted as checked.
+    func testWhatIsSavedWhileARepairIsCheckedIsCheckedToo() throws {
+        for edits in [false, true] {
+            newChecks()
+            try slowChecks(passes: "[ $i -gt 1 ]"); try Files.write(at("go.1"), "")
+            let w = try smallFix(["pipeline": "full"])
+            try whileRunning(w) {
+                try check(2)
+                if edits { try write("docs/sim/debug.md", "by the owner\n") }
+            }
+            try openChecks()
+            try Scheduler(maxParallel: 1).drain()
+            XCTAssertEqual(checks(), edits ? 3 : 2, Activity.tail(w))
+            let st = try state(w)
+            XCTAssertEqual(st["verified_sha"].s, st["candidate_sha"].s)
         }
     }
 

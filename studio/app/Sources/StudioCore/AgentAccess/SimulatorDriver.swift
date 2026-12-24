@@ -206,7 +206,7 @@ struct SimulatorDriver {
     /// The text and the picture in a button say what its label says, and are left out. So are the keys of the keyboard, but not what an app
     /// or iOS shows above them.
     static func screen(_ r: JSON) -> Screen {
-        var s = Screen(size: CGSize(width: r["w"].dbl, height: r["h"].dbl)), inside: Int?, row: (depth: Int, at: Int)?, picker: (depth: Int, label: String)?
+        var s = Screen(size: CGSize(width: r["w"].dbl, height: r["h"].dbl)), inside: Int?, button: (depth: Int, frame: CGRect)?, row: (depth: Int, at: Int)?, picker: (depth: Int, label: String)?
         if r["asked"].truthy { s.note = "a question of the system covers the app: answer it first" }
         else if !r["front"].truthy { s.note = "the app is in the background: this is what the screen shows instead" }
         let all = r["elements"].arr, whole = CGRect(origin: .zero, size: s.size), keyboard = keyboard(all, whole)
@@ -214,6 +214,7 @@ struct SimulatorDriver {
         for (i, e) in all.enumerated() {
             let depth = e["d"].int, type = e["t"].int, role = roles[type] ?? (holders.contains(type) || e["l"].s.trimmed.isEmpty ? "" : "AXGroup"), value = e["v"].s
             if let d = inside, depth <= d { inside = nil }
+            if let d = button?.depth, depth <= d { button = nil }
             if let d = row?.depth, depth <= d { row = nil }
             if let d = picker?.depth, depth <= d { picker = nil }
             let label = firstNonEmpty(e["l"].s.trimmed, e["p"].s, e["i"].s, type == 39 ? picker?.label ?? "" : "")
@@ -222,6 +223,11 @@ struct SimulatorDriver {
             let f = frame(e).intersection(whole), middle = CGPoint(x: f.midX, y: f.midY), ofKeyboard = keyboard?.parts.contains(i) ?? false
             let seen = !f.isNull && f.width >= 1 && f.height >= 1 && (ofKeyboard || !s.keyboard.contains(middle)), use = usable.contains(role)
             if ofKeyboard, !seen || !use || label.isEmpty || middle.y >= keyboard?.keys.minY ?? 0 { continue }
+            if role == "AXButton" {                                                    // a menu is a named button around one without a name: VoiceOver reads one
+                let own = frame(e)
+                if label.isEmpty, let b = button?.frame, own.midX > b.minX + b.width / 4, own.midX < b.maxX - b.width / 4, own.width > b.width / 2 { continue }
+                if !label.isEmpty, button == nil { button = (depth, own) }
+            }
             if role == "AXSwitch", label.isEmpty, let row {                            // the switch at the end of a row: the middle of the row does nothing
                 if seen { s.els[row.at].touch = middle }
                 continue
@@ -302,7 +308,8 @@ struct SimulatorDriver {
             let d = Self.drag(left, from, s)
             guard d.start != d.end else { throw StudioError.value("nothing on screen") }
             let way = d.start - d.end
-            try at(CGPoint(x: d.x, y: d.start), "drag", ["to": .double(d.end - (way > 0 ? 10 : -10))])                   // iOS takes the first 10 points for a tap
+            // iOS takes the first 10 points for a tap. From 400 points a second on a list glides further, and a wheel on a busy Mac from less.
+            try at(CGPoint(x: d.x, y: d.start), "drag", ["to": .double(d.end - (way > 0 ? 10 : -10)), "speed": .int(from?.role == "AXPickerWheel" ? 100 : 250)])
             left -= way
         }
         return "scrolled \(Int(want))" + (CGFloat(dy) == want ? "" : " (at most 10000 points per call)")
@@ -311,11 +318,12 @@ struct SimulatorDriver {
     /// One drag of at most `left` points. It does not begin on a wheel or a slider, which would turn instead, unless that is what to scroll.
     static func drag(_ left: CGFloat, _ from: UIDrive.El?, _ s: Screen) -> (x: CGFloat, start: CGFloat, end: CGFloat) {
         let turns: Set = ["AXPickerWheel", "AXSlider"]
-        if let w = from, w.role == "AXPickerWheel" {
-            let step = max(-w.frame.height * 0.4, min(w.frame.height * 0.4, left))
-            return (w.frame.midX, w.frame.midY + step / 2, w.frame.midY - step / 2)
-        }
         let free = s.keyboard.isNull ? s.size.height : s.keyboard.minY, step = max(-free / 2, min(free / 2, left)), x = from?.frame.midX ?? s.size.width / 2
+        if let w = from, w.role == "AXPickerWheel" {                                   // it follows the finger beyond its edge, and stops at a row after each drag
+            let edge = min(8, w.frame.height / 4), top = max(w.frame.minY + edge, 0), end = min(w.frame.maxY - edge, s.size.height)
+            let y = step > 0 ? min(end, max(w.frame.midY, step + 11)) : max(top, min(w.frame.midY, s.size.height + step - 11))
+            return (x, y, y - (step > 0 ? max(0, min(step, y - 11)) : min(0, max(step, y - s.size.height + 11))))
+        }
         let low = free * 0.2 + max(step, 0), high = free * 0.85 + min(step, 0), wish = min(max(from?.frame.midY ?? free / 2, low), high)
         let places = [wish] + stride(from: low, through: high, by: 10)
         func turning(_ x: CGFloat, _ y: CGFloat) -> Bool { s.els.contains { turns.contains($0.role) && $0.frame.insetBy(dx: -4, dy: -4).contains(CGPoint(x: x, y: y)) } }
