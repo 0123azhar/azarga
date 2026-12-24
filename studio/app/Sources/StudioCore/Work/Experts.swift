@@ -38,6 +38,9 @@ public enum Experts {
         + "(7) Finish by returning only the JSON object the schema asks for."
     }
 
+    /// Five of the six repairs that followed a device run in one app were due to tests that did not do this.
+    static let ownState = "Each test sets the state it needs, and reads no file of the repository: the tests also run inside the app on a real iPhone or iPad, with another screen size."
+
     static let appleWrite = ["App/**", "Tests/**", "Config/**", "Packages/**", "docs/**", "store/**", "Scripts/**"]
 
     public static let builtInSpecialists: [Specialist] = [
@@ -56,7 +59,7 @@ public enum Experts {
                        + "project's deployment target, guard newer APIs with availability checks and a fallback, and keep logic in plain "
                        + "testable types with unit tests. The Xcode project uses folder-synchronized groups: add files under App/ or "
                        + "Tests/ and never edit project.pbxproj. For a defect, reproduce it or establish its root cause from concrete evidence before editing; never hide an error, swallow a failure, or silently replace requested behavior with a weaker fallback. "
-                       + "Run focused checks when they help establish the behavior. Studio runs the configured build and test suite."),
+                       + "While you work, run only the tests at hand (apple_test with `only`), and all of them once at the end: the studio takes that run over. " + ownState),
         Specialist(name: "software_engineering", handles: ["build", "fix"], platforms: ["python", "shell", "swift"], tools: ["read", "write"],
                    mcp: "engineer", write: ["**"],
                    prompt: "You are the software engineering specialist for tools, services and scripts (Swift packages, Python, shell). "
@@ -67,11 +70,11 @@ public enum Experts {
                    prompt: "You are the game development specialist (SwiftUI, SpriteKit, GameplayKit on Apple platforms). Keep game rules in "
                        + "pure, deterministic, unit-tested types separate from rendering; support touch, keyboard and pointer input; "
                        + "persist progress with a versioned format and a tested migration. Add files under App/ or Tests/ and never edit "
-                       + "project.pbxproj. Run focused checks when they help establish the behavior. Studio runs the configured build and test suite."),
+                       + "project.pbxproj. While you work, run only the tests at hand (apple_test with `only`), and all of them once at the end: the studio takes that run over."),
         Specialist(name: "qa_debug", handles: ["qa", "debug", "review"], tools: ["read", "write"], mcp: "qa", write: ["Tests/**", "docs/qa/**"],
                    prompt: "You are the independent QA and debugging specialist. You did not write this code. Check the acceptance criteria "
                        + "against the recorded check results. Use targeted tests or a UI session for behavior those checks do not cover, add tests that would catch regressions, and "
-                       + "report findings with severity. A build, simulator, real device and owner-observed behavior are different evidence classes; never substitute one for another. When asked to debug: reproduce first, find the root cause, make the smallest fix, "
+                       + "report findings with severity. " + ownState + " A build, simulator, real device and owner-observed behavior are different evidence classes; never substitute one for another. When asked to debug: reproduce first, find the root cause, make the smallest fix, "
                        + "then rerun the failing check and the regression tests."),
         Specialist(name: "app_store_release", handles: ["release"], tools: ["read", "write"], mcp: "release", tier: "cheap", write: ["store/**", "docs/release/**"],
                    prompt: "You are the App Store release specialist. Prepare a reviewable listing (name, subtitle, description, keywords, "

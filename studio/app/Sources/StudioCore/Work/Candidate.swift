@@ -82,11 +82,15 @@ extension Workflow {
     /// Deterministic verification: build and test on every target platform. `workflow.checks = sim` reads kv `sim_checks`.
     /// It takes minutes: when the owner stops the work meanwhile, no further check starts, and nothing is committed or undone on the results.
     public static func runChecks(_ workId: Int, _ p: JSON) throws -> JSON {
+        let before = try lastEvidence(workId)
+        defer {                                                              // what `Proof.ledger` takes as one
+            _ = try? DB.x("UPDATE evidence SET detail=json_set(CASE WHEN json_valid(detail) THEN detail ELSE '{}' END, '$.round', ?) WHERE work_id=? AND id>?", randomHex(6), workId, before)
+        }
         let results = try check(workId, p) { if let why = try Experts.halted(workId).why { throw why } }
         try Experts.goOn(workId)
         return results
     }
-    private static func check(_ workId: Int, _ p: JSON, _ before: () throws -> Void) throws -> JSON {
+    private static func check(_ workId: Int, _ p: JSON, _ before: @escaping () throws -> Void) throws -> JSON {
         if Config.get("workflow.checks").s == "sim" {
             var seq = try DB.kvGet("sim_checks").arr
             let res = seq.isEmpty ? "pass" : seq.removeFirst().s
@@ -100,7 +104,11 @@ extension Workflow {
             let results = try Checks.run(p, workId, before: before)
             return ["ok": .bool(results.allSatisfy { $0["result"].s == "pass" }), "results": .array(results)]
         }
-        let results = try checkTargets(p).map { try before(); return try runTarget(p["slug"].s, workId, $0) }
+        let targets = checkTargets(p), one = { (i: Int) in Result { try before(); return try runTarget(p["slug"].s, workId, targets[i]) } }
+        // The runs of one platform share a folder of products, so they go one after the other. A check in the simulator can become a compile for iOS.
+        let platforms = Dictionary(grouping: targets.indices) { targets[$0].0.hasPrefix("ios") ? "ios" : targets[$0].0 }.values
+        let done = ProcessInfo.processInfo.physicalMemory < TestRuns.roomy ? targets.indices.map { ($0, one($0)) } : together(platforms.map { list in { list.map { ($0, one($0)) } } }).flatMap { $0 }
+        let results = try done.sorted { $0.0 < $1.0 }.map { try $0.1.get() }
         if let blk = results.first(where: { $0["result"].s == "blocked" }) { throw StudioError.blocked(blk["blocker"].s) }
         return ["ok": .bool(results.allSatisfy { $0["result"].s == "pass" }),
                 "results": .array(results.map { ["target": $0["target"], "result": $0["result"], "summary": $0["summary"], "errors": $0["errors"]] })]

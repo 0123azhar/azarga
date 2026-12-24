@@ -115,7 +115,8 @@ public enum DeviceRun {
         Activity.append(wid, "📱 \(action == "test" ? "testing" : "building") on \(d["name"].s) (\(d["model"].s))")
         var b = try Apple.xcode(slug, wid, "ios-device", action, device: d)
         var ids = [b["evidence_id"].int]
-        if action == "test", b["summary"].s == "no tests ran" {          // a project without device-capable tests: build only
+        if b["build_only"].truthy { Activity.append(wid, "📱 " + b["summary"].s) }
+        if action == "test", b["build_only"].truthy || b["summary"].s == "no tests ran" {          // or a project without device-capable tests: build only
             action = "build"
             b = try Apple.xcode(slug, wid, "ios-device", action, device: d)
             ids.append(b["evidence_id"].int)
@@ -140,6 +141,7 @@ public enum DeviceRun {
         let slug = p["slug"].s, app = Apple.appPath(slug, "ios-device"), udid = d["udid"].s, name = d["name"].s
         guard !app.isEmpty else { return ["result": "fail", "summary": "no device build to install", "device": J(name), "evidence": J(prior)] }
         let bundle = Apple.bundleId(app, p)
+        if let left = DeviceData.resume(udid, bundle) { return ["result": "blocked", "blocker": J(left), "summary": J(left), "device": J(name), "evidence": J(prior)] }
         let exe = firstNonEmpty(plistValue(Files.join(app, "Info.plist"), "CFBundleExecutable"), ((app as NSString).lastPathComponent as NSString).deletingPathExtension)
         let art = Config.artifacts(slug, wid), stamp = fmtTime(now(), "HHmmss"), log = Files.join(art, "device-run-\(stamp).log")
         let tc = try Apple.toolchain(), target = "\(d["type"].s) (\(d["model"].s))"
@@ -232,12 +234,11 @@ public enum DeviceRun {
     static func mac(_ p: JSON, _ wid: Int) throws -> JSON {
         let slug = p["slug"].s
         var ids: [Int] = []
-        if Apple.appPath(slug, "macos").isEmpty {
-            let b = try Apple.xcode(slug, wid, "macos", "build")
-            ids.append(b["evidence_id"].int)
-            if b["result"].s != "pass" { return ["result": J(b["result"].s == "blocked" ? "blocked" : "fail"), "blocker": b["blocker"], "device": "this Mac",
-                                                 "summary": J("macOS build: \(b["summary"].s.cut(400))"), "errors": b["errors"], "evidence": J(ids)] }
-        }
+        // Always: when the tests were taken over from an agent (`TestRuns`), what lies there can be from a state that it only tried.
+        let b = try Apple.xcode(slug, wid, "macos", "build")
+        ids.append(b["evidence_id"].int)
+        if b["result"].s != "pass" { return ["result": J(b["result"].s == "blocked" ? "blocked" : "fail"), "blocker": b["blocker"], "device": "this Mac",
+                                             "summary": J("macOS build: \(b["summary"].s.cut(400))"), "errors": b["errors"], "evidence": J(ids)] }
         let exe = Apple.macExecutable(Apple.appPath(slug, "macos"))
         guard !exe.isEmpty else { return ["result": "fail", "summary": "no macOS build to launch", "device": "this Mac", "evidence": J(ids)] }
         let art = Config.artifacts(slug, wid), log = Files.join(art, "mac-run-\(fmtTime(now(), "HHmmss")).log")

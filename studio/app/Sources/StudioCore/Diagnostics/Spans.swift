@@ -33,6 +33,11 @@ extension Spans {
     /// The open root span of a work item, created on first run; a resumed run reuses it.
     static func workRoot(_ workId: Int, _ project: String, _ title: String) -> Int { Wiring.tracer.root(run: workId, scope: project, name: title) }
 
+    /// The next run of the item is a new one, and takes over no check of this one (`TestRuns.known`).
+    static func endRun(_ workId: Int) {
+        for open in (try? DB.q("SELECT id FROM spans WHERE work_id=? AND kind='work' AND ended IS NULL", workId)) ?? [] { close(open["id"].int, ok: true) }
+    }
+
     /// Record tool calls reported by a provider stream as children of an agent span.
     static func tools(_ calls: [JSON], parent: Int, work: Int?, project: String?, provider: String) {
         Wiring.tracer.tools(calls, parent: parent, SpanAttributes(run: work, scope: project, provider: provider))
@@ -74,6 +79,17 @@ extension Spans {
     }
 
     /// One line for progress lists: "1.27M fresh · qa 610k ×17, debug 320k ×10, build 70k · $4.20 reported".
+    /// Where the time of an item went: the agents without the tests they ran, all test runs and checks, and the waiting in between.
+    static func timeLine(_ workId: Int) -> String {
+        guard let r = try? DB.one("""
+            SELECT SUM(CASE WHEN kind='work' THEN dur_s END) all_s, SUM(CASE WHEN kind='step' THEN dur_s END) steps, SUM(CASE WHEN kind='agent' THEN dur_s END) agents,
+              SUM(CASE WHEN kind='step' AND name IN ('verify','device') THEN dur_s END) checks, SUM(CASE WHEN kind='tool' AND instr(name, 'apple_') > 0 THEN dur_s END) tests
+            FROM spans WHERE work_id=? AND ended IS NOT NULL
+            """, workId) else { return "" }
+        let parts = [("agents", r["agents"].dbl - r["tests"].dbl), ("tests", r["tests"].dbl + r["checks"].dbl), ("waiting", r["all_s"].dbl - r["steps"].dbl)]
+        return parts.map { ($0.0, Int(($0.1 / 60).rounded())) }.filter { $0.1 > 0 }.map { "\($0.0) \($0.1) min" }.joined(separator: ", ")
+    }
+
     public static func costLine(_ workId: Int) -> String {
         let c = workCost(workId), t = c["total"]
         guard t["runs"].int > 0 else { return "" }
@@ -122,7 +138,12 @@ extension Spans {
                                     "input": J(a.input), "cached": J(a.cached), "output": J(a.output),
                                     "cost_usd": J((a.cost * 10000).rounded() / 10000), "avg_s": J(a.runs > 0 ? (a.dur / Double(a.runs)).rounded() : 0)] }
         let stepRuns = steps.values.reduce(0) { $0 + $1.runs }, stepFails = steps.values.reduce(0) { $0 + $1.fails }
-        return ["days": J(days), "works": J(Set(rows.map { $0["work_id"].int }).count), "step_runs": J(stepRuns),
+        // How long an item takes, and how much of that the tests are: what a change of the workflow has to be measured by.
+        let per = try DB.q("SELECT SUM(dur_s) s FROM spans WHERE started>=? AND kind='step' AND (? IS NULL OR project=?) GROUP BY work_id HAVING s>0 ORDER BY s", since, project, project).map { $0["s"].dbl }
+        let tests = try DB.one("SELECT SUM(dur_s) s FROM spans WHERE started>=? AND (? IS NULL OR project=?) AND (kind='tool' AND instr(name,'apple_')>0 OR kind='step' AND name IN ('verify','device'))", since, project, project)?["s"].dbl ?? 0
+        let all = per.reduce(0, +)
+        return ["item_min": J(per.isEmpty ? 0 : (per[per.count / 2] / 6).rounded() / 10), "tests_pct": J(all > 0 ? (tests / all * 100).rounded() : 0),
+                "days": J(days), "works": J(Set(rows.map { $0["work_id"].int }).count), "step_runs": J(stepRuns),
                 "failure_rate": J(stepRuns > 0 ? (Double(stepFails) / Double(stepRuns) * 1000).rounded() / 10 : 0),
                 "retries": J(steps.values.reduce(0) { $0 + $1.retries }), "provider_switches": J(switches), "call_retries": J(callRetries),
                 "agent_calls": J(agentCalls), "agent_failures": J(agentFails),

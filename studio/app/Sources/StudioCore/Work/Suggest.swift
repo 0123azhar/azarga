@@ -80,7 +80,7 @@ extension AppState {
         }
         if checks > 0, f.phase != "stabilizing", f.built { parts.append("\(pass) of \(checks) checks pass") }
         if !f.open.isEmpty { parts.append("\(f.open.count) open work item\(f.open.count == 1 ? "" : "s")") }
-        let attention = f.needsOwner.prefix(3).map { "#\($0["id"].int) “\($0["title"].s.cut(60))” is \(stateWords[$0["state"].s] ?? $0["state"].s)" }
+        let attention = f.needsOwner.prefix(3).map { "#\($0["id"].int) “\($0["title"].s.cut(60))” is \(words($0))" }
         let label = f.phase == "live" && !f.uploaded ? "Release prepared" : phaseLabels[f.phase] ?? f.phase
         return ["phase": J(f.phase), "label": J(label), "os": J(f.family), "uploaded": .bool(f.uploaded),
                 "summary": J("\(label): " + parts.joined(separator: ", ") + "."), "attention": J(Array(attention))]

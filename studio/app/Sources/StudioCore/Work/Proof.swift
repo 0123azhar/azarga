@@ -111,7 +111,10 @@ public enum Proof {
         // A later compile can coexist with completed suites for this candidate. Keep each target's latest test result.
         var seenTests = Set<[String]>()
         let tests = checks.filter { $0["check_name"].s == "test" && seenTests.insert([$0["kind"].s, $0["target"].s]).inserted }
-        let checksPass = checks.first?["result"].s == "pass" && tests.allSatisfy { $0["result"].s == "pass" }
+        // The studio's checks run side by side, so the last one to end says nothing about the others: every one of the last round has to pass.
+        let rounds = checks.map { (JSON.parse($0["detail"].str) ?? [:])["round"].s }, last = rounds.first { !$0.isEmpty }
+        let round = zip(checks, rounds).filter { last != nil && $0.1 == last }.map(\.0)
+        let checksPass = checks.first?["result"].s == "pass" && (tests + round).allSatisfy { $0["result"].s == "pass" }
         let citations = tests.isEmpty ? Array(checks.prefix(1)) : tests
         var hw: [String: JSON] = [:], probes: [String: JSON] = [:], owner: [JSON] = []
         for r in rows {                                          // newest first: keep the newest result per check

@@ -159,6 +159,20 @@ extension Base {
     }
 }
 
+extension Base {
+    /// `xcodebuild` is this shell script, and nothing else of Apple's tools or the keychain answers.
+    func fakeXcode(_ script: String) throws {
+        let dir = Files.join(tmp, "bin"), old = env("PATH") ?? ""
+        let version = "case \"$*\" in *-version*) echo 'Xcode 99.0'; exit;; *-showsdks*) echo '[]'; exit;; esac\n"
+        for (name, text) in ["xcodebuild": version + script, "xcrun": "exit 1", "security": "exit 1"] {
+            try Files.write(Files.join(dir, name), "#!/bin/sh\n" + text + "\n")
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: Files.join(dir, name))
+        }
+        addTeardownBlock { setenv("PATH", old, 1) }
+        setenv("PATH", dir + ":" + old, 1)
+    }
+}
+
 class GitEnvBase: Base {
     func count(_ sql: String, _ args: JSONable?...) throws -> Int { try DB.q(sql, args: args).first!["n"].int }
 

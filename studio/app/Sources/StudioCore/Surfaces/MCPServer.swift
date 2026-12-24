@@ -160,7 +160,7 @@ public final class MCPServer {
                                   "ipados": "ios-build", "iphoneos": "ios-build", "iphonesimulator": "ios-sim", "ios-simulator": "ios-sim",
                                   "simulator": "ios-sim"]
     /// Test hooks for the Apple tooling.
-    static var xcode: (String, Int?, String, String, JSON?) throws -> JSON = { try Apple.xcode($0, $1, $2, $3, device: $4, agent: true) }
+    static var xcode: (String, Int?, String, String, JSON?, String) throws -> JSON = { try Apple.xcode($0, $1, $2, $3, device: $4, agent: true, only: $5) }
     static var devices: () throws -> [JSON] = { try Apple.devices() }
     static var installLaunch: (String, Int?, JSON) throws -> JSON = { try Apple.installLaunch($0, $1, $2) }
 
@@ -272,10 +272,13 @@ public final class MCPServer {
     /// Resolve a repo-relative path; refuse anything outside the workdir or (for writes) outside the role's scope.
     func path(_ rel: String, write w: Bool = false) throws -> (full: String, rel: String) { try workspace.path(rel, write: w) }
 
-    private func runXcode(_ platform: String, _ action: String, on named: String = "") throws -> String {
+    private func runXcode(_ platform: String, _ action: String, on named: String = "", only: String = "") throws -> String {
         let plat = MCPServer.platformAliases[platform.lowercased().trimmed] ?? platform
         let act = plat == "ios-build" ? "build" : action            // iOS device builds remain unsigned compile checks
         var device: JSON?
+        if only.isEmpty, let e = try TestRuns.known(project, workId, plat, act) {
+            return MCPServer.fmt(true, "\(act) \(platform): \(e["summary"].s). It has passed on exactly this code already (evidence #\(e["id"].int)), so it did not run again", nil)
+        }
         if plat == "ios-sim" {
             let (sel, st) = Apple.readySimulator(Simulator.wanted(try DB.project(project) ?? [:]))
             guard let sel else { return MCPServer.fmt(false, "iOS Simulator \(st["state"].s): \(st["detail"].s)", ["reason": st["reason"]]) }
@@ -295,7 +298,7 @@ public final class MCPServer {
             guard let d = pick.device else { return MCPServer.fmt(false, pick.refusal["summary"].s, ["blocker": pick.refusal["blocker"]]) }
             device = d
         }
-        let r = try MCPServer.xcode(project, workId, plat, act, device)
+        let r = try MCPServer.xcode(project, workId, plat, act, device, only)
         return MCPServer.fmt(r["result"].s == "pass", "\(act) \(platform)\(plat == "ios-device" ? " on \(device?["name"].s ?? "")" : ""): \(r["result"].s) - \(r["summary"].s)", ["errors": r["errors"], "blocker": r["blocker"]])
     }
 
@@ -424,8 +427,10 @@ public final class MCPServer {
             Tool(name: "apple_build", desc: "Build. platform: macos; ios-build (iOS/iPadOS compile check, unsigned); or ios-sim (available iOS Simulator). Records evidence.",
                  params: [s("platform")]) { [unowned self] a in try runXcode(a["platform"].s, "build") },
             Tool(name: "apple_test", desc: "Run the unit tests. platform: macos; ios-build (iOS/iPadOS compile check only); ios-sim (boots an available Simulator and runs XCTest); "
-                 + "or ios-device (a connected iPhone or iPad, for a failure that only a device shows; device = name or UDID, else the first that is ready). Records evidence.",
-                 params: [s("platform"), s("device", required: false)]) { [unowned self] a in try runXcode(a["platform"].s, "test", on: a["device"].s) },
+                 + "or ios-device (a connected iPhone or iPad, for a failure that only a device shows; device = name or UDID, else the first that is ready). "
+                 + "only = the test classes or methods at hand, e.g. \"TimerTests, ListTests/testAdd\" (a Swift Testing function with arguments: \"ListTests/adds(n:)\"): takes seconds; use it while you work. Without it all tests run and it records evidence: "
+                 + "once per platform, when you are done. The studio takes that run over if you change nothing after it.",
+                 params: [s("platform"), s("device", required: false), s("only", required: false)]) { [unowned self] a in try runXcode(a["platform"].s, "test", on: a["device"].s, only: a["only"].s) },
             Tool(name: "apple_install_launch", desc: "Build for a connected iPhone/iPad (name, model or UDID; empty = the only available one), install, launch and "
                  + "confirm it keeps running. Once per device and code version: a pass is not repeated and a failure stays final until the code "
                  + "changes; a blocked attempt (locked, untrusted, unreachable, unregistered) is reported for the owner and may be retried after "
@@ -463,7 +468,7 @@ public final class MCPServer {
                                        "evidence_id": r["evidence_id"],
                                        "code": J(code), "blocked_n": .int(r["result"].s == "blocked" && ownerBlocked ? (prior?["blocked_n"].int ?? 0) + 1 : 0)])
                 }
-                let b = try MCPServer.xcode(project, workId, "ios-device", "build", d)
+                let b = try MCPServer.xcode(project, workId, "ios-device", "build", d, "")
                 if b["result"].s != "pass" {
                     try remember(["result": b["result"], "summary": J("device build: \(b["summary"].s)"), "blocker": b["blocker"], "evidence_id": b["evidence_id"]])
                     return fmt(false, "device build for \(d["name"].s): \(b["result"].s) - \(b["summary"].s)", ["errors": b["errors"], "blocker": b["blocker"]])

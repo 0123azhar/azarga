@@ -68,12 +68,16 @@ public enum Workflow {
         return [("macos", "test"), Config.get("apple.simulator").s == "off" ? ("ios-build", "build") : ("ios-sim", "test")]
     }
 
+    /// Replaced in tests.
+    nonisolated(unsafe) static var xcode: (String, Int, String, String) throws -> JSON = { try Apple.xcode($0, $1, $2, $3) }
+
     /// One check target. A Simulator that is missing or whose host service is down is not the code's fault: compile instead.
     static func runTarget(_ slug: String, _ workId: Int, _ t: (String, String)) throws -> JSON {
-        let r = try Apple.xcode(slug, workId, t.0, t.1)
+        if let known = try TestRuns.takeOver(slug, workId, t.0, t.1) { return known }
+        let r = try xcode(slug, workId, t.0, t.1)
         guard t.0 == "ios-sim", r["simulator"].truthy else { return r }
         Activity.append(workId, "iOS Simulator not ready (\(r["simulator"]["detail"].s.cut(120))): compile-checking iOS instead")
-        return try Apple.xcode(slug, workId, "ios-build", "build")
+        return try xcode(slug, workId, "ios-build", "build")
     }
 
     /// Market report as reviewable markdown: evidence vs inference, sources with access dates, unknowns.

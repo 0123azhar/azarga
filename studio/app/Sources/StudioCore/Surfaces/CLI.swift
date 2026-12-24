@@ -87,6 +87,7 @@ public enum CLI {
         for p in st["projects"].arr {
             rows.append("\(p["slug"].s) [\(p["state"].s)] " + p["counts"].obj.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value.int)" }.joined(separator: " "))
             for w in p["active"].arr {
+                if Workflow.needsCheck(w) { rows.append("  #\(w["id"].int) \(w["kind"].s) \(AppState.words(w)): \(w["title"].s.cut(50))"); continue }
                 rows.append("  #\(w["id"].int) \(w["kind"].s) \(w["state"].s) \(firstNonEmpty(w["stage"].s, "-")): \(w["title"].s.cut(50))"
                     + (w["blocker"].s.isEmpty ? "" : " | blocker: \(w["blocker"].s.cut(60))"))
             }
@@ -591,7 +592,7 @@ public enum CLI {
         Command(name: "runs", usage: "[--days N] [--project P]", help: "run health per step: failure rate, retries, provider switches, tokens, cost", pos: 0...0) { a, o in
             let d = try Spans.stats(days: Double(a["days"] ?? "7") ?? 7, project: a["project"])
             let lines = d["steps"].arr.prefix(20).map { s in "\(s["step"].s): runs=\(s["runs"].int) fail=\(s["failures"].int) retry=\(s["retries"].int) in=\(s["input"].int) cached=\(s["cached"].int) out=\(s["output"].int) $\(s["cost_usd"].dbl) avg=\(s["avg_s"].int)s" }
-            o.set(true, "\(d["works"].int) works, \(d["step_runs"].int) steps, \(d["failure_rate"].dbl)% failed, \(d["retries"].int) retries, \(d["provider_switches"].int) provider switches", Array(lines))
+            o.set(true, "\(d["works"].int) works, \(d["step_runs"].int) steps, \(d["failure_rate"].dbl)% failed, \(d["retries"].int) retries, \(d["provider_switches"].int) provider switches, \(num(d["item_min"])) min per item (median), \(num(d["tests_pct"]))% of the time in tests", Array(lines))
         },
         Command(name: "components", usage: "[<id> --on|--off [--yes]]",
                 help: "list the component switches, or turn one on or off (--yes to turn off a risky one, like the terminal sandbox)",

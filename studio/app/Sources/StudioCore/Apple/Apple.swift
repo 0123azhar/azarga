@@ -285,7 +285,7 @@ public enum Apple {
     }
 
     /// Build or test one platform. platform: macos | ios-device | ios-build | ios-sim. Returns result, summary, errors, blocker.
-    public static func xcode(_ project: String, _ workId: Int?, _ platform: String, _ action: String = "test", device: JSON? = nil, agent: Bool = false) throws -> JSON {
+    public static func xcode(_ project: String, _ workId: Int?, _ platform: String, _ action: String = "test", device: JSON? = nil, agent: Bool = false, only: String = "") throws -> JSON {
         guard let p = try DB.project(project) else { throw StudioError.value("unknown project \(project)") }
         if project == "game-producer" {
             guard platform == "macos" else { return ["result": "fail", "summary": "studio self-QA supports macos only", "errors": []] }
@@ -314,7 +314,8 @@ public enum Apple {
         }
         let tc = try toolchain(), art = Config.artifacts(project, workId)
         let dd = Files.join(Config.artifacts(project), "DerivedData-\(platform)"), stamp = fmtTime(now(), "HHmmss")
-        let logPath = Files.join(art, "\(action)-\(platform)-\(stamp).log"), bundle = Files.join(art, "\(action)-\(platform)-\(stamp).xcresult")
+        var logPath = Files.join(art, "\(action)-\(platform)-\(stamp).log")
+        let bundle = Files.join(art, "\(action)-\(platform)-\(stamp).xcresult")
         let pol = p["policy"]["apple"]
         var args = ["xcodebuild", action, "-project", proj, "-scheme", scheme, "-derivedDataPath", dd]
         var kind = "", target = "", os = "", sdk = "", devName = "", signing: [String] = [], hold: SimulatorDriver.Hold?
@@ -341,10 +342,38 @@ public enum Apple {
             (kind, target, os, sdk, devName) = ("simulator", "Simulator \(d["name"].s)", d["runtime"].s, tc["sdks"]["iphonesimulator"].s, d["name"].s)
         default: throw StudioError.value("unknown platform \(platform)")
         }
-        if action == "test" { args += ["-resultBundlePath", bundle] }
+        let some = action == "test" ? TestRuns.only(only, p["workdir"].s, proj, scheme) : [], build = args
+        if action == "test" { args += ["-resultBundlePath", bundle] + TestRuns.quick + some }
+        let version = workId == nil || !some.isEmpty ? nil : try? Git.tree(p["workdir"].s)
         let t0 = now()
         let label = "Xcode \(action) \(platform)"
-        var (run, hung) = XcodeWatch.run(args + signing, cwd: p["workdir"].s, workId: workId, label: label, log: logPath)
+        func start(_ args: [String]) -> (run: ShResult, hung: String?) { XcodeWatch.run(args + signing, cwd: p["workdir"].s, workId: workId, label: label, log: logPath) }
+        // What an agent runs on a device while it works is no proof of the finished build: `Proof.ledger` reads the studio's own runs.
+        let check = agent && kind == "real-device" && action == "test" ? "agent-test" : action
+        var run: ShResult, hung: String?, left: String?
+        if kind == "real-device", action == "test" {
+            // Its owner can use the app while it is built, so the device is not touched before that is done. The build also says which app it is.
+            let tests = logPath
+            logPath = Files.join(art, "build-\(platform)-\(stamp).log")
+            (run, hung) = start(["xcodebuild", "build-for-testing"] + build.dropFirst(2))
+            if hung == nil, run.ok {
+                logPath = tests
+                do {
+                    let apps = TestRuns.apps(dd), app = apps.first ?? appPath(project, platform)
+                    if apps.count > 1 {
+                        throw DeviceData.Refused(description: "The tests run in \(apps.count) apps, and the studio can keep the data of one: no tests ran on \(devName)", buildOnly: true)
+                    }
+                    ((run, hung), left) = try DeviceData.spared(d, bundleId(app, p), project, workId, built: app, log: tests) {
+                        let r = start(["xcodebuild", "test-without-building"] + args.dropFirst(2))
+                        return (r, ran: r.hung != nil || Rx("Testing started|Test Suite '|Test Case '|◇ Test").test(r.run.text))
+                    }
+                } catch let no as DeviceData.Refused {
+                    let blocker = no.buildOnly ? "" : "\(no)"
+                    let eid = try record(project, workId, kind, check, target, "blocked", "\(no)", sdk: sdk, os: os, device: devName, detail: ["blocker": J(blocker)])
+                    return ["result": "blocked", "summary": J("\(no)"), "errors": [], "blocker": J(blocker), "build_only": .bool(no.buildOnly), "evidence_id": .int(eid), "kind": J(kind), "target": J(target)]
+                }
+            }
+        } else { (run, hung) = start(args) }
         if !signing.isEmpty, hung == nil, run.code != 0, signingFailed(run.text) {      // a locked keychain, or a capability that needs a profile
             try? FileManager.default.removeItem(atPath: bundle)
             (run, hung) = XcodeWatch.run(args, cwd: p["workdir"].s, workId: workId, label: label + " (the project's own signing)", log: logPath)
@@ -369,11 +398,12 @@ public enum Apple {
         }
         if !plist.isEmpty { summary = "built, but the app's Info.plist is wrong (\(plist.count) problem\(plist.count == 1 ? "" : "s"))" }
         if !ok, !errs.isEmpty { summary += " | " + errs.prefix(6).joined(separator: " | ") }
+        if let left { summary += " | " + left }
         let result = ok ? "pass" : (blk.isEmpty ? "fail" : "blocked")
-        // What an agent runs on a device while it works is no proof of the finished build: `Proof.ledger` reads the studio's own runs.
-        let check = agent && kind == "real-device" && action == "test" ? "agent-test" : action
-        let eid = try record(project, workId, kind, check, target, result, summary, logPath: logPath, sdk: sdk, os: os, device: devName,
-                             detail: ["duration_s": .int(Int((now() - t0).rounded())), "xcode": tc["xcode"], "tests": tests ?? .null, "blocker": J(blk),
+        if !some.isEmpty, hung == nil, blk.isEmpty, let t = tests, t["passed"].int + t["failed"].int + t["skipped"].int == 0 { summary = "no test is called \(only)" + (errs.isEmpty ? "" : " | " + summary) }
+        let same = version != nil && version == (try? Git.tree(p["workdir"].s)) ? version : nil       // edited meanwhile: nobody knows what was tested
+        let eid = try record(project, workId, some.isEmpty ? kind : TestRuns.some, check, target, result, summary, logPath: logPath, sdk: sdk, os: os, device: devName,
+                             detail: ["duration_s": .int(Int((now() - t0).rounded())), "xcode": tc["xcode"], "code": J(same), "tests": tests ?? .null, "blocker": J(blk),
                                      "info_plist": J(plist)])
         return ["result": J(result), "summary": J(summary), "errors": J(errs), "blocker": J(blk), "evidence_id": .int(eid), "kind": J(kind),
                 "target": J(target), "tests": tests ?? .null, "log": J(logPath), "derived_data": J(dd)]
@@ -402,6 +432,7 @@ public enum Apple {
         let app = appPath(project, "ios-device"), tc = try toolchain(), art = Config.artifacts(project, workId)
         if app.isEmpty { return ["result": "fail", "summary": "no device build to install", "blocker": ""] }
         let udid = device["udid"].s, name = (app as NSString).lastPathComponent, bundle = bundleId(app, p)
+        if let left = DeviceData.resume(udid, bundle) { return ["result": "blocked", "summary": J(left), "blocker": J(left)] }
         var (code, log) = sh(["xcrun", "devicectl", "device", "install", "app", "--device", udid, app], timeout: 600)
         if code == 0 {
             let r = sh(["xcrun", "devicectl", "device", "process", "launch", "--device", udid, "--terminate-existing", bundle], timeout: 120)

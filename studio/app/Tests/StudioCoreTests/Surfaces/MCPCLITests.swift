@@ -158,7 +158,7 @@ final class MCPTests: Base {
         var calls: [String] = []
         var simulatorCalls: [[String]] = []
         let orig = MCPServer.xcode, savedRunner = Simulator.runner
-        MCPServer.xcode = { _, _, plat, action, _ in
+        MCPServer.xcode = { _, _, plat, action, _, _ in
             calls.append("\(plat):\(action)")
             return ["result": "pass", "summary": "ok"]
         }
@@ -184,7 +184,7 @@ final class MCPTests: Base {
         let saved = (MCPServer.devices, MCPServer.xcode)
         defer { (MCPServer.devices, MCPServer.xcode) = saved }
         let tablet: JSON = ["name": "Tablet", "udid": "U1", "type": "iPad", "paired": true, "available": true, "dev_mode": true]
-        MCPServer.xcode = { _, _, plat, action, d in
+        MCPServer.xcode = { _, _, plat, action, d, _ in
             calls.append("\(plat):\(action):\(d?["udid"].s ?? "")")
             return ["result": "pass", "summary": "ok"]
         }
@@ -211,7 +211,7 @@ final class MCPTests: Base {
         var calls: [String] = []
         let saved = (MCPServer.devices, MCPServer.xcode, MCPServer.installLaunch)
         MCPServer.devices = { [dev, ["name": "iPhone", "udid": "U2", "available": false, "state": "unavailable"]] }
-        MCPServer.xcode = { _, _, plat, _, d in
+        MCPServer.xcode = { _, _, plat, _, d, _ in
             calls.append("\(plat):\(d?["udid"].s ?? "")")
             return ["result": "pass", "summary": "ok"]
         }
@@ -238,7 +238,7 @@ final class MCPTests: Base {
         let dev: JSON = ["name": "iPhone", "udid": "U5", "available": true, "state": "available (paired)", "type": "iPhone", "model": "x", "os": "27"]
         let saved = (MCPServer.devices, MCPServer.xcode, MCPServer.installLaunch)
         MCPServer.devices = { [dev] }
-        MCPServer.xcode = { _, _, _, _, _ in ["result": "pass", "summary": "ok"] }
+        MCPServer.xcode = { _, _, _, _, _, _ in ["result": "pass", "summary": "ok"] }
         MCPServer.installLaunch = { _, _, _ in ["result": "fail", "summary": "launched but the process exited within 8s", "evidence_id": 41] }
         defer { (MCPServer.devices, MCPServer.xcode, MCPServer.installLaunch) = saved }
         let srv = try server("qa", work: 6)
@@ -277,7 +277,7 @@ final class MCPTests: Base {
         var launches = 0
         let saved = (MCPServer.devices, MCPServer.xcode, MCPServer.installLaunch)
         MCPServer.devices = { [dev] }
-        MCPServer.xcode = { _, _, _, _, _ in ["result": "pass", "summary": "ok"] }
+        MCPServer.xcode = { _, _, _, _, _, _ in ["result": "pass", "summary": "ok"] }
         MCPServer.installLaunch = { _, _, _ in
             launches += 1
             return launches == 1 ? ["result": "blocked", "summary": "device was not, or could not be, unlocked", "blocker": "Unlock the device"]
@@ -315,7 +315,7 @@ final class MCPTests: Base {
         var builds = 0
         let saved = (MCPServer.devices, MCPServer.xcode, MCPServer.installLaunch)
         MCPServer.devices = { [dev] }
-        MCPServer.xcode = { _, _, _, _, _ in
+        MCPServer.xcode = { _, _, _, _, _, _ in
             builds += 1
             return ["result": "blocked", "summary": "Device isn't registered in your developer account", "blocker": "Register the iPad"]
         }
