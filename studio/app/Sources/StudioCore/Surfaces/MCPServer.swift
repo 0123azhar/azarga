@@ -553,6 +553,12 @@ public final class MCPServer {
         return head + AgentFiles.tools(workspace) + [picture] + AgentTerm.tools { [unowned self] in terminal } + Wiring.web.tools + tail
     }
 
+    /// The same for a tool that stands for several: each gets only those of its arguments that it has.
+    func forward(_ name: String, _ args: JSON) -> String {
+        let names = tools.first { $0.name == name }?.params.map(\.name) ?? []
+        return call(name, .object(args.obj.filter { names.contains($0.key) }))
+    }
+
     /// Run one tool. Tool errors are reported in the text, never thrown; every call is audited.
     public func call(_ name: String, _ args: JSON = [:]) -> String {
         guard let t = tools.first(where: { $0.name == name }) else { return MCPServer.fmt(false, "unknown tool \(name) for role \(role)") }

@@ -84,7 +84,7 @@ final class AgentToolsTests: Base {
         XCTAssertEqual(e.call("file_edit", ["path": "App/new/b.swift", "edits": [["old": "b = 1", "new": "b = 9"], ["old": "b = 9", "new": "b = 1"]]]),
                        "OK: edited App/new/b.swift at line 1, line 1")
         XCTAssertTrue(e.call("file_edit", ["path": "App/new/b.swift"]).contains("each edit needs old and new"))
-        XCTAssertTrue(OwnerMCP().call("app_files", ["app": "demo", "action": "read", "path": "App/new/b.swift"]).contains("1\tlet b = 1"))
+        XCTAssertTrue(OwnerMCP().call("app_files", ["app": "demo", "action": "read", "path": "App/new/b.swift", "glob": "*.swift"]).contains("1\tlet b = 1"))
         XCTAssertTrue(OwnerMCP().call("app_files", ["app": "demo", "action": "write", "path": "x"]).hasPrefix("FAIL"))
         XCTAssertTrue(e.call("file_edit", ["path": "App/new/b.swift", "old": "let", "new": "var"]).contains("occurs 3 times"))
         XCTAssertTrue(e.call("file_edit", ["path": "App/new/b.swift", "old": "let", "new": "var", "all": true]).contains("(3 places)"))

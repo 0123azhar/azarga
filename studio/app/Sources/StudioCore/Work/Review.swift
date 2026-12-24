@@ -56,8 +56,12 @@ extension Workflow {
 
     /// What an earlier review said that nobody has seen, as long as a criterion is still open: a re-check reads only the correction and does not repeat it.
     static func unseen(_ report: JSON, _ earlier: JSON) -> [JSON] {
+        report["acceptance_checks"].arr.allSatisfy { $0["passed"].truthy } ? [] : unnamed(report, earlier["proof_gaps"].arr.filter { $0["kind"].s == "proof-gap" })
+    }
+    /// The earlier findings of which a report says nothing.
+    static func unnamed(_ report: JSON, _ earlier: [JSON]) -> [JSON] {
         let said = Set(report["findings"].arr.map(title))
-        return report["acceptance_checks"].arr.allSatisfy { $0["passed"].truthy } ? [] : earlier["proof_gaps"].arr.filter { $0["kind"].s == "proof-gap" && !said.contains(title($0)) }
+        return earlier.filter { !said.contains(title($0)) }
     }
 
     /// The criteria that a review without a defect leaves open although nothing about them needs a device or a person. The owner was asked to run
@@ -92,6 +96,8 @@ extension Workflow {
         let said = Set(second["findings"].arr.map(title))
         all["findings"] = .array(second["findings"].arr + first["findings"].arr.filter { !said.contains(title($0)) })
         if !first["look"].arr.isEmpty { all["look"] = first["look"] }
+        // Failed for a defect, and not only for want of proof: a minor one that is still to be repaired.
+        if first["verdict"].s == "fail", first["findings"].arr.contains(where: { !["proof-gap", "fixed"].contains($0["kind"].s) && $0["scope"].s != "out-of-scope" }) { all["verdict"] = "fail" }
         return all
     }
     /// Ask for that second turn, in the session of the first. Without it the first report still counts: when it cannot be had (the tokens for reviews

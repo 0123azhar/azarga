@@ -234,7 +234,7 @@ final class ReviewTests: WorkflowBase {
         try says("pass", [closes], all)
         XCTAssertEqual(try Workflow.qa(&st), "acceptance_gate"); XCTAssertEqual(try followUps(), ["Follow-up: Message closes the editor"], "it holds nothing up, and it is not forgotten")
 
-        for (verdict, findings, titles) in [("fail", [finding("Crash", "P1", "fixed"), closes], ["Follow-up: Message closes the editor"]), ("fail", [finding("Crash", "P1", "fixed")], [])] {
+        for (verdict, findings, titles) in [("fail", [finding("Crash", "P1", "fixed"), closes], ["Follow-up: Message closes the editor"]), ("fail", [finding("Crash", "P1", "fixed"), finding("Message closes the editor", "P2", "fixed")], [])] {
             try DB.kvSet(AppState.followUpKey(slug), [])
             (_, st) = try inReview([Self.twice], old)
             try says(verdict, findings, all)
@@ -246,6 +246,52 @@ final class ReviewTests: WorkflowBase {
         let w = try Projects.enqueue(slug, "feature", "A screen that its repair cannot change", payload: ["acceptance": [J(Self.twice)]])
         XCTAssertNoThrow(try Workflow.run(w), "nobody is asked about a minor defect")
         XCTAssertEqual(try followUps(), ["Follow-up: Message closes the editor"]); XCTAssertTrue(Activity.tail(w).contains("1 minor defect(s) saved"), Activity.tail(w))
+    }
+
+    /// A re-check has to answer for every earlier finding, and what it leaves out stays: a serious one blocks, a minor one becomes follow-up work.
+    func testARecheckLosesNoFinding() throws {
+        let crash = finding("Crash", "P1"), closes = finding("Message closes the editor", "P2"), faint = finding("Faint ring", "P3"), all = [check(Self.twice, true)]
+        func fixed(_ title: String) -> JSON { finding(title, "P1", "fixed") }
+        for (verdict, findings, next, open, kept) in [("fail", [fixed("Message closes the editor")], "qa_unresolved", ["Crash"], []),            // says nothing of the serious one
+                                                      ("pass", [fixed("Crash")], "acceptance_gate", [], ["Message closes the editor"]),            // nor of the minor one
+                                                      ("fail", [crash, fixed("Message closes the editor"), faint], "qa_unresolved", ["Crash"], ["Faint ring"])] // new, and the next one reads only what is newer
+            as [(String, [JSON], String, [String], [String])] {
+            try DB.kvSet(AppState.followUpKey(slug), [])
+            var (_, st) = try inReview([Self.twice], ["passed": false, "findings": [crash, closes]])
+            try says(verdict, findings, all)
+            XCTAssertEqual(try Workflow.qa(&st), next, J(findings).dump()); XCTAssertEqual(st["qa"]["findings"].arr.map { $0["title"].s }, open)
+            XCTAssertEqual(try followUps(), kept.map { "Follow-up: " + $0 }, J(findings).dump())
+        }
+    }
+
+    /// The second turn settles what was open and says "pass". The first one had failed the change for a minor defect: that is still to be repaired.
+    func testAPassOfTheSecondTurnSkipsNoRepair() {
+        let first: JSON = ["verdict": "fail", "findings": [finding("Faint ring", "P3")], "acceptance_checks": [check(Self.twice, false)]], w: JSON = ["kind": "feature"]
+        let second: JSON = ["verdict": "pass", "findings": [], "acceptance_checks": [check(Self.twice, true)]], undone = Workflow.undone(first, w, [Self.twice])
+        XCTAssertEqual(undone.count, 1); XCTAssertEqual(Workflow.finished(first, second, undone, [Self.twice])["verdict"].s, "fail")
+        var gap = first
+        gap["findings"] = [finding("Not run", "P3", "proof-gap")]
+        XCTAssertEqual(Workflow.finished(gap, second, undone, [Self.twice])["verdict"].s, "pass", "that was all it had to say")
+    }
+
+    /// A repair that has come to nothing: only the serious finding is the owner's, and edits that nobody has checked are no finished work.
+    func testWhatARepairLeavesOfMinorDefects() throws {
+        let closes = finding("Message closes the editor", "P2")
+        var (w, st) = try inReview([Self.twice], ["passed": false, "findings": [finding("Crash", "P1"), closes]])
+        XCTAssertNil(try Workflow.qaUnresolved(&st)); XCTAssertEqual(try followUps(), ["Follow-up: Message closes the editor"])
+        XCTAssertEqual(try DB.q("SELECT check_name FROM failures WHERE work_id=?", w).map { $0["check_name"].s }, ["QA P1: Crash"])
+
+        (w, st) = try inReview([Self.twice], ["passed": false, "findings": [closes]])
+        try OwnerEdits.begin(p, work: w)
+        try OwnerEdits.turn(p, work: w) { try Files.write(Files.join(p["workdir"].s, "App/Half.swift"), "let half = ") }
+        XCTAssertNil(try Workflow.qaUnresolved(&st), "it stops"); XCTAssertTrue(st["blocked"].s.hasPrefix("QA findings"), st["blocked"].s)
+    }
+
+    func testMinorFollowUpsPushOutNoSeriousOne() throws {
+        try AppState.addFollowUps(slug, 1, [finding("Data loss", "P1")])
+        for n in 1...25 { try AppState.addFollowUps(slug, 2, [finding("Polish \(n)", "P3")]) }
+        let kept = try followUps()
+        XCTAssertEqual(kept.count, 20); XCTAssertEqual(kept.first, "Follow-up: Polish 25"); XCTAssertEqual(kept.last, "Follow-up: Data loss"); XCTAssertFalse(kept.contains("Follow-up: Polish 6"))
     }
 
     /// The start of the app is no proof of what the reviewer has not seen, whatever else it reports, and after a repair as before.

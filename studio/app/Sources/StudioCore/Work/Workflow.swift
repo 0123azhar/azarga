@@ -530,7 +530,7 @@ public enum Workflow {
         // A re-check names the earlier findings that are gone, too: they are no open findings (the second repair of work 29 got one to fix).
         let all = data["findings"].arr.filter { $0["kind"].s != "fixed" }, gone = data["findings"].arr.count - all.count
         if gone > 0 { Activity.append(wid, "QA: \(gone) earlier finding(s) fixed") }
-        let left = first.0["verdict"].s == "pass" ? [] : unanswered(first.0["findings"].arr, earlier.filter { blocks($0, w) })       // a second turn is not asked about these
+        let left = first.0["verdict"].s == "pass" ? [] : unanswered(first.0["findings"].arr, earlier).filter { blocks($0, w) }       // a second turn is not asked about these
         let outOfScope = all.filter { $0["scope"].s == "out-of-scope" && $0["kind"].s != "proof-gap" && !(fixing && $0["explains_report"].truthy) }
         if !outOfScope.isEmpty {
             try AppState.addFollowUps(p["slug"].s, wid, outOfScope)
@@ -559,7 +559,7 @@ public enum Workflow {
         var blocking = plain + left + (gapsOnly ? [] : defects.filter { blocks($0, w) } + accFindings.filter { f in !accGaps.contains(f) })
         if !pick.recheck, data["verdict"].s != "pass" || !blocking.isEmpty { blocking += minor }
         let passed = blocking.isEmpty && (data["verdict"].s == "pass" || !all.isEmpty || gone > 0 || awaitingObservation)
-        if passed { try keepMinor(minor, p, wid) }
+        try keepMinor((passed || pick.recheck ? minor : []) + unnamed(data, earlier).filter { !blocks($0, w) }, p, wid)
         let titles = { (f: [JSON]) in Set(f.filter { blocks($0, w) }.map { Verification.norm($0["title"].s) }) }
         let repeated = !passed && s["qa"]["passed"] == .bool(false) && s["qa"]["commit"].s != candidate && !blocking.isEmpty
             && titles(blocking) == titles(s["qa"]["findings"].arr)
@@ -754,14 +754,15 @@ public enum Workflow {
     /// QA findings that debugging cannot fix (device, store or business checks only the owner can do) become open failure
     /// records. A product still gets a reviewable package whose manifest lists them as unresolved; other kinds stop as blocked.
     static func qaUnresolved(_ s: inout JSON) throws -> String? {
-        let (w, p) = try ctx(s), wid = s["work_id"].int, left = s["qa"]["findings"].arr
-        if !left.isEmpty, !left.contains(where: { blocks($0, w) }) {       // a repair has not settled a minor defect: nobody has to be asked for that
-            try keepMinor(left, p, wid)
+        let (w, p) = try ctx(s), wid = s["work_id"].int, found = s["qa"]["findings"].arr, serious = found.filter { blocks($0, w) }
+        let settled = try serious.isEmpty && !found.isEmpty && !pending(p, s)            // edits that nobody has checked are the owner's to look at
+        if settled || !serious.isEmpty { try keepMinor(found.filter { !blocks($0, w) }, p, wid) }
+        if settled {                                             // a repair has changed nothing about a minor defect: nobody has to be asked for that
             s["qa"]["findings"] = []; s["qa"]["passed"] = true
             s["verify"] = ["ok": true, "results": []]
             return "acceptance_gate"
         }
-        let ids = try Array(Set(s["qa"]["findings"].arr.map { f in
+        let ids = try Array(Set((serious.isEmpty ? found : serious).map { f in
             try Scheduler.recordFailure(p["slug"].s, wid, "QA \(f["severity"].s): \(f["title"].s)", f["detail"].s,
                                         attempts: J(["debug rounds: \(s["debug_round"].int)"]).dump(), verification: "independent QA", next: "owner check or decision")
         })).sorted()
