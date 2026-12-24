@@ -278,13 +278,27 @@ public enum UIDrive {
         firstNonEmpty(get(kAXTitleAttribute), get(kAXDescriptionAttribute), get("AXLabel"), get(kAXPlaceholderValueAttribute), get(kAXHelpAttribute))
     }
 
-    /// Where a scroll without a target begins in a Mac app: the first element is mostly a title or a toolbar, and nothing scrolls there.
+    /// Where a scroll without a target begins in a Mac app: in the largest part of the window that scrolls, else in its middle. The first
+    /// element is mostly a title or a toolbar, and nothing scrolls there.
     private static func middle(_ project: String) -> CGPoint? {
         guard session(project)["platform"].s != "ios-sim" else { return nil }
         let app = AXUIElementCreateApplication(pid(project))
-        guard let w = attr(app, kAXFocusedWindowAttribute) ?? attr(app, kAXMainWindowAttribute) else { return nil }
-        let f = frame(w as! AXUIElement)
-        return f.width > 0 && f.height > 0 ? CGPoint(x: f.midX, y: f.midY) : nil
+        guard let w = attr(app, kAXFocusedWindowAttribute) ?? attr(app, kAXMainWindowAttribute) ?? (attr(app, kAXWindowsAttribute) as? [AXUIElement])?.first else { return nil }
+        let window = frame(w as! AXUIElement)
+        var best = CGRect.zero, seen = 0
+        func walk(_ e: AXUIElement, _ depth: Int) {
+            seen += 1
+            guard depth < 20, seen < 1000 else { return }
+            if str(e, kAXRoleAttribute) == "AXScrollArea" {
+                let f = frame(e).intersection(window)
+                if !f.isNull, f.width * f.height > best.width * best.height { best = f }
+                return
+            }
+            for c in (attr(e, kAXChildrenAttribute) as? [AXUIElement]) ?? [] { walk(c, depth + 1) }
+        }
+        walk(w as! AXUIElement, 0)
+        let f = best.isEmpty ? window : best
+        return f.isEmpty ? nil : CGPoint(x: f.midX, y: f.midY)
     }
 
     /// Visible elements worth reporting (actionable, or carrying text), in reading order. Capped for token cost.
@@ -401,11 +415,52 @@ public enum UIDrive {
         Thread.sleep(forTimeInterval: 0.2)
     }
 
-    static func click(_ pt: CGPoint) {
+    /// To one process, or to this Mac like the keyboard and the mouse. Tests replace these three.
+    nonisolated(unsafe) static var emit: (CGEvent, pid_t?) -> Void = { e, pid in if let pid { e.postToPid(pid) } else { e.post(tap: .cghidEventTap) } }
+    nonisolated(unsafe) static var frontPause = 0.15
+    nonisolated(unsafe) static var inFront: (pid_t) -> Bool = { (attr(AXUIElementCreateApplication($0), kAXFrontmostAttribute) as? Bool) == true }
+
+    /// Keys, clicks and the wheel go to the app in front, and that may be a letter that the owner is writing: macOS does not always let another
+    /// app come to the front when it is asked to. So this looks, and refuses.
+    static func front(_ project: String) throws {
+        let p = pid(project)
+        activate(project)
+        for n in 0..<12 where !inFront(p) {
+            if n % 4 == 0 { AXUIElementSetAttributeValue(AXUIElementCreateApplication(p), kAXFrontmostAttribute as CFString, kCFBooleanTrue) }
+            Thread.sleep(forTimeInterval: frontPause)
+        }
+        guard inFront(p) else { throw StudioError.value("the app did not come to the front, so nothing was sent: it would have reached another app. Try again when nobody uses this Mac") }
+    }
+
+    static func click(_ project: String, _ pt: CGPoint) throws {
+        try front(project)
         let src = CGEventSource(stateID: .hidSystemState)
         for t in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
-            CGEvent(mouseEventSource: src, mouseType: t, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+            if let e = CGEvent(mouseEventSource: src, mouseType: t, mouseCursorPosition: pt, mouseButton: .left) { emit(e, nil) }
             usleep(40_000)
+        }
+    }
+
+    /// Where keys go: into the Mac app itself, also when the owner clicks elsewhere meanwhile. A simulator's window takes them only from the keyboard.
+    private static func keyboard(_ project: String) -> pid_t? { session(project)["platform"].s == "macos" ? pid(project) : nil }
+
+    static func press(_ project: String, _ k: (code: CGKeyCode, text: String?, flags: CGEventFlags)) throws {
+        try front(project)
+        post(k.code, text: k.text, flags: k.flags, held: session(project)["platform"].s == "ios-sim", to: keyboard(project))
+    }
+
+    static func write(_ project: String, _ text: String) throws {
+        try front(project)
+        for ch in text { post(0, text: String(ch), to: keyboard(project)) }
+    }
+
+    static func wheel(_ project: String, _ dy: Int, at pt: CGPoint) throws {
+        try front(project)
+        if let e = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left) { emit(e, nil) }
+        let steps = scrollSteps(dy)
+        for _ in 0..<steps.count {
+            if let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: steps.wheel, wheel2: 0, wheel3: 0) { emit(e, nil) }
+            usleep(20_000)
         }
     }
 
@@ -432,7 +487,7 @@ public enum UIDrive {
             if !session(project)["window"].s.isEmpty {
                 try SimulatorWindow.check(CGPoint(x: x, y: y), in: hubScreen(project, AXUIElementCreateApplication(pid(project))).map(frame))
             }
-            click(CGPoint(x: x, y: y)); settle(); return "clicked at \(x),\(y)" }
+            try click(project, CGPoint(x: x, y: y)); settle(); return "clicked at \(x),\(y)" }
         let e = try target(project, id, label)
         guard let ax = e.ax else { throw StudioError.value("no element labelled '\(label)'") }
         let acts = (attr(ax, "AXActionNames") as? [String]) ?? {
@@ -441,7 +496,7 @@ public enum UIDrive {
         if acts.contains(kAXPressAction), AXUIElementPerformAction(ax, kAXPressAction as CFString) == .success {
             settle(); return "pressed \(e.role) \"\(e.label)\""
         }
-        click(CGPoint(x: e.frame.midX, y: e.frame.midY))
+        try click(project, CGPoint(x: e.frame.midX, y: e.frame.midY))
         settle()
         return "clicked \(e.role) \"\(e.label)\" at \(Int(e.frame.midX)),\(Int(e.frame.midY))"
     }
@@ -452,12 +507,12 @@ public enum UIDrive {
     static let modifiers: [(flag: CGEventFlags, code: CGKeyCode)] = [(.maskCommand, 55), (.maskShift, 56), (.maskAlternate, 58), (.maskControl, 59)]
 
     /// `held` presses the modifiers as keys of their own, for a simulator: it is told which keys are down, and ignores the flags of a key.
-    static func post(_ code: CGKeyCode, text: String? = nil, flags: CGEventFlags = [], held: Bool = false) {
+    static func post(_ code: CGKeyCode, text: String? = nil, flags: CGEventFlags = [], held: Bool = false, to pid: pid_t? = nil) {
         let src = CGEventSource(stateID: .hidSystemState), mods = held ? modifiers.filter { flags.contains($0.flag) } : []
         func modifier(_ m: (flag: CGEventFlags, code: CGKeyCode), down: Bool) {
             guard let ev = CGEvent(keyboardEventSource: src, virtualKey: m.code, keyDown: down) else { return }
             ev.flags = down ? flags : []
-            ev.post(tap: .cghidEventTap)
+            emit(ev, pid)
             usleep(15_000)
         }
         for m in mods { modifier(m, down: true) }
@@ -466,7 +521,7 @@ public enum UIDrive {
             guard let ev = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down) else { continue }
             ev.flags = flags
             if let t = text { let u = Array(t.utf16); ev.keyboardSetUnicodeString(stringLength: u.count, unicodeString: u) }
-            ev.post(tap: .cghidEventTap)
+            emit(ev, pid)
             usleep(15_000)
         }
     }
@@ -481,18 +536,33 @@ public enum UIDrive {
         if named {
             let e = try target(project, id, label)
             var settable: DarwinBoolean = false
+            if session(project)["platform"].s == "macos", let ax = e.ax, fill(ax, text) { settle(); return "set \(e.role) \"\(e.label)\" to \"\(text.cut(60))\"" }
             if session(project)["platform"].s == "macos", let ax = e.ax, AXUIElementIsAttributeSettable(ax, kAXValueAttribute as CFString, &settable) == .success,
                settable.boolValue, AXUIElementSetAttributeValue(ax, kAXValueAttribute as CFString, text as CFString) == .success {
                 settle(); return "set \(e.role) \"\(e.label)\" to \"\(text.cut(60))\""
             }
             if session(project)["platform"].s == "ios-sim" { return try typeInSimulator(project, text, e) }
-            click(CGPoint(x: e.frame.midX, y: e.frame.midY))
+            try click(project, CGPoint(x: e.frame.midX, y: e.frame.midY))
             usleep(300_000)
         }
         if session(project)["platform"].s == "ios-sim" { return try typeInSimulator(project, text, nil) }
-        for ch in text { post(0, text: String(ch)) }
+        try write(project, text)
         settle()
         return "typed \(text.count) characters"
+    }
+
+    /// Puts the text in the place of what a field of a Mac app holds, as typing would. A value that is set from outside shows in the field, but
+    /// SwiftUI does not hear of it: the app saved an empty name, and the reviewer saw one in the field.
+    private static func fill(_ ax: AXUIElement, _ text: String) -> Bool {
+        let before = str(ax, kAXValueAttribute)
+        guard ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(str(ax, kAXRoleAttribute)),
+              AXUIElementSetAttributeValue(ax, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else { return false }
+        Thread.sleep(forTimeInterval: 0.2)
+        var all = CFRange(location: 0, length: before.utf16.count)
+        guard let range = AXValueCreate(.cfRange, &all), AXUIElementSetAttributeValue(ax, kAXSelectedTextRangeAttribute as CFString, range) == .success,
+              AXUIElementSetAttributeValue(ax, kAXSelectedTextAttribute as CFString, text as CFString) == .success else { return false }
+        Thread.sleep(forTimeInterval: 0.2)
+        return before == text || str(ax, kAXValueAttribute) != before
     }
 
     /// Whether a field that looks the same after typing did not get the text. Return can send it off and empty the field again.
@@ -503,9 +573,10 @@ public enum UIDrive {
     /// Type with the keys that carry the text, or paste what has none. A field that stays as it was is an error, not a success.
     private static func typeInSimulator(_ project: String, _ text: String, _ field: El?) throws -> String {
         let ax = field?.ax, before = ax.map { str($0, kAXValueAttribute) }
+        try front(project)
         if let field, let ax {
             for _ in 0..<2 where (attr(ax, kAXFocusedAttribute) as? Bool) != true {              // a field in a sheet that still moves misses a click
-                click(CGPoint(x: field.frame.midX, y: field.frame.midY))
+                try click(project, CGPoint(x: field.frame.midX, y: field.frame.midY))
                 for _ in 0..<5 where (attr(ax, kAXFocusedAttribute) as? Bool) != true { Thread.sleep(forTimeInterval: 0.2) }
             }
         }
@@ -536,8 +607,7 @@ public enum UIDrive {
             let more = try d.key(c.name, held: c.held)
             return "pressed \(combo)" + more
         }
-        activate(project)
-        post(k.code, text: k.text, flags: k.flags, held: session(project)["platform"].s == "ios-sim")
+        try press(project, k)
         settle()
         return "pressed \(combo)"
     }
@@ -575,13 +645,7 @@ public enum UIDrive {
         if id != nil || !label.isEmpty { let e = try target(project, id, label); pt = CGPoint(x: e.frame.midX, y: e.frame.midY) }
         else if let m = middle(project) { pt = m }
         else if let e = els.first { pt = CGPoint(x: e.frame.midX, y: e.frame.midY) } else { throw StudioError.value("nothing on screen") }
-        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
-        let steps = scrollSteps(dy)
-        for _ in 0..<steps.count {
-            CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: steps.wheel, wheel2: 0, wheel3: 0)?
-                .post(tap: .cghidEventTap)
-            usleep(20_000)
-        }
+        try wheel(project, dy, at: pt)
         settle()
         return scrolled(dy)
     }
