@@ -529,9 +529,12 @@
             "openWorldHint": false,
             "readOnlyHint": false
           },
-          "description": "Run the unit tests. platform: macos; ios-build (iOS/iPadOS compile check only); or ios-sim (boots an available Simulator and runs XCTest). Records evidence.",
+          "description": "Run the unit tests. platform: macos; ios-build (iOS/iPadOS compile check only); ios-sim (boots an available Simulator and runs XCTest); or ios-device (a connected iPhone or iPad, for a failure that only a device shows; device = name or UDID, else the first that is ready). Records evidence.",
           "inputSchema": {
             "properties": {
+              "device": {
+                "type": "string"
+              },
               "platform": {
                 "type": "string"
               }
@@ -593,14 +596,20 @@
             "openWorldHint": false,
             "readOnlyHint": true
           },
-          "description": "Look at the running app: screenshot plus numbered on-screen elements (role, label, value, centre). query filters elements; screenshot=false skips the image.",
+          "description": "Look at the running app: screenshot plus numbered on-screen elements (role, label, value, centre). query filters elements; screenshot=false skips the image. For this one look a simulator can show the screen in another appearance (light|dark) and text_size (normal|largest).",
           "inputSchema": {
             "properties": {
+              "appearance": {
+                "type": "string"
+              },
               "query": {
                 "type": "string"
               },
               "screenshot": {
                 "type": "boolean"
+              },
+              "text_size": {
+                "type": "string"
               }
             },
             "required": [],

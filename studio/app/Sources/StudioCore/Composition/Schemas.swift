@@ -54,7 +54,8 @@ public enum Schemas {
         Field("method", .lit(["automated", "artifact", "simulator", "real-device", "owner"])), Field("passed", .bool),
         Field("evidence", .str, "fresh result and provenance; say what remains when not passed")])
     public static let lookScore = Model("LookScore", [Field("mark", .lit(Look.marks.map(\.id))), Field("score", .lit(["1", "2", "3", "4", "5"])),
-        Field("seen", .str, "the screen, and what on it earns this score")])
+        Field("seen", .str, "the screen, and what on it earns this score"),
+        Field("missed", .str, "the screens and modes that you could not see for this mark, and why; else empty", fallback: "")])
     public static let qaReport = Model("QAReport", [Field("verdict", .lit(["pass", "fail"])), Field("summary", .str),
         Field("findings", .list(.model(finding))), Field("tests_added", strs), Field("gates_checked", strs),
         Field("acceptance_checks", .list(.model(acceptanceCheck))),

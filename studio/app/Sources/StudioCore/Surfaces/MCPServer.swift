@@ -160,17 +160,17 @@ public final class MCPServer {
                                   "ipados": "ios-build", "iphoneos": "ios-build", "iphonesimulator": "ios-sim", "ios-simulator": "ios-sim",
                                   "simulator": "ios-sim"]
     /// Test hooks for the Apple tooling.
-    static var xcode: (String, Int?, String, String, JSON?) throws -> JSON = { try Apple.xcode($0, $1, $2, $3, device: $4) }
+    static var xcode: (String, Int?, String, String, JSON?) throws -> JSON = { try Apple.xcode($0, $1, $2, $3, device: $4, agent: true) }
     static var devices: () throws -> [JSON] = { try Apple.devices() }
     static var installLaunch: (String, Int?, JSON) throws -> JSON = { try Apple.installLaunch($0, $1, $2) }
 
     /// The device a selector names: exact name or UDID first, then model ("iPhone 13 Pro"), then the only available device when empty.
     static func pickDevice(_ devs: [JSON], _ sel: String) -> JSON? {
         let k = sel.trimmed.lowercased()
-        if k.isEmpty { let up = devs.filter { $0["available"].truthy }; return up.count == 1 ? up[0] : nil }
+        if k.isEmpty { let up = devs.filter { $0["available"].truthy }; return up.count == 1 ? .some(up[0]) : nil }        // `? up[0] : nil` would be an empty JSON
         if let d = devs.first(where: { [$0["name"].s, $0["udid"].s, $0["core_id"].s].contains { $0.lowercased() == k } }) { return d }
         let byModel = devs.filter { $0["model"].s.lowercased() == k }
-        return byModel.count == 1 ? byModel[0] : nil
+        return byModel.count == 1 ? .some(byModel[0]) : nil
     }
 
     /// The recorded device attempt as {result, summary, blocker, ts}, or nil. Older entries were a bare result string: their
@@ -263,7 +263,7 @@ public final class MCPServer {
     /// Resolve a repo-relative path; refuse anything outside the workdir or (for writes) outside the role's scope.
     func path(_ rel: String, write w: Bool = false) throws -> (full: String, rel: String) { try workspace.path(rel, write: w) }
 
-    private func runXcode(_ platform: String, _ action: String) throws -> String {
+    private func runXcode(_ platform: String, _ action: String, on named: String = "") throws -> String {
         let plat = MCPServer.platformAliases[platform.lowercased().trimmed] ?? platform
         let act = plat == "ios-build" ? "build" : action            // iOS device builds remain unsigned compile checks
         var device: JSON?
@@ -272,8 +272,22 @@ public final class MCPServer {
             guard let sel else { return MCPServer.fmt(false, "iOS Simulator \(st["state"].s): \(st["detail"].s)", ["reason": st["reason"]]) }
             device = sel
         }
+        if plat == "ios-device" {
+            guard act == "test" else { return MCPServer.fmt(false, "to build for a device, use apple_install_launch", nil) }
+            var devs = try MCPServer.devices()
+            if !named.isEmpty {
+                guard let d = MCPServer.pickDevice(devs, named) else {
+                    return MCPServer.fmt(false, "no device matches '\(named)'; use a name or UDID from this list", .array(devs.map { J("\($0["name"].s) | \($0["model"].s) | \($0["udid"].s)") }))
+                }
+                devs = [d]
+            }
+            let w = try workId.flatMap { try DB.work($0) } ?? [:]
+            let pick = DeviceRun.pick(devs, types: named.isEmpty ? DeviceRun.types(try DB.project(project) ?? [:], w) : ["iphone", "ipad"])
+            guard let d = pick.device else { return MCPServer.fmt(false, pick.refusal["summary"].s, ["blocker": pick.refusal["blocker"]]) }
+            device = d
+        }
         let r = try MCPServer.xcode(project, workId, plat, act, device)
-        return MCPServer.fmt(r["result"].s == "pass", "\(act) \(platform): \(r["result"].s) - \(r["summary"].s)", ["errors": r["errors"], "blocker": r["blocker"]])
+        return MCPServer.fmt(r["result"].s == "pass", "\(act) \(platform)\(plat == "ios-device" ? " on \(device?["name"].s ?? "")" : ""): \(r["result"].s) - \(r["summary"].s)", ["errors": r["errors"], "blocker": r["blocker"]])
     }
 
     /// Result of a UI action: the element list (up to 60 lines, more than fmt's 20 so the screen is usable) and a screenshot.
@@ -400,8 +414,9 @@ public final class MCPServer {
             },
             Tool(name: "apple_build", desc: "Build. platform: macos; ios-build (iOS/iPadOS compile check, unsigned); or ios-sim (available iOS Simulator). Records evidence.",
                  params: [s("platform")]) { [unowned self] a in try runXcode(a["platform"].s, "build") },
-            Tool(name: "apple_test", desc: "Run the unit tests. platform: macos; ios-build (iOS/iPadOS compile check only); or ios-sim (boots an available Simulator and runs XCTest). Records evidence.",
-                 params: [s("platform")]) { [unowned self] a in try runXcode(a["platform"].s, "test") },
+            Tool(name: "apple_test", desc: "Run the unit tests. platform: macos; ios-build (iOS/iPadOS compile check only); ios-sim (boots an available Simulator and runs XCTest); "
+                 + "or ios-device (a connected iPhone or iPad, for a failure that only a device shows; device = name or UDID, else the first that is ready). Records evidence.",
+                 params: [s("platform"), s("device", required: false)]) { [unowned self] a in try runXcode(a["platform"].s, "test", on: a["device"].s) },
             Tool(name: "apple_install_launch", desc: "Build for a connected iPhone/iPad (name, model or UDID; empty = the only available one), install, launch and "
                  + "confirm it keeps running. Once per device and code version: a pass is not repeated and a failure stays final until the code "
                  + "changes; a blocked attempt (locked, untrusted, unreachable, unregistered) is reported for the owner and may be retried after "
@@ -458,8 +473,13 @@ public final class MCPServer {
                 return try uiLook(r["summary"].s, "")
             },
             Tool(name: "ui_view", desc: "Look at the running app: screenshot plus numbered on-screen elements (role, label, value, centre). "
-                 + "query filters elements; screenshot=false skips the image.", params: [s("query", required: false), Param(name: "screenshot", type: "boolean", required: false)]) { [unowned self] a in
-                try uiLook("screen", a["query"].s, image: a["screenshot"].isNull || a["screenshot"].truthy)
+                 + "query filters elements; screenshot=false skips the image. For this one look a simulator can show the screen in another "
+                 + "appearance (light|dark) and text_size (normal|largest).",
+                 params: [s("query", required: false), Param(name: "screenshot", type: "boolean", required: false), s("appearance", required: false), s("text_size", required: false)]) { [unowned self] a in
+                let mode = [a["appearance"].s, a["text_size"].s.isEmpty ? "" : a["text_size"].s + " text"].filter { !$0.isEmpty }.joined(separator: ", ")
+                return try UIDrive.shown(project, appearance: a["appearance"].s, textSize: a["text_size"].s) {
+                    try uiLook(mode.isEmpty ? "screen" : "screen in \(mode), for this look only", a["query"].s, image: a["screenshot"].isNull || a["screenshot"].truthy)
+                }
             },
             Tool(name: "ui_tap", desc: "Tap/click an element by id (from ui_view) or label, or a screen point x,y. Returns the new screen.",
                  params: [i("id", anyInt), s("label", required: false), i("x", coord), i("y", coord)]) { [unowned self] a in

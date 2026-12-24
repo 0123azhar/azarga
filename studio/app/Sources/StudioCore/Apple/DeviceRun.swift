@@ -87,21 +87,30 @@ public enum DeviceRun {
 
     // ------------------------------------------------------------------ iPhone / iPad
 
-    static func ios(_ p: JSON, _ w: JSON, _ wid: Int) throws -> JSON {
-        let slug = p["slug"].s, plats = Set(p["platforms"].strings), want = w["payload"]["platform"].s
-        var types: Set<String> = want == "ipados" ? ["ipad"] : want == "ios" ? ["iphone"] : []
-        if types.isEmpty { types = Set((plats.contains("ios") ? ["iphone"] : []) + (plats.contains("ipados") ? ["ipad"] : [])) }
-        if types.isEmpty { types = ["iphone", "ipad"] }
-        let devs = try Apple.devices().filter { types.contains($0["type"].s.lowercased()) }
+    /// The devices that an app, or one work item of it, is for.
+    static func types(_ p: JSON, _ w: JSON) -> Set<String> {
+        let plats = Set(p["platforms"].strings), want = w["payload"]["platform"].s
+        if let one = ["ipados": "ipad", "ios": "iphone"][want] { return [one] }
+        let types = Set((plats.contains("ios") ? ["iphone"] : []) + (plats.contains("ipados") ? ["ipad"] : []))
+        return types.isEmpty ? ["iphone", "ipad"] : types
+    }
+
+    /// The first of these devices that is ready; without one, what the owner has to do.
+    static func pick(_ all: [JSON], types: Set<String>) -> (device: JSON?, refusal: JSON) {
+        let devs = all.filter { types.contains($0["type"].s.lowercased()) }, names = ["ipad": "iPad", "iphone": "iPhone"]
         guard let first = devs.first else {
-            return ["result": "unavailable", "summary": J("no \(types.sorted().joined(separator: " or ")) connected"), "evidence": []]
+            return (nil, ["result": "unavailable", "summary": J("no \(types.sorted().reversed().map { names[$0] ?? $0 }.joined(separator: " or ")) connected"), "evidence": []])
         }
-        guard let d = devs.first(where: { $0["paired"].truthy && $0["available"].truthy && $0["dev_mode"].truthy }) else {
-            let why = !first["paired"].truthy ? "Reconnect \(first["name"].s) with a cable and tap Trust on it."
-                : !first["dev_mode"].truthy ? "Turn on Developer Mode on \(first["name"].s) (Settings > Privacy & Security > Developer Mode)."
-                : "Unlock \(first["name"].s) and keep it on the same Wi-Fi or a cable (it is \(first["state"].s))."
-            return ["result": "blocked", "blocker": J(why), "summary": J(why), "device": first["name"], "evidence": []]
-        }
+        if let d = devs.first(where: { $0["paired"].truthy && $0["available"].truthy && $0["dev_mode"].truthy }) { return (d, .null) }
+        let why = !first["paired"].truthy ? "Reconnect \(first["name"].s) with a cable and tap Trust on it."
+            : !first["dev_mode"].truthy ? "Turn on Developer Mode on \(first["name"].s) (Settings > Privacy & Security > Developer Mode)."
+            : "Unlock \(first["name"].s) and keep it on the same Wi-Fi or a cable (it is \(first["state"].s))."
+        return (nil, ["result": "blocked", "blocker": J(why), "summary": J(why), "device": first["name"], "evidence": []])
+    }
+
+    static func ios(_ p: JSON, _ w: JSON, _ wid: Int) throws -> JSON {
+        let slug = p["slug"].s, pick = pick(try Apple.devices(), types: types(p, w))
+        guard let d = pick.device else { return pick.refusal }
         var action = Config.get("proof.device_tests") == .bool(false) ? "build" : "test"
         Activity.append(wid, "📱 \(action == "test" ? "testing" : "building") on \(d["name"].s) (\(d["model"].s))")
         var b = try Apple.xcode(slug, wid, "ios-device", action, device: d)

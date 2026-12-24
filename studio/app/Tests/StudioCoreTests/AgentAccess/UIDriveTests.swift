@@ -63,6 +63,106 @@ final class BugHuntQuitTests: Base {
     }
 }
 
+/// The owner was away and the screen locked. macOS then hides every window, and the reviewer was told that every point is "outside the
+/// simulated screen": it called a finished screen unfinished, because it had never seen it.
+final class LockedScreenTests: Base {
+    private func session(_ platform: String) throws {
+        _ = try Projects.new("Demo", parent: tmp, scaffold: false)
+        addTeardownBlock { [was = UIDrive.locked] in UIDrive.locked = was }
+        UIDrive.locked = { true }
+        var s: JSON = ["platform": J(platform), "udid": "U", "window": platform == "ios-sim" ? "iPhone 17 – iOS 27.3" : ""]
+        StoredProcess.remember(getpid(), in: &s)
+        try Files.write(UIDrive.sessionPath("demo"), s.dump())
+    }
+
+    func testASimulatorIsStillSeenAndTheReasonIsSaid() throws {
+        try session("ios-sim")
+        let (ok, text) = UIDrive.view("demo")
+        XCTAssertTrue(ok, "its picture does not need a window")
+        XCTAssertTrue(text.contains("screen is locked") && text.contains("appearance"), text)
+    }
+
+    func testAMacAppCannotBeSeen() throws {
+        try session("macos")
+        let (ok, text) = UIDrive.view("demo")
+        XCTAssertFalse(ok)
+        XCTAssertTrue(text.contains("screen is locked"), text)
+    }
+
+    func testNothingIsTappedOrTypedIntoTheLoginWindow() throws {
+        try session("ios-sim")
+        for (tool, act) in [("ui_tap", { _ = try UIDrive.tap("demo", id: nil, label: "", x: 10, y: 10) }), ("ui_type", { _ = try UIDrive.type("demo", "x", id: nil, label: "") }),
+                            ("ui_key", { _ = try UIDrive.key("demo", "return") }), ("ui_scroll", { _ = try UIDrive.scroll("demo", dy: 300, id: nil, label: "") }),
+                            ("computer", { try DesktopDrive.ready() })] as [(String, () throws -> Void)] {
+            XCTAssertThrowsError(try act(), tool) { XCTAssertTrue("\($0)".contains("screen is locked"), "\(tool): \($0)") }
+        }
+    }
+}
+
+/// Dark mode and the largest text size, which every screen is judged in, could not be shown at all.
+final class ShownAsTests: Base {
+    private var set: [String: String] = [:], calls: [[String]] = [], broken = false
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        addTeardownBlock { [was = SimulatorDisplay.sh] in SimulatorDisplay.sh = was }
+        SimulatorDisplay.sh = { [unowned self] a in
+            calls.append(a)
+            XCTAssertEqual(Array(a.prefix(4)), ["xcrun", "simctl", "ui", "U"])
+            if broken { return (1, "Unable to boot") }
+            if a.count == 6 { set[a[4]] = a[5]; return (0, "") }
+            return (0, (set[a[4]] ?? "unsupported") + "\n")
+        }
+    }
+
+    private func shown(_ platform: String = "ios-sim", appearance: String = "", textSize: String = "", _ look: () throws -> Void = {}) throws {
+        if try DB.project("demo") == nil { _ = try Projects.new("Demo", parent: tmp, scaffold: false) }
+        try Files.write(UIDrive.sessionPath("demo"), (["platform": J(platform), "udid": "U"] as JSON).dump())
+        try UIDrive.shown("demo", appearance: appearance, textSize: textSize, wait: 0, look)
+    }
+
+    func testOneLookInDarkAtTheLargestTextLeavesTheSimulatorAsItWas() throws {
+        set = ["appearance": "light", "content_size": "small"]
+        var during: [String: String] = [:]
+        try shown(appearance: "dark", textSize: "largest") { during = self.set }
+        XCTAssertEqual(during, ["appearance": "dark", "content_size": "accessibility-extra-extra-extra-large"])
+        XCTAssertEqual(set, ["appearance": "light", "content_size": "small"], "the next tests would have run with another text size")
+        let made = calls.count
+        try SimulatorDisplay.restore("U")
+        XCTAssertEqual(calls.count, made, "nothing is left to put back")
+    }
+
+    func testItsOwnSettingsComeBackWhenTheLookFails() throws {
+        set = ["appearance": "light", "content_size": "large"]
+        XCTAssertThrowsError(try shown(appearance: "dark") { throw StudioError.value("no picture") })
+        XCTAssertEqual(set["appearance"], "light")
+    }
+
+    /// The owner's Stop ends the process in the middle of a look: the next look or test finds what it left, and does not take it for the simulator's own.
+    func testALookThatWasStoppedMidwayIsPutRight() throws {
+        set = ["appearance": "light", "content_size": "small"]
+        XCTAssertThrowsError(try shown(textSize: "largest") { self.broken = true }) { XCTAssertTrue("\($0)".contains("did not get its content_size (small) back"), "\($0)") }
+        XCTAssertEqual(set["content_size"], "accessibility-extra-extra-extra-large")
+        broken = false
+        try shown(appearance: "dark") { XCTAssertEqual(self.set["content_size"], "small") }
+        XCTAssertEqual(set, ["appearance": "light", "content_size": "small"])
+    }
+
+    func testAPlainLookAsksTheSimulatorNothing() throws {
+        try shown()
+        XCTAssertEqual(calls, [])
+    }
+
+    func testWhatCannotBeShownIsRefused() throws {
+        set = ["appearance": "light"]
+        XCTAssertThrowsError(try shown(appearance: "sepia")) { XCTAssertTrue("\($0)".contains("light or dark"), "\($0)") }
+        XCTAssertThrowsError(try shown(textSize: "huge")) { XCTAssertTrue("\($0)".contains("normal or largest"), "\($0)") }
+        XCTAssertThrowsError(try shown(appearance: "dark", textSize: "largest"), "this simulator has no text size") { XCTAssertTrue("\($0)".contains("content_size"), "\($0)") }
+        XCTAssertEqual(set, ["appearance": "light"])
+        XCTAssertThrowsError(try shown("macos", appearance: "dark")) { XCTAssertTrue("\($0)".contains("iOS Simulator"), "\($0)") }
+    }
+}
+
 final class KeyTests: XCTestCase {
     // A character without a key of its own got the code of "a": cmd+. (stop) selected everything, and the next typed text replaced it.
     func testACombinationNamesItsOwnKey() throws {

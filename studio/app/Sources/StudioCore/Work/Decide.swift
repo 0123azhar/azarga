@@ -96,7 +96,10 @@ public enum Decide {
                 if let pend = pend {
                     let ids = pend["ids"].strings, checks = pend["checks"].strings
                     if ids.count == checks.count {
-                        text += zip(ids, checks).map { "[\($0)] \($1)" }
+                        let notes = pend["notes"].strings           // none in a question that an earlier version saved
+                        text += zip(ids, checks).enumerated().map { i, c in
+                            "[\(c.0)] \(c.1)" + (notes.indices.contains(i) && !notes[i].isEmpty ? "\nThe reviewer says: \(notes[i])" : "")
+                        }
                     }
                     let answers = ids.count > 1 && ids.count == checks.count       // one answer per quick check
                         ? [verified] + zip(ids, checks).map { failsPrefix + "\($0) — \($1.count > 70 ? $1.cut(69) + "…" : $1)" } : [verified, stillFails]

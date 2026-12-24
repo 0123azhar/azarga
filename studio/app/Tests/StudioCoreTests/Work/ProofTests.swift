@@ -23,6 +23,62 @@ final class ProofTests: WorkflowBase {
         XCTAssertEqual(findings.map { $0["detail"].s }, failures)
     }
 
+    /// Pilot app #28: 124 tests passed on the tablet and 3 failed, and the owner was told to repair the signing. A build that is signed says so
+    /// in its log ("Provisioning Profile: …"), and the tests failed with words of their own instead of XCTAssert.
+    func testAFailureSeenOnADeviceIsNoSigningProblem() {
+        let signed = "    Signing Identity:     \"Apple Development: A B\"\n    Provisioning Profile: \"iOS Team Provisioning Profile: *\"\n"
+        let ran = signed + "Test.swift:9: error: -[T testDoor] : failed - The door is locked\nTest Case '-[T testDoor]' failed (5.0 seconds).\nTest Case '-[T testB]' passed (0.1 seconds).\n"
+        let tests: JSON = ["passed": 1, "failed": 1, "failures": ["testDoor(): failed - The door is locked"]]
+        XCTAssertEqual(Apple.blockerOf(ran + "** TEST FAILED **", tests: tests), "")
+        XCTAssertTrue(Apple.blockerOf(ran + "error: Lost connection: the device was locked", tests: tests).hasPrefix("Unlock"), "it stopped the rest of the tests")
+        XCTAssertEqual(Apple.blockerOf(signed + "App.swift:3: error: cannot find 'x' in scope"), "", "a build that does not compile")
+        for real in ["error: No profiles for 'a.b' were found", "error: \"App\" requires a provisioning profile.", "error: Provisioning profile \"X\" doesn't include the device"] {
+            XCTAssertTrue(Apple.blockerOf(signed + real).hasPrefix("Signing"), real)
+        }
+    }
+
+    /// Pilot app #28 asked its owner to "prove the reported behavior works; do not merely hide an error, swallow a failure …".
+    func testTheOwnerIsAskedInTheWordsOfTheReport() throws {
+        try Config.set("learn.needs.enabled", false)
+        defer { try? Config.set("learn.needs.enabled", true) }
+        let rule = Verification.fixCriteria(0)[1], w: JSON = ["id": 0, "kind": "fix", "title": "The second photo replaces the first"]
+        func needs(_ method: String, _ passed: Bool = false) -> [JSON] {
+            Proof.requirements(w, ["The list is sorted.", rule], ["acceptance_checks": [["criterion": J(rule), "method": J(method), "passed": .bool(passed), "evidence": "Add two photos, then open the first."]]])
+        }
+        let asked = needs("real-device")
+        XCTAssertEqual(asked.map { $0["id"].s }, ["AC0", "AC1", "AC2"])
+        XCTAssertEqual(asked[0]["criterion"], w["title"])
+        XCTAssertEqual(asked[0]["needs"], J(["real-device"]))
+        XCTAssertEqual(asked[2]["needs"], J(["automated"]), "no person can answer the studio's own rule")
+        XCTAssertEqual(needs("automated", true).map { $0["id"].s }, ["AC1", "AC2"])
+
+        // Two rules, one of them seen: the other one still has to be. And the audit can send the question to a person.
+        let other = Verification.fixCriteria(0)[0]
+        func check(_ text: String, _ passed: Bool, _ evidence: String) -> JSON { ["criterion": J(text), "method": "real-device", "passed": .bool(passed), "evidence": J(evidence)] }
+        for seen in [[check(rule, false, "Open it."), check(other, true, "Seen.")], [check(other, true, "Seen."), check(rule, false, "Open it.")]] {
+            XCTAssertEqual(Proof.requirements(w, [rule, other], ["acceptance_checks": .array(seen)])[0]["qa"]["evidence"], "Open it.")
+        }
+        let both = Proof.requirements(w, [rule, other], ["acceptance_checks": [check(rule, false, "Open it."), check(other, false, "Close it.")]])
+        XCTAssertEqual(both[0]["qa"]["evidence"], "Open it. Close it.")
+        XCTAssertEqual(Proof.requirements(w, ["The list is sorted."], [:], extraOwner: ["AC0"])[0]["needs"], J(["real-device", "owner"]))
+        let check = Proof.quickChecks(try Proof.ledger(w, criteria: [rule], report: ["gaps_only": true, "acceptance_checks": [["criterion": J(rule), "method": "real-device", "passed": false,
+                                                                                    "evidence": "Add two photos, then open the first."]]], candidate: "c"))[0]
+        XCTAssertEqual([check["id"].s, check["check"].s, check["how"].s], ["AC0", w["title"].s, "Add two photos, then open the first."])
+    }
+
+    /// A reviewer's draft of a test fails on the phone, or passes there: neither says anything about the finished build.
+    func testWhatAnAgentTriesOnADeviceIsNoProof() throws {
+        let w = try XCTUnwrap(DB.work(try Projects.enqueue(slug, "feature", "Camera preview")))
+        let report: JSON = ["acceptance_checks": [["criterion": "The camera shows a preview.", "method": "real-device", "passed": false, "evidence": "not seen"]]]
+        for result in ["fail", "pass"] {
+            for (kind, check, said) in [("simulator", "test", "pass"), ("real-device", "agent-test", result)] {
+                try DB.x("INSERT INTO evidence(project,work_id,commit_sha,kind,check_name,target,result) VALUES(?,?,'c',?,?,?,?)", slug, w["id"], kind, check, kind, said)
+            }
+            let item = try Proof.ledger(w, criteria: ["The camera shows a preview."], report: report, candidate: "c")["items"][0]
+            XCTAssertEqual([item["status"].s, item["missing"][0].s], ["missing", "real-device"], result)
+        }
+    }
+
     func testLaterBuildKeepsCandidateTestEvidence() throws {
         let wid = try Projects.enqueue(slug, "fix", "Check sorting")
         let work = try XCTUnwrap(DB.work(wid))

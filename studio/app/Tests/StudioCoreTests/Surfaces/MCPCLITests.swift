@@ -173,6 +173,34 @@ final class MCPTests: Base {
                                         ["xcrun", "simctl", "bootstatus", "A0B1C2D3-E4F5-6789-ABCD-0123456789AB", "-b"]])
     }
 
+    /// Three tests failed only on the owner's tablet, and the agent that had to repair them could run them nowhere but in the simulator.
+    func testATestRunsOnTheConnectedDevice() throws {
+        var calls: [String] = []
+        let saved = (MCPServer.devices, MCPServer.xcode)
+        defer { (MCPServer.devices, MCPServer.xcode) = saved }
+        let tablet: JSON = ["name": "Tablet", "udid": "U1", "type": "iPad", "paired": true, "available": true, "dev_mode": true]
+        MCPServer.xcode = { _, _, plat, action, d in
+            calls.append("\(plat):\(action):\(d?["udid"].s ?? "")")
+            return ["result": "pass", "summary": "ok"]
+        }
+        let srv = try server("engineer")
+        MCPServer.devices = { [["name": "Phone", "udid": "U2", "type": "iPhone", "paired": true, "available": false, "dev_mode": true, "state": "unavailable"], tablet] }
+        XCTAssertTrue(srv.call("apple_test", ["platform": "ios-device"]).hasPrefix("OK: test ios-device on Tablet: pass"))
+        XCTAssertEqual(calls, ["ios-device:test:U1"])
+        let phone = srv.call("apple_test", ["platform": "ios-device", "device": "Phone"])
+        XCTAssertTrue(phone.contains("Unlock Phone"), "the one that was asked for, or none: \(phone)")
+        let none = srv.call("apple_test", ["platform": "ios-device", "device": "Watch"])
+        XCTAssertTrue(none.contains("no device matches 'Watch'"), none)
+        XCTAssertEqual(calls.count, 1)
+        try DB.x("UPDATE projects SET platforms='[\"ios\"]' WHERE slug='demo'")
+        XCTAssertTrue(srv.call("apple_test", ["platform": "ios-device"]).hasPrefix("FAIL"), "an app for the iPhone is not tested on an iPad")
+        try DB.x("UPDATE projects SET platforms='[\"ios\",\"ipados\"]' WHERE slug='demo'")
+        XCTAssertTrue(srv.call("apple_build", ["platform": "ios-device"]).hasPrefix("FAIL"), "apple_install_launch builds for a device")
+        MCPServer.devices = { [] }
+        XCTAssertTrue(srv.call("apple_test", ["platform": "ios-device"]).contains("no iPhone or iPad connected"))
+        XCTAssertEqual(calls.count, 1)
+    }
+
     func testInstallLaunchResolvesDeviceOnce() throws {
         let dev: JSON = ["name": "iPad", "udid": "U1", "available": true, "state": "available (paired)", "type": "iPad", "model": "x", "os": "27"]
         var calls: [String] = []

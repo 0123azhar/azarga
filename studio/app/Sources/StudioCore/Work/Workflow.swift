@@ -470,7 +470,7 @@ public enum Workflow {
         let fixing = w["kind"].s == "fix"
         let problem = Verification.brief(w)
         let report = fixing ? "REPORTED PROBLEM: " + problem.cut(800)
-            + "\nFor this fix, also look beyond the diff for anything that could still cause the reported problem. " + staleState + " " : ""
+            + "\nFor this fix, also look beyond the diff for anything that could still cause the reported problem. " + staleState + " " : w["kind"].s == "qa" ? "WHAT THIS REVIEW IS FOR: \(problem.cut(800)) " : ""
         let checked = s["verified_sha"].s == candidate
         let checkAdvice = checked ? "Studio already ran the configured suite at this commit: "
             + s["verify"]["results"].arr.map { "\($0["target"].s) \($0["result"].s) \($0["summary"].s.cut(120))" }.joined(separator: "; ")
@@ -483,7 +483,7 @@ public enum Workflow {
         s["qa_runs"] = .int(s["qa_runs"].int + 1)
         let (answer, r) = try Experts.dispatch(wid, "qa", "qa", "Independent QA: \(w["title"].s)",
                                              pick.recheck ? recheckPrompt(s["qa"], since: since, acc: acc)
-                                                + (fixing ? "\nREPORTED PROBLEM: \(problem.cut(300))\n" : "\n") + scope + (looks ? Look.review : "") : scope + whatToReview(s, open) + checkAdvice + "If a check hangs or "
+                                                + (fixing ? "\nREPORTED PROBLEM: \(problem.cut(300))\n" : "\n") + scope + (looks ? Look.review(p) : "") : scope + whatToReview(s, open) + checkAdvice + "If a check hangs or "
                                              + "times out, report it as a P1 finding with its last output instead of rerunning or working around it. "
                                              + (Checks.commands(p).isEmpty ? "" : "This project is verified by project_check only (it has no Xcode project): "
                                                 + "the apple_* and ui_* tools do not apply here, so do not call them and do not fail the verdict for their absence. ")
@@ -493,11 +493,12 @@ public enum Workflow {
                                              + "Mark each finding: kind defect (a code change would fix it) or proof-gap (only device/owner evidence is missing), and "
                                              + "explains_report when it alone could cause the reported problem. " + report
                                              + "Add regression tests for behavior the existing tests miss; never a test that only searches the source text.\nBuilder's root cause: \(s["build"]["root_cause"].s)\nBuilder's summary: \(s["build"]["summary"].s)\n"
-                                             + "Files changed: \(s["build"]["files"].strings.joined(separator: ", "))" + (looks ? Look.review : ""), Schemas.qaReport,
+                                             + "Files changed: \(s["build"]["files"].strings.joined(separator: ", "))" + (looks ? Look.review(p) : ""), Schemas.qaReport,
                                              risk: Verification.risk(wid, kind: w["kind"].s), acceptance: acc, avoidProvider: s["build"]["provider"].str,
                                              tier: pick.tier, attempt: s["debug_round"].int, recheck: pick.recheck)
         var data = answer
         data["acceptance_checks"] = Proof.named(answer, acc)
+        if looks { data["look"] = Look.scores(answer, before: s["qa"]["look"]) }
         s["reopened"] = .null
         try commit(p, &s, "qa", r, "test: QA for work \(wid)")
         let qaHead = Git.head(p["workdir"].s)                    // QA's own test commit: the next re-check diffs from here
@@ -526,7 +527,11 @@ public enum Workflow {
             !$0["passed"].truthy && ["owner", "real-device"].contains($0["method"].s)
         }
         let plain = looks ? Look.findings(data) : []
-        if looks { Activity.append(wid, "QA: \(Look.summary(data))") }
+        if looks {
+            Activity.append(wid, "QA: \(Look.summary(data))")
+            let missed = Look.missed(data)
+            if missed.isEmpty { try AppState.dropFollowUp(p["slug"].s, Look.later(wid)) } else { try AppState.addFollowUps(p["slug"].s, wid, [Look.followUp(wid, missed)]) }
+        }
         let blocking = plain + (gapsOnly ? [] : defects.filter { ["P0", "P1"].contains($0["severity"].s) || (fixing && $0["explains_report"].truthy) }
             + accFindings.filter { f in !accGaps.contains(f) })
         let passed = (data["verdict"].s == "pass" || (defects.isEmpty && (!all.isEmpty || awaitingObservation))) && blocking.isEmpty
@@ -637,7 +642,7 @@ public enum Workflow {
         }
         if gapsOnly, need.isEmpty { need = s["qa"]["proof_gaps"].arr.map { $0["title"].s.cut(120) } }
         s["verification"] = ["status": "human-needed", "commit": J(candidate), "missing": J(need), "checks": J(checks.map { $0["check"].s }),
-                             "ids": J(checks.map { $0["id"].s })]
+                             "ids": J(checks.map { $0["id"].s }), "notes": J(checks.map { $0["how"].s })]
         s["blocked"] = J("verification needed: " + need.joined(separator: "; "))
         try DB.workSet(wid, ["next_action": Proof.ownerAction(checks, candidate: candidate, mac: Proof.onMac(p, w), deviceRun: s["device_run"])])
         return nil
@@ -864,14 +869,14 @@ public enum Workflow {
         guard let w = try DB.work(workId), let row = try DB.one("SELECT state FROM wf WHERE work_id=?", workId),
               let st = JSON.parse(row["state"].s) else { return nil }
         if st["blocked"].s.hasPrefix("verification needed:") {
-            return ["candidate": st["verification"]["commit"], "checks": st["verification"]["checks"], "ids": st["verification"]["ids"], "gate": true]
+            return ["candidate": st["verification"]["commit"], "checks": st["verification"]["checks"], "ids": st["verification"]["ids"], "notes": st["verification"]["notes"], "gate": true]
         }
         let candidate = firstNonEmpty(st["candidate_sha"].s, st["proof"]["commit"].s, st["verification"]["commit"].s)
         guard !candidate.isEmpty else { return nil }              // nothing built yet: there is nothing to test on a device
         let ledger = try Proof.ledger(w, criteria: acceptance(st, w), report: st["qa"], candidate: candidate, extraOwner: Set(st["audit_owner"].strings))
         let checks = Proof.quickChecks(ledger)
         guard !checks.isEmpty else { return nil }
-        return ["candidate": J(candidate), "checks": J(checks.map { $0["check"].s }), "ids": J(checks.map { $0["id"].s }), "gate": false]
+        return ["candidate": J(candidate), "checks": J(checks.map { $0["check"].s }), "ids": J(checks.map { $0["id"].s }), "notes": J(checks.map { $0["how"].s }), "gate": false]
     }
 
     public static func ownerVerification(_ workId: Int, passed: Bool, failed: [String] = [], note: String = "", actor: String) throws {

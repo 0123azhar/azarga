@@ -949,13 +949,16 @@
             "openWorldHint": false,
             "readOnlyHint": false
           },
-          "description": "Use an app yourself to test it: action launch (platform macos|ios-sim, simulator), view (query), tap (id|label|x,y), type (text, id|label), key (key, e.g. return, cmd+s), scroll (dy, id|label) or quit. Returns elements and a screenshot.",
+          "description": "Use an app yourself to test it: action launch (platform macos|ios-sim, simulator), view (query; in a simulator also appearance light|dark, text_size normal|largest), tap (id|label|x,y), type (text, id|label), key (key, e.g. return, cmd+s), scroll (dy, id|label) or quit. Returns elements and a screenshot.",
           "inputSchema": {
             "properties": {
               "action": {
                 "type": "string"
               },
               "app": {
+                "type": "string"
+              },
+              "appearance": {
                 "type": "string"
               },
               "dy": {
@@ -980,6 +983,9 @@
                 "type": "string"
               },
               "text": {
+                "type": "string"
+              },
+              "text_size": {
                 "type": "string"
               },
               "x": {

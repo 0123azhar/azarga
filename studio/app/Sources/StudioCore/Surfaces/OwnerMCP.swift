@@ -372,10 +372,10 @@ public final class OwnerMCP {
                 let m = try Restore.save(repo: Sync.adopted(p) ? p["repo"].s : p["workdir"].s, note: a["note"].s)
                 return fmt(true, "restore point \(m["name"].s) saved", m)
             },
-            .init(name: "app_ui", desc: "Use an app yourself to test it: action launch (platform macos|ios-sim, simulator), view (query), tap (id|label|x,y), "
+            .init(name: "app_ui", desc: "Use an app yourself to test it: action launch (platform macos|ios-sim, simulator), view (query; in a simulator also appearance light|dark, text_size normal|largest), tap (id|label|x,y), "
                   + "type (text, id|label), key (key, e.g. return, cmd+s), scroll (dy, id|label) or quit. Returns elements and a screenshot.",
                   params: [s("app"), s("action"), s("platform", required: false), s("simulator", required: false), s("query", required: false),
-                           i("id", anyInt, required: false), s("label", required: false), s("text", required: false), s("key", required: false),
+                           s("appearance", required: false), s("text_size", required: false), i("id", anyInt, required: false), s("label", required: false), s("text", required: false), s("key", required: false),
                            i("x", coord, required: false), i("y", coord, required: false), i("dy", coord, required: false)]) { [unowned self] a in
                 let srv = try MCPServer(role: "qa", project: a["app"].s, actor: actor)
                 var args = a
