@@ -178,9 +178,11 @@ public enum Verification {
         return s.lowercased()
     }
 
-    /// The criterion itself asks for an automated test ("A unit test shows …"): rules add no device/owner need.
+    /// The criterion itself asks for an automated test ("A unit test shows …", "A UI check in the iOS Simulator shows …"): its words add no
+    /// device/owner need. QA, which has read the test, and the audit still can.
     static func asksAutomated(_ c: String) -> Bool {
-        Rx("^\\s*(an? )?(unit|ui|automated|regression|integration)? ?tests? (shows?|proves?|verif(y|ies)|asserts?|confirms?|checks?)\\b", ci: true).test(c)
+        Rx("^\\s*(an? )?(unit|ui|automated|regression|integration)? ?(tests?|(tests?|checks?) in the (ios |ipados |watchos |tvos |visionos )?simulator) "
+            + "(shows?|proves?|verif(y|ies)|asserts?|confirms?|checks?)\\b", ci: true).test(c)
     }
 
     static func inferredMethods(_ text: String) -> Set<String> {

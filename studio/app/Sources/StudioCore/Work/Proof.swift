@@ -48,8 +48,8 @@ public enum Proof {
         for (i, c) in criteria.enumerated() {
             var why: [String: String] = [:]
             let discipline = isDiscipline(c)
-            if !discipline {
-                let rule = Verification.asksAutomated(c) ? [] : Verification.inferredMethods(c)
+            if !discipline, !Verification.asksAutomated(c) {         // that one says itself what proves it: its words are no reason for a phone
+                let rule = Verification.inferredMethods(c)
                 if rule.contains("real-device") { why["real-device"] = "rule" }
                 if rule.contains("owner") { why["owner"] = "rule" }
                 if let m = learned(c) {

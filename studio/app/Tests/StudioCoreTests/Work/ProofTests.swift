@@ -317,6 +317,20 @@ final class ProofTests: WorkflowBase {
         XCTAssertEqual(Proof.requirements([:], ["The alarm rings at the set time"], .null)[0]["needs"], J(["automated", "real-device", "owner"]), "unsure model keeps the rule")
     }
 
+    /// Pilot app #28: four criteria began with "A unit test shows", the tests passed, and the owner was asked to check two of them on a phone,
+    /// because the words "recorded" and "alarm" look like it. QA has read the test, so it can still say that the test cannot show it.
+    func testACriterionThatNamesItsTestIsNotSentToAPhoneByItsWords() throws {
+        let saved = Proof.learned
+        defer { Proof.learned = saved }
+        Proof.learned = { _ in (device: 0.95, owner: 0.9, basis: "test") }
+        let w: JSON = ["id": 1, "kind": "feature", "title": "Notes", "payload": [:]]
+        let named = ["A unit test shows that a recorded note is linked to the second alarm.", "A UI check in the iOS Simulator shows both alarms in the list."]
+        let needs = Proof.requirements(w, named + ["The recorded note is heard."], .null).map { $0["needs"].strings }
+        XCTAssertEqual(needs, [["automated"], ["automated"], ["automated", "real-device", "owner"]])
+        let qa: JSON = ["acceptance_checks": [["criterion": "AC1: a note is linked", "method": "real-device", "passed": false, "evidence": "the test uses a fake recorder"]]]
+        XCTAssertEqual(Proof.requirements(w, named, qa)[0]["needs"].strings, ["automated", "real-device"])
+    }
+
     /// A plan numbered the owner's criteria, and the pilot app's item #26 had each of them twice: nine more checks for every review. The
     /// number also hid "A unit test shows" from the rule that a test is enough, so a real iPhone was asked for.
     func testAPlansNumberedCriteriaAreTheOwnersCriteria() {
