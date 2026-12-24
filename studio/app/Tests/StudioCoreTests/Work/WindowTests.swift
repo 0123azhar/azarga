@@ -38,6 +38,26 @@ final class QuestionTests: WorkflowBase {
         for text in [q.text, page, own] { XCTAssertFalse(text.contains("verification needed") || text.contains("STUCK"), text) }
     }
 
+    /// An answer waits some seconds for an Undo. When the work was built again meanwhile and stopped for the same reason, the question read the
+    /// same, and the owner's "it works" counted for a build that nobody had tested.
+    func testTheSameWordsAboutTheNextBuildAreAnotherQuestion() throws {
+        let w = try asked(criteria).work
+        func stopped(at commit: String) throws -> Question {
+            var st = try XCTUnwrap(JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", w)?["state"].str))
+            st["blocked"] = "token budget: work #\(w) used its 400k-token limit"
+            st["candidate_sha"] = J(commit)
+            try DB.x("UPDATE wf SET state=? WHERE work_id=?", st.dump(), w)
+            try DB.workSet(w, ["state": "blocked", "blocker": st["blocked"].s, "next_action": ""])
+            return try XCTUnwrap(Question.about(work: w, in: AppState.state()))
+        }
+        let shown = try stopped(at: String(repeating: "a", count: 40)), next = try stopped(at: String(repeating: "b", count: 40))
+        XCTAssertEqual([shown.text], [next.text])
+        XCTAssertTrue(next.buttons.contains(Decide.verified))
+        XCTAssertFalse(try AppState.act(w, Decide.verified, asked: shown.key)["ok"].truthy)
+        XCTAssertEqual(try DB.q("SELECT id FROM evidence WHERE work_id=? AND kind='owner-observed'", w).count, 0)
+        XCTAssertTrue(try AppState.act(w, Decide.verified, asked: next.key)["ok"].truthy)
+    }
+
     func testOneCheckKeepsItsTwoButtons() throws {
         let q = try asked([criteria[0]]).question
         XCTAssertEqual(q.checks.count, 0)

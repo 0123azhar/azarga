@@ -319,7 +319,7 @@ struct PlatformWindow: View {
                     } else if n.state == "skip", let wid = n.code["work"].optInt, !n.code["key"].s.isEmpty {
                         let key = "step-\(wid)-\(n.code["key"].s)"
                         Button { store.act(key: key) { AppState.runStep(wid, n.code["key"].s) } } label: { Label("Run this step", systemImage: "play.fill") }
-                            .buttonStyle(Pill(primary: true)).disabled(store.busy.contains(key))
+                            .buttonStyle(Pill(primary: true)).disabled(store.busy.contains(key) || store.held.waits(wid))
                             .help("Runs \(n.title) and the steps after it again on work #\(wid), which keeps its history")
                     } else if n.state == "cur stuck" {
                         if Question.about(work: n.work, in: store.state) == nil {      // such as an app that is deactivated

@@ -218,7 +218,19 @@ struct NoticeBar: View {
     @EnvironmentObject var store: Store
     @Environment(\.controlActiveState) private var window
     var body: some View {
-        VStack(spacing: 0) { if !store.message.isEmpty { notice } }
+        VStack(spacing: 0) {
+            ForEach(store.held.all) { a in
+                HeldAnswer(answer: a).font(.callout)
+                    .padding(10).glass(RoundedRectangle(cornerRadius: 14, style: .continuous), tint: Theme.accent.opacity(0.25))
+                    .padding(.horizontal, 20).padding(.vertical, 8)
+            }
+            if !store.message.isEmpty { notice }
+        }
+            .onChange(of: store.held.all) { old, new in
+                if window == .key, new.count > old.count, let a = new.last {
+                    AccessibilityNotification.Announcement("\(a.said). Recorded in \(Int(HeldAnswers.seconds)) seconds unless you undo it.").post()
+                }
+            }
             .onChange(of: store.message) {               // VoiceOver does not notice a line that appears above the page
                 if window == .key, !store.message.isEmpty { AccessibilityNotification.Announcement((store.failed ? "Failed: " : "") + store.message).post() }
             }

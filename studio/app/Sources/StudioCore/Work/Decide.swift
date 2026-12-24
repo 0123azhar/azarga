@@ -106,7 +106,8 @@ public enum Decide {
                     // the studio's own device run was blocked (locked, untrusted): fixing the device and trying again lets it check itself
                     if st["device_run"]["result"].s == "blocked" { options.insert(retry, at: options.count - 1) }
                 }
-                out.append(["work": w, "approval": nil, "text": J(text.joined(separator: "\n\n")), "options": J(options)])
+                out.append(["work": w, "approval": nil, "text": J(text.joined(separator: "\n\n")), "options": J(options),
+                            "build": J(([pend?["candidate"].s ?? ""] + (pend?["ids"].strings ?? [])).joined(separator: " "))])
             }
         }
         for a in try Factory.asked() {                     // the work is done; its pull request waits for a yes
@@ -114,6 +115,10 @@ public enum Decide {
         }
         return out
     }
+
+    /// Which question this is. One work item can ask one thing after another, and a finished one asks for its pull request as well. The words
+    /// can be the same for the next build, which the owner has not tested, so the build is a part of it.
+    static func key(_ item: JSON) -> String { firstNonEmpty(item["approval"]["id"].s, "\(item["build"].s)\n\(item["text"].s)") }
 
     /// Whether `choice` answers an approval, which only the owner may do.
     static func isApproval(_ choice: String) -> Bool { choice == approve || choice == deny }
@@ -494,7 +499,8 @@ public enum AppState {
         let running = Scheduler.isRunning(), paused = try DB.kvGet("paused_all").truthy
         return ["running": .bool(running), "status": J(try Decide.statusLine()), "queued": .int(try Decide.queued()),
                 "paused_all": .bool(paused), "can_start": .bool(try !running && !paused && Decide.left() > 0),
-                "decisions": .array(dec.map { ["work": $0["work"]["id"], "app": $0["work"]["project"], "text": $0["text"], "options": $0["options"]] }),
+                "decisions": .array(dec.map { ["work": $0["work"]["id"], "app": $0["work"]["project"], "text": $0["text"], "options": $0["options"],
+                                             "key": J(Decide.key($0))] }),
                 "waits": .array((Config.damage().map { [J("Settings: \($0)")] } ?? []) + lost + (try Notify.waiting()).filter { !ids.contains(Int($0["key"].s.split(separator: ":").first ?? "") ?? -1) }.map { $0["line"] }),
                 "apps": .array(apps)]
     }
@@ -726,8 +732,10 @@ public enum AppState {
     }
 
     /// Apply one choice from the app; start the studio when that leaves work queued and nothing running.
-    public static func act(_ workId: Int, _ choice: String) throws -> JSON {
-        guard let it = try Decide.items().first(where: { $0["work"]["id"].int == workId }), Decide.offers(it, choice) else {
+    /// `asked` is the `Question.key` that the owner saw. Another question that took its place, for instance after an answer from the phone, does
+    /// not get this answer.
+    public static func act(_ workId: Int, _ choice: String, asked: String? = nil) throws -> JSON {
+        guard let it = try Decide.items().first(where: { $0["work"]["id"].int == workId && (asked == nil || Decide.key($0) == asked) }), Decide.offers(it, choice) else {
             return ["ok": false, "message": "That item is no longer waiting, or the choice is not valid for it."]
         }
         let msg = firstNonEmpty(try Decide.apply(it, choice), "Opened the evidence in your text editor")

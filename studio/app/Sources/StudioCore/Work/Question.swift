@@ -10,9 +10,11 @@ extension Workflow {
 
 public struct Question: Identifiable {
     public let work: Int, app: String, text: String, options: [String]
+    /// Tells this question from the next one about the same work (`Decide.key`).
+    public let key: String
 
     public init(_ decision: JSON) {
-        (work, app, text, options) = (decision["work"].int, decision["app"].s, decision["text"].s, decision["options"].strings)
+        (work, app, text, options, key) = (decision["work"].int, decision["app"].s, decision["text"].s, decision["options"].strings, decision["key"].s)
     }
 
     /// A finished item can ask for its pull request while a step that ran again asks something else.

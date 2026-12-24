@@ -276,7 +276,7 @@ struct WorkRow: View {
                             } message: { Text("What you wrote for it is deleted: “\(w["title"].s.cut(200))”") }
                     }
                 }
-                .disabled(store.busy.contains(key))
+                .disabled(store.busy.contains(key) || store.held.waits(id))
             }
         }
         .padding(.leading, 48)

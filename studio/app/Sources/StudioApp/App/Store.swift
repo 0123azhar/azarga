@@ -103,6 +103,7 @@ final class Store: ObservableObject {
             self?.refresh()
             if r["relaunch_studio"].truthy {
                 Task { @MainActor in
+                    while self?.answering == true { try? await Task.sleep(for: .milliseconds(200)) }      // the restart would lose the answer
                     relaunchStudio()
                     self?.say(["ok": true, "message": "Rebuilt Game Studio. This window is still the earlier version: quit it and open it again when you are ready."])
                 }
@@ -176,6 +177,27 @@ final class Store: ObservableObject {
             self?.refresh(shown: key.map { key in { _ = self?.busy.remove(key) } })
         }
     }
+
+    /// Answers to the studio's questions that can still be taken back.
+    @Published private(set) var held = HeldAnswers()
+
+    /// Answer a question. What goes on record waits a moment first, so that a wrong click can be undone.
+    func answer(_ q: Question, _ choice: String, done: ((JSON) -> Void)? = nil) {
+        let key = "decide-\(q.key)"
+        guard HeldAnswers.holds(choice) else { return act(key: key, { try AppState.act(q.work, choice, asked: q.key) }, done: done) }
+        guard !busy.contains(key), let a = held.hold(q.key, of: q.work, choice) else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + HeldAnswers.seconds) { [weak self] in
+            guard let self, held.take(a) else { return }
+            act(key: key, { try AppState.act(q.work, choice, asked: q.key) }, done: done)
+        }
+    }
+
+    func undo(_ a: HeldAnswers.Answer) {
+        if held.undo(a) { say("Taken back. Nothing was recorded, and #\(a.work) still waits for your answer.") }
+    }
+
+    /// Whether an answer is not on record yet, held or just being written.
+    private var answering: Bool { !held.all.isEmpty || busy.contains { $0.hasPrefix("decide-") } }
 
     var decisions: [JSON] { state["decisions"].arr }
 
