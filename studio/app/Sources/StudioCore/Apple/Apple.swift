@@ -317,7 +317,8 @@ public enum Apple {
         let logPath = Files.join(art, "\(action)-\(platform)-\(stamp).log"), bundle = Files.join(art, "\(action)-\(platform)-\(stamp).xcresult")
         let pol = p["policy"]["apple"]
         var args = ["xcodebuild", action, "-project", proj, "-scheme", scheme, "-derivedDataPath", dd]
-        var kind = "", target = "", os = "", sdk = "", devName = "", signing: [String] = []
+        var kind = "", target = "", os = "", sdk = "", devName = "", signing: [String] = [], hold: SimulatorDriver.Hold?
+        defer { hold?.release() }
         switch platform {
         case "macos":
             let own = pol["mac_settings"].strings
@@ -335,7 +336,7 @@ public enum Apple {
                 + (team.isEmpty ? [] : ["DEVELOPMENT_TEAM=\(team)"])
             (kind, target, os, sdk, devName) = ("real-device", "\(d["type"].s) (\(d["model"].s))", d["os"].s, tc["sdks"]["iphoneos"].s, d["name"].s)
         case "ios-sim":
-            if action == "test" { try SimulatorDisplay.prepare(d["udid"].s) } else { try SimulatorDisplay.restore(d["udid"].s) }
+            if action == "test" { hold = try SimulatorDisplay.prepare(d["udid"].s) } else { try SimulatorDisplay.restore(d["udid"].s) }
             args += ["-destination", "platform=iOS Simulator,id=\(d["udid"].s)"]
             (kind, target, os, sdk, devName) = ("simulator", "Simulator \(d["name"].s)", d["runtime"].s, tc["sdks"]["iphonesimulator"].s, d["name"].s)
         default: throw StudioError.value("unknown platform \(platform)")

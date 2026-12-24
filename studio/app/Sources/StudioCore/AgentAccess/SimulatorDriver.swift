@@ -20,14 +20,41 @@ struct SimulatorDriver {
         return r
     }
 
+    private static func lock(_ name: String) throws -> Int32 {
+        try Files.mkdir(home)
+        let fd = open(Files.join(home, name + ".lock"), O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw StudioError.value("cannot write in \(home)") }
+        return fd
+    }
+
+    private static func wait(_ fd: Int32, _ how: Int32) throws {
+        while flock(fd, how) != 0 { guard errno == EINTR else { throw StudioError.value("cannot lock a file in \(home)") } }
+    }
+
     /// One process at a time: the studio's window, its scheduler and the tools of each agent are processes of their own.
     private static func alone<T>(_ udid: String, _ body: () throws -> T) throws -> T {
-        try Files.mkdir(home)
-        let fd = open(Files.join(home, "run-\(udid).lock"), O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { throw StudioError.value("cannot write in \(home)") }
+        let fd = try lock("run-\(udid)")
         defer { close(fd) }
-        while flock(fd, LOCK_EX) != 0 { guard errno == EINTR else { throw StudioError.value("cannot lock \(home)") } }
+        try wait(fd, LOCK_EX)
         return try body()
+    }
+
+    /// Held while the tests of an app run in a simulator: no driver starts there. Several may be held at once, also by other processes.
+    final class Hold {
+        private var fd: Int32
+        init(_ udid: String) throws { fd = try lock("tests-\(udid)"); try wait(fd, LOCK_SH) }
+        func release() { if fd >= 0 { close(fd); fd = -1 } }
+        deinit { release() }
+    }
+
+    static let busy = "the tests of an app run in this simulator, and would lose the screen; try again when they have ended"
+    /// Whether no tests run in this simulator. Waits for their end, but not for ever.
+    static func free(_ udid: String, wait seconds: Double = 120) -> Bool {
+        guard let fd = try? lock("tests-\(udid)") else { return true }
+        defer { close(fd) }
+        let end = now() + seconds
+        while flock(fd, LOCK_EX | LOCK_NB) != 0 { guard now() < end else { return false }; usleep(200_000) }
+        return true
     }
 
     /// The test, built once for each Xcode. It is built beside its place and then moved there, so a build that was stopped is never used.
@@ -51,7 +78,13 @@ struct SimulatorDriver {
     private static func why(_ log: String) -> String { firstNonEmpty(Apple.errorsOf(log, cap: 2).joined(separator: " | "), String(log.trimmed.suffix(300)), "no output") }
 
     /// Start the test unless it runs. It is ready about ten seconds later, and `ask` waits for it: meanwhile an app can be built.
-    func start() throws { _ = try started() }
+    func start(wait: Double = 120) throws {
+        guard Self.free(udid, wait: wait) else { throw StudioError.value(Self.busy) }
+        _ = try Self.begin(self)
+    }
+
+    /// The running test, started if there is none; tests replace it.
+    static var begin: (SimulatorDriver) throws -> JSON = { try $0.started() }
 
     private func started() throws -> JSON {
         try Self.alone(udid) {
@@ -72,6 +105,7 @@ struct SimulatorDriver {
             p.standardInput = FileHandle.nullDevice
             p.standardOutput = FileHandle(forWritingAtPath: log)
             p.standardError = p.standardOutput
+            guard Self.free(udid, wait: 0) else { throw StudioError.value(Self.busy) }                             // since `start` waited
             try p.run()
             var r: JSON = ["dir": J(dir), "tests": J(tests)]
             StoredProcess.remember(p.processIdentifier, in: &r)
@@ -82,44 +116,53 @@ struct SimulatorDriver {
 
     /// End the test, for example because the app's own tests need the simulator.
     static func stop(_ udid: String) {
-        guard running(udid) != nil else { return }
-        try? alone(udid) {
+        try? alone(udid) {                                          // also waits for one that is about to start
             if let r = running(udid) { end(r) }
             try? FileManager.default.removeItem(atPath: record(udid))
         }
     }
 
-    private static func end(_ r: JSON) {
-        _ = try? put(["do": "quit"], in: r["dir"].s)
-        let end = now() + 10
-        while StoredProcess.running(r) != nil, now() < end { usleep(100_000) }
+    private static func end(_ r: JSON, hung: Bool = false) {
+        if !hung {
+            _ = try? put(["do": "quit"], in: r["dir"].s)
+            let end = now() + 10
+            while StoredProcess.running(r) != nil, now() < end { usleep(100_000) }
+        }
         guard let shell = StoredProcess.running(r) else { return }
         _ = Apple.sh(["pkill", "-P", "\(shell)"], timeout: 10)
         for _ in 0..<50 where StoredProcess.running(r) != nil { usleep(100_000) }
     }
 
-    /// The test must not read half a command: it looks only for names that end in ".cmd".
+    /// The path of the command without its ending. The test must not read half a command: it looks only for names that end in ".cmd".
     private static func put(_ command: JSON, in dir: String) throws -> String {
         let name = Files.join(dir, randomHex(6))
         try Files.write(name + ".tmp", command.dump())
         try FileManager.default.moveItem(atPath: name + ".tmp", toPath: name + ".cmd")
-        return name + ".out"
+        return name
     }
 
+    /// How long a step may take, the start of the test included; tests shorten it.
+    static var patience = 90.0
     /// The answer of the test in the simulator to one step; tests replace it.
     static var ask: (SimulatorDriver, JSON) throws -> JSON = { d, command in
-        var r = try d.started()
-        for again in [true, false] {
-            let out = try put(command, in: r["dir"].s), end = now() + 90
+        var r: JSON = [:]
+        for _ in 0..<2 {                                               // it ends by itself after three idle minutes: perhaps just now
+            guard free(d.udid) else { throw StudioError.value(busy) }
+            r = try begin(d)
+            let step = try put(command, in: r["dir"].s), end = now() + patience
+            func answer() -> JSON? {
+                guard let text = Files.read(step + ".out"), let a = JSON.parse(text) else { return nil }
+                try? FileManager.default.removeItem(atPath: step + ".out")
+                return a
+            }
             while now() < end, StoredProcess.running(r) != nil {
-                if let text = Files.read(out), let answer = JSON.parse(text) {
-                    try? FileManager.default.removeItem(atPath: out)
-                    return answer
-                }
+                if let a = answer() { return a }
                 usleep(20_000)
             }
-            guard again, StoredProcess.running(r) == nil else { break }
-            r = try d.started()                                        // it ends by itself after three idle minutes: perhaps just now
+            if let a = answer() { return a }
+            let waiting = (try? FileManager.default.removeItem(atPath: step + ".cmd")) != nil                // nobody may do it later, when it has been sent again
+            if StoredProcess.running(r) != nil { Self.end(r, hung: true); break }
+            if !waiting, command["do"].s != "look" { throw StudioError.value("the simulator driver ended during this step, which may have been done: look with ui_view first") }
         }
         throw StudioError.value("the simulator driver did not answer: \(why(Files.read(Files.join(r["dir"].s, "xcodebuild.log")) ?? ""))")
     }
@@ -136,9 +179,11 @@ struct SimulatorDriver {
 
     // ------------------------------------------------------------------ what is on the screen
     /// The XCUIElement.ElementType values that say something here, under the names that the elements of a Mac have.
-    private static let roles = [7: "AXAlert", 9: "AXButton", 12: "AXCheckBox", 14: "AXPopUpButton", 16: "AXMenuButton", 33: "AXSlider", 37: "AXSegmentedControl", 39: "AXPickerWheel",
+    private static let roles = [7: "AXAlert", 9: "AXButton", 10: "AXRadioButton", 12: "AXCheckBox", 14: "AXPopUpButton", 16: "AXMenuButton", 33: "AXSlider", 34: "AXPageIndicator", 35: "AXProgressIndicator", 36: "AXBusyIndicator", 37: "AXSegmentedControl", 39: "AXPickerWheel",
                                 40: "AXSwitch", 41: "AXSwitch", 42: "AXLink", 43: "AXImage", 44: "AXIcon", 45: "AXSearchField", 48: "AXStaticText", 49: "AXTextField", 50: "AXSecureTextField",
-                                52: "AXTextArea", 54: "AXMenuItem", 75: "AXCell", 79: "AXIncrementor", 80: "AXTab"]
+                                51: "AXDateTimeArea", 52: "AXTextArea", 54: "AXMenuItem", 75: "AXCell", 79: "AXIncrementor", 80: "AXTab"]
+    /// What only holds other parts: the app, a window, the keyboard, bars, lists, a picker, a menu. Anything else that has a label is a "Group".
+    private static let holders: Set = [0, 2, 4, 19, 20, 21, 22, 23, 24, 25, 26, 32, 38, 46, 47, 53]
     private static let usable = UIDrive.actionable.union(["AXPickerWheel", "AXTab", "AXIcon"])
 
     func look() throws -> Screen { Self.screen(try send(["do": "look"])) }
@@ -167,12 +212,13 @@ struct SimulatorDriver {
         let all = r["elements"].arr, whole = CGRect(origin: .zero, size: s.size), keyboard = keyboard(all, whole)
         s.keyboard = keyboard?.block ?? .null
         for (i, e) in all.enumerated() {
-            let depth = e["d"].int, type = e["t"].int, role = roles[type] ?? "", value = e["v"].s
+            let depth = e["d"].int, type = e["t"].int, role = roles[type] ?? (holders.contains(type) || e["l"].s.trimmed.isEmpty ? "" : "AXGroup"), value = e["v"].s
             if let d = inside, depth <= d { inside = nil }
             if let d = row?.depth, depth <= d { row = nil }
             if let d = picker?.depth, depth <= d { picker = nil }
             let label = firstNonEmpty(e["l"].s.trimmed, e["p"].s, e["i"].s, type == 39 ? picker?.label ?? "" : "")
             if type == 38 { picker = (depth, label) }
+            if role == "AXGroup", Rx("\\bscroll bar\\b", ci: true).test(label) { continue }                       // of a list: iOS gives it no type of its own
             let f = frame(e).intersection(whole), middle = CGPoint(x: f.midX, y: f.midY), ofKeyboard = keyboard?.parts.contains(i) ?? false
             let seen = !f.isNull && f.width >= 1 && f.height >= 1 && (ofKeyboard || !s.keyboard.contains(middle)), use = usable.contains(role)
             if ofKeyboard, !seen || !use || label.isEmpty || middle.y >= keyboard?.keys.minY ?? 0 { continue }
@@ -224,7 +270,7 @@ struct SimulatorDriver {
     /// Type into a field. A picker wheel and a slider take the value that they shall show.
     func type(_ text: String, _ pick: Pick?) throws -> String {
         guard let pick else { try send(["do": "type", "text": J(text)]); return "typed \(text.count) characters" }
-        let e = try pick(try look())
+        let s = try look(), e = try pick(s)
         switch e.role {
         case "AXPickerWheel": try at(e.spot, "wheel", ["text": J(text)])
         case "AXSlider":
@@ -233,8 +279,8 @@ struct SimulatorDriver {
         default:
             try at(e.spot, "tap")
             try send(["do": "type", "text": J(text)])
-            let after = try look().els.first { $0.role == e.role && $0.label == e.label && abs($0.frame.minX - e.frame.minX) < 1 }
-            if let after, UIDrive.missed(text, role: e.role, before: e.value, after: after.value) {
+            func values(_ s: Screen) -> String { J((s.els + s.hidden).filter { $0.role == e.role && $0.label == e.label }.map(\.value)).dump() }        // the keyboard may have moved them
+            if UIDrive.missed(text, role: e.role, before: values(s), after: values(try look())) {
                 throw StudioError.value("the text did not reach \(e.role) \"\(firstNonEmpty(e.label, e.value))\": tap it, look with ui_view, then type again")
             }
             return "typed \(text.count) characters"

@@ -39,11 +39,14 @@ enum SimulatorDisplay {
         ["ApplicationAccessibilityEnabled", "AccessibilityEnabled"].map { ["xcrun", "simctl", "spawn", udid, "defaults", "write", "com.apple.Accessibility", $0, "-bool", "true"] }
     }
 
-    /// Make a simulator ready for the tests of an app: nothing else runs in it, and it looks the same each time.
-    static func prepare(_ udid: String) throws {
-        SimulatorDriver.stop(udid)                                         // two test runs in one simulator disturb each other
+    /// Make a simulator ready for the tests of an app: it looks the same each time, and no driver runs in it, which would take the screen from
+    /// them, until the result is released.
+    static func prepare(_ udid: String) throws -> SimulatorDriver.Hold {
+        let hold = try SimulatorDriver.Hold(udid)
+        SimulatorDriver.stop(udid)
         try restore(udid)
         for c in readable(udid) { _ = sh(c) }
+        return hold
     }
 
     /// Give the simulator its own settings back, if a look has changed them.

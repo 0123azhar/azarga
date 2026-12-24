@@ -67,6 +67,13 @@ public enum UIDrive {
             return ["result": "pass", "summary": "launched isolated Game Studio QA instance"]
         }
         guard let p = try DB.project(project) else { throw StudioError.value("unknown project \(project)") }
+        var sim = JSON.null
+        if platform == "ios-sim" {
+            let (sel, st) = Apple.readySimulator(Simulator.wanted(p, simulator))
+            guard let d = sel else { return ["result": "blocked", "summary": st["detail"]] }
+            guard SimulatorDriver.free(d["udid"].s) else { return ["result": "blocked", "summary": J(SimulatorDriver.busy)] }     // before this app is ended: it may be the one under test
+            sim = d
+        }
         end(project, keepDriver: !window)
         var s: JSON = ["platform": J(platform)], launched = 0.0, through = ""
         switch platform {
@@ -91,9 +98,7 @@ public enum UIDrive {
             s["own"] = true
             launched = now()
         case "ios-sim":
-            let (sel, st) = Apple.readySimulator(Simulator.wanted(p, simulator))
-            guard let d = sel else { return ["result": "blocked", "summary": st["detail"]] }
-            let udid = d["udid"].s
+            let d = sim, udid = d["udid"].s
             var noDriver = window ? "the owner looks at the app" : ""
             if !window { do { try SimulatorDriver(udid: udid, bundle: "").start() } catch { noDriver = "\(error)" } }        // gets ready during the build
             if !noDriver.isEmpty, let no = try openWindow(d) { return no }
@@ -118,7 +123,10 @@ public enum UIDrive {
                 }
                 s["driver"] = .bool(noDriver.isEmpty)
             }
-            if !s["driver"].truthy, let no = try findWindow(d, &s) { return no }
+            if !s["driver"].truthy {
+                if let no = try findWindow(d, &s) { return no }
+                launched = now()                                                // the window needs its time too
+            }
             if !window, !noDriver.isEmpty { through = ", through its window, because the driver did not start: \(noDriver.cut(200))" }
         default: throw StudioError.value("platform must be macos or ios-sim")
         }
@@ -185,7 +193,8 @@ public enum UIDrive {
     private static func end(_ project: String, keepDriver: Bool = false) -> QuitResult {
         let s = session(project)
         if s["platform"].s == "ios-sim", let p = try? DB.project(project) {
-            _ = Apple.sh(["xcrun", "simctl", "terminate", s["udid"].s, firstNonEmpty(s["bundle"].s, p["bundle_id"].s)], timeout: 60)
+            // with a driver the session knows the app itself: when it is gone, one that runs now belongs to a test
+            if !s["driver"].truthy || alive(project) { _ = Apple.sh(["xcrun", "simctl", "terminate", s["udid"].s, firstNonEmpty(s["bundle"].s, p["bundle_id"].s)], timeout: 60) }
             if s["driver"].truthy, !keepDriver { SimulatorDriver.stop(s["udid"].s) }
         } else if s["own"].truthy, alive(project) {
             let p = pid(project), end = now() + quitGrace
@@ -365,11 +374,11 @@ public enum UIDrive {
             return now
         }
         let l = label.lowercased()
-        func find(_ els: [El]) -> El? { els.first { $0.label.lowercased() == l } ?? els.first { $0.label.lowercased().contains(l) || $0.value.lowercased().contains(l) } }
-        guard let e = find(els) else {
-            throw StudioError.value(find(hidden) == nil ? "no element labelled '\(label)'" : "'\(label)' is outside the screen or under the keyboard: ui_scroll brings it into sight")
-        }
-        return e
+        func named(_ e: El) -> Bool { e.label.lowercased() == l }
+        func like(_ e: El) -> Bool { e.label.lowercased().contains(l) || e.value.lowercased().contains(l) }
+        if let e = els.first(where: named) { return e }
+        if !hidden.contains(where: named), let e = els.first(where: like) { return e }                  // "Delete" out of sight is not "Delete all data"
+        throw StudioError.value(hidden.contains(where: like) ? "'\(label)' is outside the screen or under the keyboard: ui_scroll brings it into sight" : "no element labelled '\(label)'")
     }
 
     static func activate(_ project: String) {

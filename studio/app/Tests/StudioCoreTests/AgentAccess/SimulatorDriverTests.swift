@@ -130,6 +130,84 @@ final class SimulatorDriverTests: Base {
         XCTAssertEqual(steps[1]["to"].dbl, 0.8)
     }
 
+    /// The first of two like fields stayed empty, so the text in the second counted as lost, and was typed again.
+    func testTextInTheSecondOfTwoLikeFieldsArrived() throws {
+        func fields(_ values: [String]) -> JSON { shown(values.enumerated().map { part(49, "", $1, 1, [20, 100 + 50 * Double($0), 360, 20], placeholder: "Reps") }) }
+        try session(fields(["", ""]), fields(["", ""]), fields(["", "12"]))
+        _ = UIDrive.view("demo")
+        XCTAssertEqual(try UIDrive.type("demo", "12", id: 1, label: ""), "typed 2 characters")
+        XCTAssertEqual(steps[0]["y"].dbl, 160)
+    }
+
+    func testAnExactNameOutOfSightIsNotTakenForALongerOneInSight() throws {
+        try session(shown([part(9, "Delete all data", "", 1, [20, 300, 360, 40]), part(9, "Delete", "", 1, [20, 1200, 360, 40])]))
+        XCTAssertThrowsError(try UIDrive.tap("demo", id: nil, label: "Delete", x: nil, y: nil)) { XCTAssertTrue("\($0)".contains("ui_scroll"), "\($0)") }
+        XCTAssertEqual(steps, [])
+        XCTAssertEqual(try UIDrive.tap("demo", id: nil, label: "all data", x: nil, y: nil), "tapped AXButton \"Delete all data\" at 200,320")
+    }
+
+    func testEveryNamedPartIsListed() throws {
+        try session(shown([part(21, "Demo", "", 1, [0, 0, 400, 60]), part(1, "Volume dial", "40", 1, [20, 100, 100, 100]), part(1, "", "", 1, [0, 0, 400, 800]), part(35, "Upload", "40%", 1, [20, 300, 100, 10]),
+                           part(1, "Vertical scroll bar, 2 pages", "0%", 1, [370, 100, 30, 600]), part(34, "", "page 1 of 3", 1, [20, 700, 100, 10])]))
+        XCTAssertEqual(UIDrive.view("demo").1, """
+        0 Group "Volume dial" = "40" @70,150
+        1 ProgressIndicator "Upload" = "40%" @70,305
+        2 PageIndicator = "page 1 of 3" @70,705
+        """)
+    }
+
+    /// The test in the simulator, for `ask`: a process that runs, and a folder that nobody reads.
+    private func silentDriver(_ command: String = "sleep 60") throws -> () -> [Process] {
+        addTeardownBlock { [was = (SimulatorDriver.begin, SimulatorDriver.patience)] in (SimulatorDriver.begin, SimulatorDriver.patience) = was }
+        var all: [Process] = []
+        SimulatorDriver.patience = 0.6
+        SimulatorDriver.begin = { [tmp] _ in
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/sh")
+            p.arguments = ["-c", command + "; true"]
+            p.currentDirectoryURL = URL(fileURLWithPath: tmp)
+            try p.run()
+            all.append(p)
+            var r: JSON = ["dir": J(tmp)]
+            StoredProcess.remember(p.processIdentifier, in: &r)
+            return r
+        }
+        return { all }
+    }
+
+    private func commands() -> [String] { Files.ls(tmp).filter { $0.hasSuffix(".cmd") } }
+
+    /// Its command stayed in the folder and would have been done later, after the agent had sent it again; and the hung test stayed for good.
+    func testADriverThatDoesNotAnswerIsEndedWithItsCommand() throws {
+        let started = try silentDriver()
+        XCTAssertThrowsError(try SimulatorDriver(udid: "U", bundle: "b").key("return", held: [])) { XCTAssertTrue("\($0)".contains("did not answer"), "\($0)") }
+        XCTAssertEqual(commands(), [])
+        XCTAssertEqual(started().count, 1)
+        started()[0].waitUntilExit()                                              // it was ended: this would take a minute
+    }
+
+    func testAStepIsSentAgainOnlyWhenNobodyTookIt() throws {
+        let idle = try silentDriver("sleep 0.1")
+        XCTAssertThrowsError(try SimulatorDriver(udid: "U", bundle: "b").key("return", held: []))
+        XCTAssertEqual(idle().count, 2, "the first had ended by itself: once more")
+        for f in commands() { try FileManager.default.removeItem(atPath: Files.join(tmp, f)) }
+        let taken = try silentDriver("sleep 0.2; rm -f *.cmd")
+        XCTAssertThrowsError(try SimulatorDriver(udid: "U", bundle: "b").key("return", held: [])) { XCTAssertTrue("\($0)".contains("may have been done"), "\($0)") }
+        XCTAssertEqual(taken().count, 1)
+    }
+
+    /// The tests of one app lost the screen to the driver that another app's review started meanwhile.
+    func testNoDriverStartsWhileTestsRunInItsSimulator() throws {
+        let first = try SimulatorDriver.Hold("U"), second = try SimulatorDriver.Hold("U")
+        XCTAssertFalse(SimulatorDriver.free("U", wait: 0))
+        XCTAssertTrue(SimulatorDriver.free("V", wait: 0))
+        XCTAssertThrowsError(try SimulatorDriver(udid: "U", bundle: "b").start(wait: 0)) { XCTAssertTrue("\($0)".contains("tests"), "\($0)") }
+        first.release()
+        XCTAssertFalse(SimulatorDriver.free("U", wait: 0))
+        second.release()
+        XCTAssertTrue(SimulatorDriver.free("U", wait: 0))
+    }
+
     func testKeys() throws {
         try session(shown(form))
         for k in ["Return", "command+Shift+z", "é"] { XCTAssertEqual(try UIDrive.key("demo", k), "pressed \(k)") }

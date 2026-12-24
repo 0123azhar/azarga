@@ -168,7 +168,10 @@ let found = Apple.errorsOf(log), ends = ["cannot find 'x' in scope", "Fatal erro
         XCTAssertEqual(Proof.sentences("Open it. It is 3.5 MB large.", 16), "Open it.")
         XCTAssertEqual(Proof.sentences("The title\nSteps: tap Add", 15), "The title")
         XCTAssertEqual(Proof.sentences("Is it there? Yes", 12), "Is it there?")
-        XCTAssertEqual(Proof.sentences("Nothing ends here", 7), "Nothing")
+        XCTAssertEqual(Proof.sentences("Nothing ends here", 7), "Nothing…")
+        let run = "The alarm rings twice\n" + String(repeating: "tap Add, then Save, ", count: 40)       // only the title is a whole one
+        XCTAssertTrue(Proof.sentences(run).hasPrefix("The alarm rings twice\ntap Add"), Proof.sentences(run))
+        XCTAssertTrue(Proof.sentences(run).hasSuffix("…"))
         let steps = String(repeating: "Tap the button once more. ", count: 14), w: JSON = ["id": 0, "kind": "fix", "title": "The alarm rings twice", "payload": ["instructions": J(steps + "Expected: it rings once, and " + steps)]]
         let asked = Proof.quickChecks(try Proof.ledger(w, criteria: [], report: [:], candidate: "c"))[0]["check"].s
         XCTAssertTrue(asked.hasPrefix("The alarm rings twice\nTap the button") && asked.hasSuffix("once more."), asked)

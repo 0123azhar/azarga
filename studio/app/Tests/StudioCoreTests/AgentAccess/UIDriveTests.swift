@@ -155,7 +155,9 @@ final class ShownAsTests: Base {
         XCTAssertThrowsError(try shown(textSize: "largest") { self.broken = true })
         broken = false
         calls = []
-        try SimulatorDisplay.prepare("U")
+        let hold = try SimulatorDisplay.prepare("U")
+        XCTAssertFalse(SimulatorDriver.free("U", wait: 0))
+        hold.release()
         XCTAssertEqual(set["content_size"], "small", "what a stopped look left")
         XCTAssertEqual(written, ["ApplicationAccessibilityEnabled", "AccessibilityEnabled"])
     }

@@ -189,15 +189,18 @@ public enum Proof {
         ledger["failed"].arr.map { ["severity": "P1", "title": J("\($0["id"].s) failed its proof"), "detail": J("\($0["criterion"].s) — \($0["failed"].s)".cut(600)), "file": ""] }
     }
 
-    /// The whole sentences and lines that fit: a person is asked to do this, and "Expected: …" comes last. A longer first one is cut.
+    /// The whole sentences and lines that fit: a person is asked to do this, and "Expected: …" comes last. Where they are less than half of
+    /// what fits, such as a title before one long sentence, the text is cut after a word instead.
     static func sentences(_ text: String, _ max: Int = 400) -> String {
         let t = text.trimmed
         guard t.count > max else { return t }
         let head = t.prefix(max)
         for i in head.indices.reversed() where head[i].isNewline || (".!?".contains(head[i]) && t[t.index(after: i)].isWhitespace) {
-            return String(head[...i]).trimmed
+            let whole = String(head[...i]).trimmed
+            if whole.count * 2 >= max { return whole }
         }
-        return String(head)
+        let end = t[head.endIndex].isWhitespace ? head.endIndex : head.lastIndex(where: \.isWhitespace) ?? head.endIndex
+        return String(head[..<end]).trimmed + "…"
     }
 
     /// All outstanding concrete checks for the owner, people-only observations first, each tied to its criterion id.
