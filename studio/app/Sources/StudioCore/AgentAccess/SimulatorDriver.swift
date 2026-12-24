@@ -302,7 +302,8 @@ struct SimulatorDriver {
             let d = Self.drag(left, from, s)
             guard d.start != d.end else { throw StudioError.value("nothing on screen") }
             let way = d.start - d.end
-            try at(CGPoint(x: d.x, y: d.start), "drag", ["to": .double(d.end - (way > 0 ? 10 : -10))])                   // iOS takes the first 10 points for a tap
+            // iOS takes the first 10 points for a tap. From 400 points a second on a list glides further, and a wheel on a busy Mac from less.
+            try at(CGPoint(x: d.x, y: d.start), "drag", ["to": .double(d.end - (way > 0 ? 10 : -10)), "speed": .int(from?.role == "AXPickerWheel" ? 100 : 250)])
             left -= way
         }
         return "scrolled \(Int(want))" + (CGFloat(dy) == want ? "" : " (at most 10000 points per call)")
@@ -311,11 +312,11 @@ struct SimulatorDriver {
     /// One drag of at most `left` points. It does not begin on a wheel or a slider, which would turn instead, unless that is what to scroll.
     static func drag(_ left: CGFloat, _ from: UIDrive.El?, _ s: Screen) -> (x: CGFloat, start: CGFloat, end: CGFloat) {
         let turns: Set = ["AXPickerWheel", "AXSlider"]
-        if let w = from, w.role == "AXPickerWheel" {
-            let step = max(-w.frame.height * 0.4, min(w.frame.height * 0.4, left))
-            return (w.frame.midX, w.frame.midY + step / 2, w.frame.midY - step / 2)
-        }
         let free = s.keyboard.isNull ? s.size.height : s.keyboard.minY, step = max(-free / 2, min(free / 2, left)), x = from?.frame.midX ?? s.size.width / 2
+        if let w = from, w.role == "AXPickerWheel" {                                   // it follows the finger beyond its edge, and stops at a row after each drag
+            let y = min(max(w.frame.midY, step + 11), s.size.height + min(step, 0) - 11)
+            return (x, y, y - step)
+        }
         let low = free * 0.2 + max(step, 0), high = free * 0.85 + min(step, 0), wish = min(max(from?.frame.midY ?? free / 2, low), high)
         let places = [wish] + stride(from: low, through: high, by: 10)
         func turning(_ x: CGFloat, _ y: CGFloat) -> Bool { s.els.contains { turns.contains($0.role) && $0.frame.insetBy(dx: -4, dy: -4).contains(CGPoint(x: x, y: y)) } }

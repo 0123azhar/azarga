@@ -229,7 +229,10 @@ final class SimulatorDriverTests: Base {
         XCTAssertEqual(steps.reduce(0) { $0 + $1["y"].dbl - $1["to"].dbl }, 520, "iOS takes the first 10 points of each for a tap")
         steps = []
         XCTAssertEqual(try UIDrive.scroll("demo", dy: -30, id: nil, label: "Hour"), "scrolled -30")
-        XCTAssertEqual(steps.map { [$0["y"].dbl, $0["to"].dbl] }, [[540, 580]], "this wheel is what to turn")
+        XCTAssertEqual(steps.map { [$0["y"].dbl, $0["to"].dbl, $0["speed"].dbl] }, [[555, 595, 100]], "this wheel is what to turn")
+        steps = []
+        XCTAssertEqual(try UIDrive.scroll("demo", dy: 200, id: nil, label: "Hour"), "scrolled 200")
+        XCTAssertEqual(steps.map { [$0["y"].dbl, $0["to"].dbl] }, [[555, 345]], "in one drag: it stops at a row after each")
         XCTAssertEqual(SimulatorDriver.drag(100, nil, SimulatorDriver.screen(shown([part(39, "", "7", 1, [0, 0, 390, 800])]))).x, 394, "a wheel everywhere: beside it")
         XCTAssertThrowsError(try { self.shows = [shown([], ["w": 0, "h": 0])]; _ = try UIDrive.scroll("demo", dy: 100, id: nil, label: "") }())
     }

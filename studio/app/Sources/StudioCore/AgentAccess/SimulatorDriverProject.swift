@@ -56,7 +56,11 @@ enum SimulatorDriverProject {
 
         @MainActor private func answer(_ c: [String: Any]) -> [String: Any] {
             let app = XCUIApplication(bundleIdentifier: c["app"] as? String ?? ""), home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-            guard app.state.rawValue > XCUIApplication.State.notRunning.rawValue else { return ["error": "the app is not running"] }
+            let late = Date().addingTimeInterval(5)                                                          // on a busy Mac its start is noticed late
+            while app.state.rawValue <= XCUIApplication.State.notRunning.rawValue {
+                guard Date() < late else { return ["error": "the app is not running"] }
+                pause(0.1)
+            }
             if !shown, app.state != .runningForeground { app.activate(); pause(0.5) }                       // this test came to the front when it started
             shown = true
             let alert = home.alerts.firstMatch, asked = alert.exists, front = app.state == .runningForeground, top = asked || !front ? home : app
@@ -68,7 +72,7 @@ enum SimulatorDriverProject {
             case "tap": at("y").tap()
             case "type": app.typeText(text)
             case "key": press(app, text, c["held"] as? [String] ?? [])
-            case "drag": at("y").press(forDuration: 0.05, thenDragTo: at("to"), withVelocity: 250, thenHoldForDuration: 0)     // from 400 on a list glides further
+            case "drag": at("y").press(forDuration: 0.05, thenDragTo: at("to"), withVelocity: XCUIGestureVelocity(number("speed")), thenHoldForDuration: 0)
             case "wheel": if let w = under(app.pickerWheels) { w.adjust(toPickerWheelValue: text) } else { return ["error": "the picker wheel is gone"] }
             case "slide": if let s = under(app.sliders) { s.adjust(toNormalizedSliderPosition: number("to")) } else { return ["error": "the slider is gone"] }
             default: return screen(asked ? alert : top, size: top.frame.size, asked: asked, front: front)
