@@ -106,7 +106,8 @@ public enum Decide {
                     // the studio's own device run was blocked (locked, untrusted): fixing the device and trying again lets it check itself
                     if st["device_run"]["result"].s == "blocked" { options.insert(retry, at: options.count - 1) }
                 }
-                out.append(["work": w, "approval": nil, "text": J(text.joined(separator: "\n\n")), "options": J(options)])
+                out.append(["work": w, "approval": nil, "text": J(text.joined(separator: "\n\n")), "options": J(options),
+                            "build": J(([pend?["candidate"].s ?? ""] + (pend?["ids"].strings ?? [])).joined(separator: " "))])
             }
         }
         for a in try Factory.asked() {                     // the work is done; its pull request waits for a yes
@@ -115,8 +116,9 @@ public enum Decide {
         return out
     }
 
-    /// Which question this is. One work item can ask one thing after another, and a finished one asks for its pull request as well.
-    static func key(_ item: JSON) -> String { firstNonEmpty(item["approval"]["id"].s, item["text"].s) }
+    /// Which question this is. One work item can ask one thing after another, and a finished one asks for its pull request as well. The words
+    /// can be the same for the next build, which the owner has not tested, so the build is a part of it.
+    static func key(_ item: JSON) -> String { firstNonEmpty(item["approval"]["id"].s, "\(item["build"].s)\n\(item["text"].s)") }
 
     /// Whether `choice` answers an approval, which only the owner may do.
     static func isApproval(_ choice: String) -> Bool { choice == approve || choice == deny }

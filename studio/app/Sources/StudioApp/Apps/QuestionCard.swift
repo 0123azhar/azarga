@@ -10,13 +10,13 @@ struct QuestionCard: View {
     @State private var confirmCancel = false
 
     var body: some View {
-        let key = "decide-\(q.work)"
+        let key = "decide-\(q.key)"
         Card {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "sparkles").foregroundStyle(Theme.accent).accessibilityHidden(true)
                 Text(q.text).foregroundStyle(Theme.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
-            if let a = store.held.about(q.work) { HeldAnswer(answer: a) }
+            if let a = store.held.about(q.key) { HeldAnswer(answer: a) }
             Group {
                 if !q.checks.isEmpty { failures }
                 ViewThatFits(in: .horizontal) {                      // beside each other only when every choice can be read
@@ -24,7 +24,7 @@ struct QuestionCard: View {
                     VStack(alignment: .leading) { choices }
                 }
             }
-            .disabled(store.busy.contains(key) || store.held.about(q.work) != nil)
+            .disabled(store.busy.contains(key) || store.held.about(q.key) != nil)
         }
         .confirmationDialog("Cancel #\(q.work)?", isPresented: $confirmCancel) {
             Button("Cancel work item", role: .destructive) { answer(Decide.cancel) }
@@ -73,7 +73,7 @@ struct HeldAnswer: View {
                     .foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
-            Button("Undo") { store.undoAnswer(answer.work) }.buttonStyle(Pill(primary: true))
+            Button("Undo") { store.undo(answer) }.buttonStyle(Pill(primary: true))
                 .accessibilityLabel("Undo the answer about #\(answer.work)")
         }
     }
