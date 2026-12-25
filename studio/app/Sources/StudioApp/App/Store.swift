@@ -283,12 +283,18 @@ final class Store: ObservableObject {
 
     /// The work to watch in an app, when there is news since `mark`; else nil.
     @MainActor func track(_ slug: String, since mark: String) async -> (plan: Track.Plan, mark: String)? {
+        let chosen = watched[slug]
+        return await track(since: mark) { chosen ?? (try? Track.work(slug)).flatMap { $0 } }
+    }
+    /// The same for one work item.
+    @MainActor func track(work id: Int, since mark: String) async -> (plan: Track.Plan, mark: String)? { await track(since: mark) { id } }
+
+    @MainActor private func track(since mark: String, _ which: @escaping @Sendable () -> Int?) async -> (plan: Track.Plan, mark: String)? {
         fetching += 1
         defer { fetching -= 1 }
-        let chosen = watched[slug]
         return await withCheckedContinuation { c in
             worker.run {
-                let new = (chosen ?? (try? Track.work(slug)).flatMap { $0 }).flatMap { id -> (Track.Plan, String)? in
+                let new = which().flatMap { id -> (Track.Plan, String)? in
                     let now = Track.mark(id)
                     return now == mark ? nil : (try? Track.plan(id)).map { ($0, now) }
                 }

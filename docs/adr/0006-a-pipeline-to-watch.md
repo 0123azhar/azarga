@@ -36,3 +36,10 @@ decides whether it holds, and what a check finds is the next instruction.
 
 - **A picture of the app for every change.** The studio takes one when a check or a review looks at the app. More would cost minutes for each item.
 - **The agents' thoughts.** They are long, and what an agent plans is not what it did.
+
+## Platforms and Work (added 2026-12-25)
+
+The two panels below the pipeline speak its language, at the owner's request. An open item shows the round it is in, with the cause that sent it back; earlier rounds are a
+click away, and what it used is behind its token count. A finished item is a line. An OS is a row of its checks: a dot for each test of the last run, when it ran, and below a
+failure its reason without the folders of this Mac. A check that nobody ran is an empty socket, not a grey success. Each item is read by the same `Track.plan`, again only when
+its mark has changed.

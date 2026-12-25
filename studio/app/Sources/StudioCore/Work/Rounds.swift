@@ -71,6 +71,13 @@ extension Track {
         }
         return "\(n == 1 ? "1 test fails" : "\(n) tests fail\(n > 1 ? ", first" : "")"): “\(sentence(m[2]))”"
     }
+    /// The same for one line on a page: no folders of this Mac, no signs that only separate, no more than it takes.
+    static func failure(_ told: String) -> String {
+        let s = why(told).replacingOccurrences(of: #"(?:/[^/\s:|"']+)+/([^/\s:|"']+)"#, with: "$1", options: .regularExpression)
+        let out = s.replacingOccurrences(of: #"\s*[-=_]{4,}\s*|\s+"#, with: " ", options: .regularExpression).replacingOccurrences(of: " | ", with: ": ").trimmed.cut(220)
+        guard out.count > 120, let end = out.last, !".!?)”\"".contains(end), let word = out.lastIndex(of: " ") else { return out }
+        return out[..<word] + "…"                                                   // what was kept ends in the middle of a word
+    }
     static func sentence(_ name: String) -> String {
         let a = Array(name.hasPrefix("test") && name.count > 4 ? String(name.dropFirst(4)) : name)
         var out = ""

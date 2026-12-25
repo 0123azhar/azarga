@@ -1,13 +1,13 @@
 {
-  "originHash" : "ac58374c791a554af6494f2dc9c20b1b084e4b2bab02478b35dd413bd76ff054",
+  "originHash" : "30e427847e992560add746a541d92512d81f5c15dca51c31d6e92f051172541d",
   "pins" : [
     {
       "identity" : "swilchain-public",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/0123azhar/swilchain-public.git",
       "state" : {
-        "revision" : "c12e2c35f0b44cc29e41007d389f5981dc1006cf",
-        "version" : "0.4.7"
+        "revision" : "b2d17a901a17b9c4da14d1cffd20aa6186cd9dad",
+        "version" : "0.4.8"
       }
     }
   ],

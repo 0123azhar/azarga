@@ -41,6 +41,8 @@ public final class StdioMCP: Sendable {
     }
     func remember(_ value: String, for key: String) { try! Blocking.wait { await self.client.remember(value, for: key) } }
     public func reset() { try! Blocking.wait { await self.client.reset() } }
+    /// Ends the server. `reset` only forgets what it listed.
+    public func close() { try! Blocking.wait { await self.client.close() } }
     public func tools() throws -> [JSON] { try Blocking.wait { try await self.client.tools() } }
     public func request(_ method: String, _ params: JSON = [:], timeout: Double = 120) throws -> JSON {
         try Blocking.wait { try await self.client.request(method, params, timeout: timeout) }

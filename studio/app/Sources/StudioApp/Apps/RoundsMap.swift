@@ -8,6 +8,8 @@ struct RoundsMap: View {
     /// When this was read, while somebody works: from then on the clock of the running step goes on by itself.
     let now: Double?
     let stations: [Track.Station], moves: Bool
+    /// Only the last round, for one item of many. Its cells have no moment to go to.
+    var brief = false
     /// Where the owner wants to look: the end of a step.
     let show: (Double) -> Void
     @State private var all = false
@@ -15,7 +17,7 @@ struct RoundsMap: View {
 
     var body: some View {
         // The last two rounds are large, the ones before are a line each, and the oldest are folded.
-        let rounds = p.rounds, hidden = all || rounds.count <= 6 ? 0 : rounds.count - 5
+        let rounds = p.rounds, hidden = all ? 0 : brief ? max(0, rounds.count - 1) : rounds.count <= 6 ? 0 : rounds.count - 5
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: Self.gap) {
                 ForEach(stations, id: \.self) { s in
@@ -26,14 +28,14 @@ struct RoundsMap: View {
             }
             .padding(.bottom, 6)
             if hidden > 0 {
-                Button("\(hidden) earlier rounds") { all = true }.buttonStyle(.borderless).font(.caption).padding(.bottom, 4).help("Show every round of this work")
+                Button("\(hidden) earlier round\(hidden == 1 ? "" : "s")") { all = true }.buttonStyle(.borderless).font(.caption).padding(.bottom, 4).help("Show every round of this work")
             }
-            if rounds.isEmpty { RoundRow(round: .empty, stations: stations, small: false, open: true, moves: false, now: nil, show: show) }
+            if rounds.isEmpty { RoundRow(round: .empty, stations: stations, small: false, open: true, moves: false, now: nil, show: brief ? nil : show) }
             ForEach(rounds.dropFirst(hidden)) { r in
                 let small = r.id <= rounds.count - 2, last = r.id == rounds.count, before = r.id > 1 ? rounds[r.id - 2] : nil
                 if r.id > hidden + 1 || !r.cause.isEmpty { Way(round: r, before: before, stations: stations, small: small, moves: moves && last) }
                 if r.id == 1, !small, let c = r[.build], !c.told.isEmpty { Text("Build: \(c.told)").font(.callout).foregroundStyle(Theme.muted).lineLimit(2).padding(.bottom, 8).help(c.told).textSelection(.enabled) }
-                RoundRow(round: r, stations: stations, small: small, open: last && r.cells.last?.state != .good, moves: moves && last, now: now, show: show)
+                RoundRow(round: r, stations: stations, small: small, open: last && r.cells.last?.state != .good, moves: moves && last, now: now, show: brief ? nil : show)
             }
         }
     }
@@ -65,7 +67,7 @@ private struct Way: View {
 
 private struct RoundRow: View {
     let round: Track.Round, stations: [Track.Station], small: Bool, open: Bool, moves: Bool, now: Double?
-    let show: (Double) -> Void
+    let show: ((Double) -> Void)?
     var body: some View {
         let first = round.cells.first.flatMap { stations.firstIndex(of: $0.station) } ?? 0, end = round.cells.last.flatMap { stations.firstIndex(of: $0.station) } ?? -1
         HStack(spacing: 0) {
@@ -85,7 +87,7 @@ private struct RoundRow: View {
 }
 
 /// A place on the way that the work has not reached.
-private struct Socket: View {
+struct Socket: View {
     var body: some View {
         RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.muted.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [3, 4])).accessibilityHidden(true)
     }
@@ -93,7 +95,7 @@ private struct Socket: View {
 
 private struct StationCell: View {
     let cell: Track.Cell, small: Bool, moves: Bool, now: Double?
-    let show: (Double) -> Void
+    let show: ((Double) -> Void)?
     @State private var told = false
     @State private var over = false
     var body: some View {
@@ -115,7 +117,7 @@ private struct StationCell: View {
         .buttonStyle(.plain).onHover { over = $0 }
         .help("\(cell.station.name): \(caption)\(cell.why.isEmpty || cell.state != .bad ? "" : "\n" + cell.why)")
         .accessibilityLabel("\(cell.station.name): \(caption)").accessibilityHint("Shows what was done there")
-        .popover(isPresented: $told, arrowEdge: .bottom) { CellStory(cell: cell, caption: caption) { told = false; show(cell.to ?? .infinity) } }
+        .popover(isPresented: $told, arrowEdge: .bottom) { CellStory(cell: cell, caption: caption, go: show.map { show in { told = false; show(cell.to ?? .infinity) } }) }
     }
 
     @ViewBuilder private var clock: some View {
@@ -156,14 +158,14 @@ private struct StationCell: View {
 
 /// What was done at a station, in the words of who did it.
 private struct CellStory: View {
-    let cell: Track.Cell, caption: String, go: () -> Void
+    let cell: Track.Cell, caption: String, go: (() -> Void)?
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack { Label("\(cell.station.name): \(caption)", systemImage: cell.station.icon).font(.headline); Spacer(minLength: 20); Text(cell.model).font(.caption).foregroundStyle(Theme.muted) }
             if cell.state == .bad, !cell.why.isEmpty { Text(cell.why.prefix(1).uppercased() + cell.why.dropFirst()).foregroundStyle(Theme.bad) }
             if !cell.told.isEmpty { Text(cell.told) }
             ForEach(cell.runs, id: \.self) { Text($0).font(.callout).foregroundStyle(Theme.muted) }
-            Button("Show this moment") { go() }.help("The code, the app and the log below as they were at the end of this step")
+            if let go { Button("Show this moment", action: go).help("The code, the app and the log below as they were at the end of this step") }
         }
         .textSelection(.enabled).fixedSize(horizontal: false, vertical: true).padding(16).frame(width: 420, alignment: .leading)
     }
@@ -172,7 +174,7 @@ private struct CellStory: View {
 // MARK: What is drawn in a cell
 
 /// One dot for each test: lit when it passed, red when it failed, dark while it has not run.
-private struct TestDots: View {
+struct TestDots: View {
     let passed: Int, failed: Int, total: Int
     var body: some View {
         Canvas { c, size in
@@ -237,7 +239,7 @@ private struct Slots: View {
 
 // MARK: Lines
 
-private struct Edge: View {
+struct Edge: View {
     let color: Color, state: Track.Cell.State, moves: Bool
     var body: some View {
         TimelineView(.animation(minimumInterval: 1 / 20, paused: !moves)) { t in
@@ -249,7 +251,7 @@ private struct Edge: View {
 }
 
 /// Between two stations.
-private struct Pipe: View {
+struct Pipe: View {
     enum State { case none, passed, ahead }
     let state: State, moves: Bool
     var body: some View {
