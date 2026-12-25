@@ -25,7 +25,7 @@ enum Workbench {
               help: "look at and use the window of any Mac app: view [FILTER] lists what is in it, tap LABEL, type TEXT --in LABEL, key cmd+s, scroll 300; --save keeps a picture",
               pos: 1...3) { a, o in raw(try window(a), &o) },
         .init(name: "page", usage: "<PAGE[/TAB]> --save FILE [--size 1240x1200]",
-              help: "a picture of a page of the studio's own window, drawn in the background (nothing comes to the front, no mouse moves): home, app, usage, diagnostics/patterns; long pages need a tall --size",
+              help: "a picture of a page of the studio's own window, drawn in the background (nothing comes to the front, no mouse moves): home, app/NAME (app/NAME@40: its last work as it was after 40%; app/NAME#26@40: that of item 26), usage, diagnostics/patterns; long pages need a tall --size",
               pos: 1...1) { a, o in raw(try page(a.pos[0], save: a["save"] ?? "", size: a["size"] ?? "1240x1200"), &o) },
         .init(name: "device", usage: "[files APP [TEXT] | fetch APP FILE | crashes APP] [--device NAME] [--save DIR]",
               help: "what is on the connected iPhones and iPads, read only. Alone: is each ready, and does a Mac show its screen (then apps on it record silence); files: an app's, newest first; fetch: copy one here and say what is in it (how long and loud a sound is, the values of a .plist); crashes: the newest report",

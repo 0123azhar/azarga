@@ -96,6 +96,14 @@ final class ScratchTests: Base {
         XCTAssertEqual(ctl.suffix(2).map { $0 }, [["shutdown", "A0B1C2D3-E4F5-6789-ABCD-000000000009"], ["delete", "A0B1C2D3-E4F5-6789-ABCD-000000000009"]])
     }
 
+    /// The sample could not be compiled for the Mac, so work in a scratch studio never passed its checks.
+    func testTheSampleCompilesForTheMac() throws {
+        let file = Files.join(tmp, "ContentView.swift")
+        try Files.write(file, Scratch.playground)
+        let r = Sh.run(["xcrun", "swiftc", "-typecheck", "-parse-as-library", "-swift-version", "6", file], timeout: 120)
+        XCTAssertEqual(r.code, 0, r.out + r.err)
+    }
+
     /// A driver that outlived its studio made the folder again, and the name could not be used any more.
     func testRemovingEndsTheDriverFirst() throws {
         simulators()

@@ -567,7 +567,7 @@
     "usage": "<PID|APP> [view|tap|type|key|scroll] [LABEL|TEXT|KEY|DY] [--in LABEL] [--save FILE]"
   },
   {
-    "help": "a picture of a page of the studio's own window, drawn in the background (nothing comes to the front, no mouse moves): home, app, usage, diagnostics/patterns; long pages need a tall --size",
+    "help": "a picture of a page of the studio's own window, drawn in the background (nothing comes to the front, no mouse moves): home, app/NAME (app/NAME@40: its last work as it was after 40%; app/NAME#26@40: that of item 26), usage, diagnostics/patterns; long pages need a tall --size",
     "name": "page",
     "pos": [
       1,

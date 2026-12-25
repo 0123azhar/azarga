@@ -237,6 +237,30 @@ final class Store: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in self?.refresh() }
     }
 
+    /// The moment that a picture of an app's work shows (0…1); nil: how it stands.
+    var trackPlace: Double?
+    /// Whether nothing on a page may move: a picture is taken of it.
+    var still: Bool { quiet }
+
+    /// An older work item that the owner chose to watch again, for each app.
+    @Published var watched: [String: Int] = [:]
+
+    /// The work to watch in an app, when there is news since `mark`; else nil.
+    func track(_ slug: String, since mark: String) async -> (plan: Track.Plan, mark: String)? {
+        fetching += 1
+        defer { fetching -= 1 }
+        let chosen = watched[slug]
+        return await withCheckedContinuation { c in
+            worker.run {
+                let new = (chosen ?? (try? Track.work(slug)).flatMap { $0 }).flatMap { id -> (Track.Plan, String)? in
+                    let now = Track.mark(id)
+                    return now == mark ? nil : (try? Track.plan(id)).map { ($0, now) }
+                }
+                c.resume(returning: new.map { (plan: $0.0, mark: $0.1) })
+            }
+        }
+    }
+
     /// Compute something off the main thread and hand the result back on it.
     func fetch(_ body: @escaping () throws -> JSON, _ done: @escaping (JSON) -> Void) {
         fetching += 1
