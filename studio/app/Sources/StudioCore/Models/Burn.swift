@@ -58,19 +58,22 @@ public enum Burn {
     }
 
     // ---------------------------------------------------------------- the plans
-    /// `plans`: each account with its windows, `tight` being the one that decides. `next`: whether work can start, with whom, or else when.
+    /// Without a fresh reading the studio starts only a few runs an hour, and the room that `providerState` names is a rule, not a measurement.
+    private static func guessed(_ provider: String, _ state: JSON) -> Bool { Accounts.mode(provider) != .key && ["stale", "unavailable"].contains(state["label"].s) }
+
+    /// `plans`: each account with its windows, `tight` being the one that decides. `next`: whether work can start, with whom, or else when, and whether a `full` window is why.
     /// `unread`: the pools that nobody can read or that are not in use.
     public static func report() throws -> JSON {
         let t = now(), on = Set(Providers.names())
-        var unread: [JSON] = [], open: [JSON] = [], opens: [JSON] = []
+        var unread: [JSON] = [], open: [JSON] = [], waits: [JSON] = []
         let plans = try Quota.groups.map { (name, provider, pools) -> JSON in
-            let state = try Quota.providerState(provider), key = Accounts.mode(provider) == .key
+            let state = try Quota.providerState(provider), key = Accounts.mode(provider) == .key, own = Config.get("providers.\(provider).pool").s
             var windows: [JSON] = [], plan = ""
             for pool in key ? [] : pools {
                 let last = try Quota.latest(pool)
                 if last.isEmpty { if Quota.pool(pool)?["provider"].str == nil { unread.append(J(pool)) } }
                 for (win, row) in last.sorted(by: { (Quota.length($0.key) ?? 0, $0.key) < (Quota.length($1.key) ?? 0, $1.key) }) {
-                    let e = try Quota.effective(row), ends = e["resets_at"].dbl, lasts = Quota.length(win) ?? 0, meta: JSON = ["label": e["label"], "read_at": row["ts"], "pool": J(pool)]
+                    let e = try Quota.effective(row), ends = e["resets_at"].dbl, lasts = Quota.length(win) ?? 0, meta: JSON = ["id": J("\(pool):\(win)"), "own": .bool(pool == own), "label": e["label"], "read_at": row["ts"], "pool": J(pool)]
                     if !row["plan"].s.isEmpty { plan = row["plan"].s }
                     // Without a coming reset there is no window to draw: it ended, or somebody typed the number in.
                     let whole = ends > t && lasts > 0
@@ -82,24 +85,25 @@ public enum Burn {
                 }
             }
             func room(_ w: JSON) -> Double { 100 - w["used"].dbl - w["kept"].dbl }
-            let full = windows.filter { room($0) <= 0 }, tight = full.max { $0["to"].dbl < $1["to"].dbl } ?? windows.min { room($0) < room($1) }
-            let eligible = state["eligible"].truthy, until = max(state["until"].dbl, eligible ? 0 : full.map { $0["to"].dbl }.max() ?? 0)
+            // Only the pool that the provider runs on decides: the chat of ChatGPT has a limit of its own.
+            let mine = windows.filter { $0["own"].truthy }, full = mine.filter { room($0) <= 0 }, tight = full.max { $0["to"].dbl < $1["to"].dbl } ?? mine.min { room($0) < room($1) }
+            let eligible = state["eligible"].truthy, opens = eligible ? 0 : full.map { $0["to"].dbl }.max() ?? 0, until = max(state["until"].dbl, opens), unread = guessed(provider, state)
             if on.contains(provider) {
-                if eligible { open.append(["provider": J(provider), "name": J(name), "room": state["headroom"], "unread": .bool(windows.isEmpty && !key)]) }
-                else if until > t { opens.append(["provider": J(provider), "name": J(name), "at": .double(until), "win": tight?["win"] ?? ""]) }
+                if eligible { open.append(["provider": J(provider), "name": J(name), "room": state["headroom"], "unread": .bool(unread)]) }
+                else if until > t { waits.append(["provider": J(provider), "name": J(name), "at": .double(until), "win": tight?["win"] ?? "", "full": .bool(opens >= until), "reason": state["reason"]]) }
             }
             return ["name": J(name), "provider": J(provider), "plan": J(plan), "key": .bool(key), "on": .bool(on.contains(provider)), "can_start": state["eligible"], "reason": state["reason"], "room": state["headroom"],
-                    "until": until > t ? .double(until) : .null, "tight": tight?["win"] ?? "", "windows": .array(windows)]
+                    "until": until > t ? .double(until) : .null, "unread": .bool(unread), "tight": tight?["id"] ?? "", "windows": .array(windows)]
         }
         // The others have no curve here, but they can take work.
         for provider in on.subtracting(Quota.groups.map(\.1)).sorted() {
             let state = try Quota.providerState(provider)
-            if state["eligible"].truthy { open.append(["provider": J(provider), "name": J(Connections.title(provider).name), "room": state["headroom"], "unread": .bool(Accounts.mode(provider) != .key)]) }
+            if state["eligible"].truthy { open.append(["provider": J(provider), "name": J(Connections.title(provider).name), "room": state["headroom"], "unread": .bool(guessed(provider, state))]) }
         }
         var next: JSON = ["now": false, "waiting": J(try DB.one("SELECT COUNT(*) n FROM work WHERE state='waiting_quota'")?["n"].int ?? 0)]
-        if let best = open.max(by: { $0["room"].dbl < $1["room"].dbl }) {
+        if let best = open.max(by: { ($0["unread"].truthy ? 0 : 1, $0["room"].dbl) < ($1["unread"].truthy ? 0 : 1, $1["room"].dbl) }) {
             next = Config.merge(next, Config.merge(best, ["now": true, "open": .array(open.map { $0["name"] })]))
-        } else if let first = opens.min(by: { $0["at"].dbl < $1["at"].dbl }) { next = Config.merge(next, first) }
+        } else if let first = waits.min(by: { $0["at"].dbl < $1["at"].dbl }) { next = Config.merge(next, first) }
         return ["plans": .array(plans), "next": next, "unread": .array(unread)]
     }
 

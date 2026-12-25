@@ -108,7 +108,7 @@ struct AgentPage: View {
                 }
             }
         }
-        .onAppear { load(); if let q = store.agentDraft { draft = q; store.agentDraft = nil } }
+        .onAppear { load(); if let q = store.agentDraft { draft = draft.isEmpty ? q : draft + "\n" + q; store.agentDraft = nil } }
         .onChange(of: store.agentAsked) { _, now in if now.isEmpty { load() } }
     }
 

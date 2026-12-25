@@ -30,7 +30,7 @@ struct UsagePage: View {
                 NextWork(next: burn["next"], plans: burn["plans"].arr)
                 PagePart("Your plans", "How each window filled up, and when the studio's agents ran. The upper part of it is kept for you.") {
                     ForEach(burn["plans"].arr, id: \.["provider"].s) { p in
-                        PlanCard(plan: p, account: accounts.first { $0["provider"] == p["provider"] } ?? [:], changed: load)
+                        PlanCard(plan: p, account: accounts.first { $0["provider"] == p["provider"] } ?? [:], reload: load)
                     }
                     if !unread.isEmpty { Text(unread).font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true) }
                 }
@@ -38,7 +38,7 @@ struct UsagePage: View {
                 StepsPart(d: steps, switches: switches)
             }
         }
-        .onAppear(perform: load).onReceive(clock) { _ in load() }
+        .onAppear { load() }.onReceive(clock) { _ in load() }
     }
 
     private var unread: String {
@@ -49,10 +49,10 @@ struct UsagePage: View {
         return said.joined(separator: " ")
     }
 
-    private func load() {
+    private func load(then: @escaping () -> Void = {}) {
         DispatchQueue.global(qos: .userInitiated).async {
             let b = (try? Burn.report()) ?? [:], s = (try? Spans.stats(days: 7)) ?? [:], w = (try? Spans.recentSwitches(5)) ?? []
-            DispatchQueue.main.async { burn = b; steps = s; switches = w; turn += 1 }
+            DispatchQueue.main.async { burn = b; steps = s; switches = w; turn += 1; then() }
         }
     }
 }
@@ -61,7 +61,7 @@ struct UsagePage: View {
 private struct NextWork: View {
     let next: JSON, plans: [JSON]
     private var plan: JSON { plans.first { $0["provider"] == next["provider"] } ?? [:] }
-    private var tight: JSON { plan["windows"].arr.first { $0["win"] == plan["tight"] } ?? [:] }
+    private var tight: JSON { plan["windows"].arr.first { $0["id"] == plan["tight"] } ?? [:] }
 
     var body: some View {
         let now = next["now"].truthy, at = next["at"].dbl
@@ -90,6 +90,7 @@ private struct NextWork: View {
             return "\(name) has \(Int(next["room"].dbl))% before the part kept for you begins." + (tight["pace"]["full_at"].isNull ? "" : " At the present pace that is \(Crew.when(tight["pace"]["full_at"])).") + also
         }
         guard next["at"].dbl > 0 else { return plans.filter { $0["on"].truthy }.map { "\($0["name"].s): \($0["reason"].s)." }.joined(separator: " ") + waiting }
+        guard next["full"].truthy else { return (next["reason"].s == "throttled" ? "\(name) refused more work for now, and the studio asks again then." : "\(name): \(next["reason"].s).") + " Until then nothing starts." + waiting }
         let window = Quota.windowName(next["win"].s).replacingOccurrences(of: " limit", with: "")
         return "Then \(name)'s \(["5-hour": "five hours begin", "weekly": "week begins"][window] ?? "limit begins") again. Until then nothing starts: what is left of your plans is kept for you." + waiting
     }

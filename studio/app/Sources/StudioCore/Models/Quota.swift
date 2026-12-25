@@ -93,7 +93,7 @@ public enum Quota {
     }
 
     /// The setting that decides about a window; nil for one that has none, as the month of an API key, which has its own limit.
-    static func reserveKey(_ win: String) -> String? {
+    public static func reserveKey(_ win: String) -> String? {
         if ["five_hour", "seven_day"].contains(win) { return win }
         guard win.hasSuffix("m"), let seconds = length(win) else { return nil }
         return seconds < 86400 ? "five_hour" : "seven_day"

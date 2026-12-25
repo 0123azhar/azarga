@@ -80,12 +80,12 @@ final class BurnTests: Base {
         XCTAssertEqual(r["next"]["at"].dbl, t + 50 * hour, accuracy: 1, "the five hours are over sooner, but the week is full too")
         XCTAssertEqual(r["plans"].arr.map { $0["provider"].s }, ["claude", "codex"])
         XCTAssertEqual(r["plans"][0]["windows"].arr.map { $0["win"].s }, ["five_hour", "seven_day"])
-        XCTAssertEqual(r["plans"][0]["tight"].s, "seven_day")
+        XCTAssertEqual(r["plans"][0]["tight"].s, "claude_sub:seven_day")
         XCTAssertEqual(r["unread"].strings, ["claude_api", "chatgpt_chat", "openai_api"])
         try Quota.record("claude_sub", "seven_day", 10, t + 50 * hour, "provider-reported", "test")
         try Quota.record("claude_sub", "five_hour", 40, t + hour, "provider-reported", "test")
         r = try Burn.report()
-        XCTAssertTrue(r["next"]["now"].truthy); XCTAssertEqual(r["next"]["room"].dbl, 40); XCTAssertEqual(r["plans"][0]["tight"].s, "five_hour")
+        XCTAssertTrue(r["next"]["now"].truthy); XCTAssertEqual(r["next"]["room"].dbl, 40); XCTAssertEqual(r["plans"][0]["tight"].s, "claude_sub:five_hour")
     }
 
     /// Another agent than those two can work while both are full. The page said that nothing could start.
@@ -96,6 +96,32 @@ final class BurnTests: Base {
         try Config.set("providers.gemini.enabled", true)
         let next = try Burn.report()["next"]
         XCTAssertTrue(next["now"].truthy); XCTAssertEqual(next["provider"].s, "gemini"); XCTAssertEqual(next["name"].s, Connections.title("gemini").name)
+    }
+
+    /// The chat of ChatGPT has a limit that does not stop Codex: a number typed in for it decided when Codex goes on.
+    func testOnlyTheWindowsOfItsOwnPoolDecide() throws {
+        let t = now()
+        try Quota.record("codex_sub", "five_hour", 99, t + hour, "provider-reported", "test")
+        try Quota.setManual("chatgpt_chat", "five_hour", 100, resetsAt: t + 90 * hour)
+        let codex = try Burn.report()["plans"][1]
+        XCTAssertEqual(codex["tight"].s, "codex_sub:five_hour"); XCTAssertEqual(codex["until"].dbl, t + hour, accuracy: 1)
+        XCTAssertEqual(codex["windows"].arr.map { $0["id"].s }.sorted(), ["chatgpt_chat:five_hour", "codex_sub:five_hour"])
+    }
+
+    /// A plan that refuses for a while is not a plan that is used up, and one without a fresh reading has no measured room.
+    func testWhyItWaitsAndWhatIsNotKnown() throws {
+        let t = now()
+        try Quota.record("claude_sub", "seven_day", 40, t + 50 * hour, "provider-reported", "test")
+        try Quota.record("codex_sub", "seven_day", 99, t + 90 * hour, "provider-reported", "test")
+        try Quota.markThrottled("claude", t + 900, "test")
+        var next = try Burn.report()["next"]
+        XCTAssertEqual(next["provider"].s, "claude"); XCTAssertFalse(next["full"].truthy); XCTAssertEqual(next["reason"].s, "throttled"); XCTAssertEqual(next["at"].dbl, t + 900, accuracy: 1)
+        try DB.kvSet("throttle", [:])
+        try DB.x("UPDATE quota SET ts=ts-40000 WHERE pool='claude_sub'")
+        let r = try Burn.report(); next = r["next"]
+        XCTAssertTrue(next["now"].truthy); XCTAssertTrue(next["unread"].truthy, "the last reading is too old"); XCTAssertTrue(r["plans"][0]["unread"].truthy)
+        try Quota.record("claude_sub", "seven_day", 96, t + 50 * hour, "provider-reported", "test")
+        XCTAssertTrue(try Burn.report()["next"]["full"].truthy)
     }
 
     func testWithoutAReadingNothingIsClaimed() throws {

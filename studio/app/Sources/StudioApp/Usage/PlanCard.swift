@@ -7,11 +7,11 @@ struct PlanCard: View {
     @EnvironmentObject var store: Store
     @Environment(\.openPage) private var openPage
     let plan: JSON, account: JSON
-    let changed: () -> Void
+    let reload: (@escaping () -> Void) -> Void
     @State private var chosen = ""
     @State private var open = false
     private var windows: [JSON] { plan["windows"].arr }
-    private var window: JSON { windows.first { $0["win"].s == chosen } ?? windows.first { $0["win"] == plan["tight"] } ?? windows.first ?? .null }
+    private var window: JSON { windows.first { $0["id"].s == chosen } ?? windows.first { $0["id"] == plan["tight"] } ?? windows.first ?? .null }
 
     var body: some View {
         Card {
@@ -23,8 +23,8 @@ struct PlanCard: View {
                 }
                 Spacer(minLength: 12)
                 if windows.count > 1 {
-                    Picker("Window", selection: Binding(get: { window["win"].s }, set: { chosen = $0 })) {
-                        ForEach(windows, id: \.["win"].s) { Text(short($0["win"].s)).tag($0["win"].s) }
+                    Picker("Window", selection: Binding(get: { window["id"].s }, set: { chosen = $0 })) {
+                        ForEach(windows, id: \.["id"].s) { Text(($0["own"].truthy ? "" : "Chat, ") + short($0["win"].s)).tag($0["id"].s) }
                     }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 }
                 state.frame(minWidth: 110, alignment: .trailing)
@@ -39,7 +39,7 @@ struct PlanCard: View {
                 Button { withAnimation(.snappy(duration: 0.2)) { open.toggle() } } label: {
                     HStack(spacing: 6) { Image(systemName: "chevron.right").font(.caption.weight(.semibold)).rotationEffect(.degrees(open ? 90 : 0)); Text("What is kept for you, and how it is read") }.font(.callout).foregroundStyle(Theme.muted).contentShape(Rectangle())
                 }.buttonStyle(.plain)
-                if open { PlanDetails(window: window, account: account, changed: changed) }
+                if open { PlanDetails(window: window, account: account, reload: reload) }
             }
         }
         .onAppear { if store.opensWith == plan["provider"].s { open = true; store.opensWith = "" } }
@@ -47,6 +47,7 @@ struct PlanCard: View {
 
     @ViewBuilder private var state: some View {
         if !plan["on"].truthy { Button("Switched off") { openPage(.connections) }.buttonStyle(.borderless).help("Switch it on under Connections") }
+        else if plan["can_start"].truthy, plan["unread"].truthy { Label("a few runs an hour", systemImage: "circle.dashed").foregroundStyle(Theme.muted).font(.callout.weight(.medium)).help("There is no fresh reading. Read now asks for one") }
         else if plan["can_start"].truthy { Label("\(Int(plan["room"].dbl))% free", systemImage: "circle").foregroundStyle(Theme.good).font(.callout.weight(.medium)) }
         else { Label(plan["until"].isNull ? "waits" : "waits until \(Crew.when(plan["until"]))", systemImage: "circle.fill").foregroundStyle(Theme.warn).font(.callout.weight(.medium)).help(plan["reason"].s) }
     }
@@ -102,15 +103,15 @@ private struct ShareLine: View {
 private struct PlanDetails: View {
     @EnvironmentObject var store: Store
     let window: JSON, account: JSON
-    let changed: () -> Void
-    @State private var kept: Double?
+    let reload: (@escaping () -> Void) -> Void
+    private var kept: Double { Quota.reserveKey(window["win"].s).flatMap { store.keeping[$0] } ?? window["kept"].dbl }
 
     var body: some View {
         let k = account["keychain"], p = account["provider"].s, pool = Quota.pool(window["pool"].s) ?? .null
         Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 9) {
             if !window.isNull {
                 LinkFact("Kept for you", "") {
-                    Stepper(value: Binding(get: { kept ?? window["kept"].dbl }, set: { kept = $0 }), in: 0...50, step: 1) { Text("\(Int(kept ?? window["kept"].dbl))%").monospacedDigit().foregroundStyle(Theme.text) }
+                    Stepper(value: Binding(get: { kept }, set: { store.keep(window["win"].s, $0, reload: reload) }), in: 0...50, step: 1) { Text("\(Int(kept))%").monospacedDigit().foregroundStyle(Theme.text) }
                         .fixedSize().accessibilityLabel("Part kept for you, in percent")
                     Text((Quota.length(window["win"].s) ?? 0) < 86400 ? "of every limit shorter than a day, for all plans" : "of every weekly or longer limit, for all plans").foregroundStyle(Theme.muted)
                 }
@@ -127,18 +128,6 @@ private struct PlanDetails: View {
             }
         }
         .padding(.leading, 18)
-        .task(id: kept) {        // the last of several clicks counts
-            guard let v = kept, v != window["kept"].dbl else { return }
-            try? await Task.sleep(for: .milliseconds(800))
-            guard !Task.isCancelled else { return }
-            let win = window["win"].s
-            store.act({
-                let n = try Quota.setReserve(win, v)
-                if n > 0 { _ = try AppState.start() }
-                return ["ok": true, "message": J("\(Int(v))% is kept for you now." + (n > 0 ? " \(n) waiting item\(n == 1 ? " looks" : "s look") for room again." : ""))]
-            }) { _ in changed() }
-        }
-        .onChange(of: window["win"].s) { kept = nil }
     }
 
     /// The permission of the macOS Keychain and what the last reading through it gave.

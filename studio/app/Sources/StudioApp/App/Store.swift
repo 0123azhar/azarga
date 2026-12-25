@@ -167,6 +167,24 @@ final class Store: ObservableObject {
     @Published private(set) var agentAsked = ""
     /// A question that another page hands over: it is put into the field of the Studio agent, and sent by whoever reads it there.
     var agentDraft: String?
+    /// The part of the plans that the owner is setting ("seven_day": 12), until it is saved and shown. It is here and not in the view, because the
+    /// view can close within the moment that several clicks have to become one change, and because every plan shows the same setting.
+    @Published private(set) var keeping: [String: Double] = [:]
+    private var keepers: [String: DispatchWorkItem] = [:]
+    func keep(_ win: String, _ pct: Double, reload: @escaping (@escaping () -> Void) -> Void) {
+        guard let key = Quota.reserveKey(win) else { return }
+        keeping[key] = pct
+        keepers[key]?.cancel()
+        let save = DispatchWorkItem { [weak self] in
+            self?.act({
+                let n = try Quota.setReserve(key, pct)
+                if n > 0 { _ = try AppState.start() }
+                return ["ok": true, "message": J("\(Int(pct))% is kept for you now." + (n > 0 ? " \(n) waiting item\(n == 1 ? " looks" : "s look") for room again." : ""))]
+            }) { _ in reload { if self?.keeping[key] == pct { self?.keeping[key] = nil } } }
+        }
+        keepers[key] = save
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: save)
+    }
     /// What a page opens with: the question of the Guide, or on the Usage page the plan or the app that is open (`studio page guide/QUESTION`).
     var opensWith = ""
     @Published private(set) var agentFailed: (question: String, why: String)?
