@@ -11,7 +11,7 @@ final class CaptureTests: WorkflowBase {
         let blind = CaptureAudit.problems([("App/Store.swift", Self.start + "self.recorder?.delegate = self\n    self.recorder?.record()\nisRecording = true")])
         guard blind.count == 2 else { return XCTFail(blind.joined(separator: "\n")) }
         XCTAssertTrue(blind[0].contains("App/Store.swift:4") && blind[0].contains("record()"), blind[0])
-        XCTAssertTrue(blind[1].contains("averagePower") && blind[1].contains("iPhone Mirroring"), blind[1])
+        XCTAssertTrue(blind[1].contains("averagePower") && blind[1].contains("Device Hub"), blind[1])
         for line in ["recorder?.record()", "_ = r.record(forDuration: 29)", "self.recorder!.record() // go", "r.prepareToRecord(); r.record()", "if granted { self.recorder?.record() }",
                      "if let take = recorder {\n    take.record()\n}", "func go() {\n    r.record()\n}", "queue.async { r.record() }", "let x = 1\nr.record()",
                      "ask { granted in\n    r.record()\n    self.isRecording = true\n}", "queue.async { [weak self] in\n    self?.recorder?.record()\n}", "ask { granted in r.record() }",
@@ -119,7 +119,7 @@ final class CaptureTests: WorkflowBase {
         XCTAssertEqual(try items()[0]["status"].s, "missing", "it recorded on the iPad, and saved silence on the iPhone")
         XCTAssertEqual(try items()[0]["devices"].strings, ["iphone"])
         let question = Proof.ownerAction(Proof.quickChecks(["items": .array(try items())]), candidate: "c", mac: false, deviceRun: .null)
-        XCTAssertTrue(question.hasPrefix("On a physical iPhone, not through iPhone Mirroring"), question)
+        XCTAssertTrue(question.hasPrefix("On a physical iPhone, while no Mac shows its screen"), question)
         try measured("iphone (iPhone 17)", "fail")
         XCTAssertEqual(try items()[0]["status"].s, "failed")
         try measured("ipad (iPad (A16))")
@@ -131,17 +131,17 @@ final class CaptureTests: WorkflowBase {
         XCTAssertEqual(try items().map { $0["status"].s }, ["proven", "proven"], "the owner heard it")
     }
 
-    /// The question said "on a physical iPhone or iPad": it worked on the iPad, and the iPhone was tried in a window of iPhone Mirroring.
-    func testTheOwnerTriesItOnEachDeviceAndNotThroughMirroring() throws {
+    /// The question said "on a physical iPhone or iPad": it worked on the iPad, and Device Hub had the screen and the microphone of the iPhone.
+    func testTheOwnerTriesItOnEachDeviceWhileNoMacShowsIt() throws {
         func asked(_ check: String, _ types: [String], mac: Bool = false) -> String {
             Proof.ownerAction([["id": "AC1", "check": J(check), "devices": J(types)]], candidate: "c", mac: mac, deviceRun: .null)
         }
         let take = "The person can record a voice note", both = asked(take, ["iphone", "ipad"])
         XCTAssertTrue(both.hasPrefix("On a physical iPhone and then on a physical iPad"), both)
-        XCTAssertTrue(both.contains("not through iPhone Mirroring"), both)
-        XCTAssertTrue(Question.ask(both).contains("iPhone Mirroring") && Question.ask(both).contains("check the points below for commit c"), Question.ask(both))
-        XCTAssertTrue(asked(take, ["iphone"]).contains("On a physical iPhone, not through iPhone Mirroring"), asked(take, ["iphone"]))
-        XCTAssertTrue(asked(take, ["ipad"]).hasPrefix("On a physical iPad, check 1."), "an iPad has no mirroring")
+        XCTAssertTrue(both.contains("while no Mac shows its screen (Device Hub, iPhone Mirroring)"), both)
+        XCTAssertTrue(Question.ask(both).contains("Device Hub") && Question.ask(both).contains("check the points below for commit c"), Question.ask(both))
+        XCTAssertTrue(asked(take, ["iphone"]).contains("On a physical iPhone, while no Mac shows its screen"), asked(take, ["iphone"]))
+        XCTAssertTrue(asked(take, ["ipad"]).hasPrefix("On a physical iPad, while no Mac shows its screen"), "Device Hub shows an iPad, too")
         XCTAssertTrue(asked(take, ["iphone"], mac: true).hasPrefix("On this Mac, check 1."))
         XCTAssertTrue(asked("The list is sorted", []).hasPrefix("On a physical iPhone or iPad, check 1."))
         // The question shortens a long report, and the microphone came after the cut.
@@ -151,6 +151,35 @@ final class CaptureTests: WorkflowBase {
         let it = try XCTUnwrap(Proof.ledger(work, criteria: [], report: [:], candidate: "c")["items"].arr.first)
         XCTAssertFalse(it["criterion"].s.contains("microphone"))
         XCTAssertEqual(it["devices"].strings, ["ipad", "iphone"], it.dump())
+    }
+
+    /// The owner closed iPhone Mirroring, as the studio had said, and the recording stayed silent: Device Hub showed the iPhone. The iPhone itself
+    /// lists such a view as a second display.
+    func testAScreenShownOnAMacIsFoundBeforeTheDeviceIsUsed() throws {
+        let own: JSON = ["name": "LCD", "primary": true, "type": ["integrated": [:]]], view: JSON = ["name": "Wireless", "primary": false, "type": ["wireless": [:]]]
+        func ready(_ name: String, _ type: String, _ displays: [JSON], available: Bool = true) -> JSON {
+            ["name": J(name), "type": J(type), "udid": J(name), "paired": true, "available": .bool(available), "dev_mode": true, "displays": .array(displays)]
+        }
+        let phone = ready("Sample phone", "iPhone", [own, view]), pad = ready("Sample pad", "iPad", [own])
+        XCTAssertEqual(DeviceRun.shown([pad, phone], types: ["iphone", "ipad"]) { $0["displays"].arr }?["name"].s, "Sample phone", "each kind has to show it, so the first device alone says too little")
+        XCTAssertNil(DeviceRun.shown([pad, phone], types: ["ipad"]) { $0["displays"].arr }, "the work is not for the iPhone")
+        XCTAssertNil(DeviceRun.shown([pad, ready("Old", "iPhone", [own, view], available: false)], types: ["iphone", "ipad"]) { $0["displays"].arr })
+        XCTAssertNil(DeviceRun.shown([phone], types: ["iphone"]) { _ in [] }, "an older Xcode does not say")
+
+        try Config.set("proof.audit", "off")
+        try DB.kvSet("sim_devices", .array([phone]))
+        try DB.kvSet("sim_device_run", [["result": "pass"], ["result": "pass"]])
+        func run(_ title: String, _ criterion: String) throws -> (w: Int, next: String) {
+            let w = try Projects.enqueue(slug, "feature", title, payload: ["acceptance": [J(criterion)], "platform": "ios"])
+            _ = try? Workflow.run(w)
+            return (w, try XCTUnwrap(DB.work(w))["next_action"].s)
+        }
+        let voice = try run("Voice notes", "The person can record a voice note on a real iPhone.")
+        XCTAssertTrue(voice.next.contains("Stop showing the screen of Sample phone on a Mac"), voice.next)
+        XCTAssertEqual(try DB.q("SELECT id FROM evidence WHERE work_id=? AND kind='real-device'", voice.w).count, 0, "a silent take would have looked like a fault of the app")
+        let found = try run("Headphones", "Bluetooth headphones are found on a real device.")
+        XCTAssertFalse(found.next.contains("Stop showing"), "nothing else suffers from it: " + found.next)
+        XCTAssertEqual(try DB.q("SELECT id FROM evidence WHERE work_id=? AND kind='real-device'", found.w).count, 1)
     }
 
     func testAgentsHearWhatATestWithAFileDoesNotShow() throws {

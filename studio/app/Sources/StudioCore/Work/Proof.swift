@@ -238,8 +238,8 @@ public enum Proof {
         }
         var place = "On a physical iPhone or iPad"
         let types = Set(checks.flatMap { $0["devices"].strings })
-        if !types.isEmpty {                                      // for the microphone or the camera: a window that shows the iPhone has neither
-            let mirrored = types.contains("iphone") ? ", not through iPhone Mirroring (it passes on no microphone and no camera)" : ""
+        if !types.isEmpty {                                      // for the microphone or the camera
+            let mirrored = ", while no Mac shows its screen (Device Hub, iPhone Mirroring): a Mac that does takes the microphone and the camera"
             place = "On a physical " + [("iphone", "iPhone"), ("ipad", "iPad")].filter { types.contains($0.0) }.map(\.1).joined(separator: " and then on a physical ") + mirrored
         }
         return pre + "\(mac ? "On this Mac" : place), check \(list.isEmpty ? "the reported behavior" : list) for \(target), "
@@ -276,7 +276,7 @@ public enum Proof {
             + "something else, and proves nothing here. Report only what the code observed; what only a person can perceive (sound, vibration, lock-screen UI) goes to the owner.\n\n"
             + (rows.contains { $0["capture"].truthy } ? "MICROPHONE AND CAMERA: a test that hands the app a finished file shows nothing "
                 + "of them, and the Simulator uses the Mac's. On an iPhone they can give silence or no picture without an error although permission is "
-                + "granted (a call, another app, iPhone Mirroring). The app has to notice: check record(), read averagePower while it records, keep no "
+                + "granted (a call, another app, a Mac that shows the screen in Device Hub or iPhone Mirroring). The app has to notice: check record(), read averagePower while it records, keep no "
                 + "empty take and tell the person. Put the measured length and level into the probe's detail.\n\n" : "")
     }
 

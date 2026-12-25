@@ -710,7 +710,8 @@ public enum Workflow {
         try stage(s, "device", "run on real hardware")
         let (w, p) = try ctx(s), wid = s["work_id"].int
         let candidate = firstNonEmpty(s["candidate_sha"].s, Git.head(p["workdir"].s))
-        let r = try DeviceRun.run(p, w, candidate: candidate)
+        let capture = Proof.requirements(w, acceptance(s, w), s["qa"]).contains { $0["capture"].truthy }
+        let r = try DeviceRun.run(p, w, candidate: candidate, capture: capture)
         s["device_run"] = ["commit": J(candidate), "result": r["result"], "summary": J(r["summary"].s.cut(400)), "device": r["device"],
                            "blocker": J(r["blocker"].s.cut(300)), "probes": r["probes"], "crash": J(r["crash"]["signature"].s.cut(300))]
         Activity.append(wid, "📱 hardware run \(r["result"].s): \(r["summary"].s.cut(160))")

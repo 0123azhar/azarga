@@ -12,11 +12,16 @@ public enum DeviceRun {
     static var override: ((JSON, Int, String) throws -> JSON)?
 
     /// {result: pass|fail|blocked|unavailable, summary, device, blocker, probes, crash, findings, evidence, commit}
-    static func run(_ p: JSON, _ w: JSON, candidate: String) throws -> JSON {
-        let wid = w["id"].int
+    /// `capture`: the work is about the microphone or the camera, which a device does not have while a Mac shows its screen.
+    static func run(_ p: JSON, _ w: JSON, candidate: String, capture: Bool = false) throws -> JSON {
+        let wid = w["id"].int, sim = Config.get("workflow.checks").s == "sim"
         var r: JSON
         if let o = override { r = try o(p, wid, candidate) }
-        else if Config.get("workflow.checks").s == "sim" { r = try simulated(p, wid) }
+        else if capture, !Proof.onMac(p, w), let d = shown(sim ? try DB.kvGet("sim_devices").arr : try Apple.devices(), types: types(p, w), sim ? { $0["displays"].arr } : displays) {
+            let why = "Stop showing the screen of \(d["name"].s) on a Mac (Device Hub or iPhone Mirroring): until then it has no microphone and no camera."
+            r = ["result": "blocked", "blocker": J(why), "summary": J(why), "device": d["name"], "evidence": []]
+        }
+        else if sim { r = try simulated(p, wid) }
         else if Proof.onMac(p, w) { r = try mac(p, wid) }
         else { r = try ios(p, w, wid) }
         // The tree also holds QA's test commit on top of the candidate: this run is evidence for the candidate's code.
@@ -106,6 +111,23 @@ public enum DeviceRun {
             : !first["dev_mode"].truthy ? "Turn on Developer Mode on \(first["name"].s) (Settings > Privacy & Security > Developer Mode)."
             : "Unlock \(first["name"].s) and keep it on the same Wi-Fi or a cable (it is \(first["state"].s))."
         return (nil, ["result": "blocked", "blocker": J(why), "summary": J(why), "device": first["name"], "evidence": []])
+    }
+
+    /// The first ready device of these kinds whose screen is shown elsewhere. Device Hub's "View Screen" and iPhone Mirroring take its microphone
+    /// and camera, no error is raised, and recordings are silent (Apple: "Interacting with your app in Device Hub").
+    static func shown(_ all: [JSON], types: Set<String>, _ displays: (JSON) -> [JSON]) -> JSON? {
+        all.first { d in
+            types.contains(d["type"].s.lowercased()) && d["paired"].truthy && d["available"].truthy
+                && displays(d).contains { !$0["type"]["wireless"].isNull || $0["name"].s == "Wireless" }
+        }
+    }
+
+    /// The displays that a device reports; none when this Xcode cannot ask.
+    static func displays(_ d: JSON) -> [JSON] {
+        let tmp = Files.join(NSTemporaryDirectory(), "studio-displays-\(randomHex(6)).json")
+        defer { try? FileManager.default.removeItem(atPath: tmp) }
+        _ = Apple.sh(["xcrun", "devicectl", "device", "info", "displays", "--device", d["udid"].s, "--json-output", tmp], timeout: 30)
+        return (JSON.parse(Files.read(tmp)) ?? [:])["result"]["displays"].arr
     }
 
     static func ios(_ p: JSON, _ w: JSON, _ wid: Int) throws -> JSON {

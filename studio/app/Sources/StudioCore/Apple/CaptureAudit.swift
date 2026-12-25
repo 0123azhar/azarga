@@ -1,6 +1,6 @@
 // Audit of code that records sound, run after every test of an app beside `InfoPlistAudit`. A recorder can give nothing but silence although
-// permission is granted: during a call, while another app has the microphone, through iPhone Mirroring. No error is thrown, so an app that does
-// not look saves an empty take as if it were one. Tests that hand the app a finished file cannot show that. Problems fail the check.
+// permission is granted: during a call, while another app has the microphone, while a Mac shows the screen (Device Hub, iPhone Mirroring). No error is
+// thrown, so an app that does not look saves an empty take as if it were one. Tests that hand the app a finished file cannot show that. Problems fail the check.
 @_spi(Internal) import SwilChainCore
 import Foundation
 
@@ -90,7 +90,7 @@ public enum CaptureAudit {
         }
         if !text.contains(where: { level.test($0.1) }) {
             out.append("Recording: \(first.0) records with AVAudioRecorder, but nothing in the app looks at whether sound arrives. During a call, while "
-                + "another app has the microphone or through iPhone Mirroring it records silence without an error, although permission is granted. "
+                + "another app has the microphone or while a Mac shows the screen (Device Hub, iPhone Mirroring) it records silence without an error, although permission is granted. "
                 + "Fix: set isMeteringEnabled, read averagePower(forChannel:) while it records, keep no take that is silent or shorter than a moment, "
                 + "and tell the person that the microphone gave no sound and what to try.")
         }
