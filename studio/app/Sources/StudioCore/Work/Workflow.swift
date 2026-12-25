@@ -392,7 +392,8 @@ public enum Workflow {
                                              + "or work around it: report where it stopped.",
                                              Schemas.debugResult, tier: brief["tier"].s, attempt: rnd,     // without a builder, one who may change the app: QA may only write tests
                                              specialist: try s["session"]["specialist"].str ?? Experts.pickSpecialist("fix", p["kind"].s, p["platforms"].strings).0,
-                                             continueSession: s["session"].truthy && !fresh ? s["session"] : nil)
+                                             continueSession: s["session"].truthy && !fresh ? s["session"] : nil,
+                                             fresh: Proof.probeHint(w, p, acceptance(s, w)))
         s["session_problem"] = .string(problem)                // after the run: a blocked or throttled round retries fresh
         if data["fix_summary"].s.trimmed.isEmpty {
             // A round that cannot say what it fixed fixed nothing: no commit, no re-verify/QA (its edits stay for the owner).
@@ -709,7 +710,8 @@ public enum Workflow {
         try stage(s, "device", "run on real hardware")
         let (w, p) = try ctx(s), wid = s["work_id"].int
         let candidate = firstNonEmpty(s["candidate_sha"].s, Git.head(p["workdir"].s))
-        let r = try DeviceRun.run(p, w, candidate: candidate)
+        let capture = Proof.requirements(w, acceptance(s, w), s["qa"]).contains { $0["capture"].truthy }
+        let r = try DeviceRun.run(p, w, candidate: candidate, capture: capture)
         s["device_run"] = ["commit": J(candidate), "result": r["result"], "summary": J(r["summary"].s.cut(400)), "device": r["device"],
                            "blocker": J(r["blocker"].s.cut(300)), "probes": r["probes"], "crash": J(r["crash"]["signature"].s.cut(300))]
         Activity.append(wid, "📱 hardware run \(r["result"].s): \(r["summary"].s.cut(160))")
@@ -734,7 +736,7 @@ public enum Workflow {
             "Audit the proof below for commit \(candidate.cut(10)). For each criterion id decide whether its recorded evidence actually "
             + "demonstrates the criterion, not merely that code ran: a probe that checks something weaker than the criterion (a request was "
             + "scheduled, but the criterion says it rings), a test that does not exercise it, or evidence from another device class does not prove "
-            + "it. Read only the code the evidence names (file_search for StudioProbe.check(\"<id>\" or the test name; at most ~150 lines each); do "
+            + "it. Read only the code the evidence names (file_search for StudioProbe.check(\"\(Proof.mark(wid))<id>\" or the test name; at most ~150 lines each); do "
             + "not build, run tests or change files. Owner-confirmed criteria are proven. Return one item per criterion id.\n\nPROOF LEDGER:\n"
             + Proof.lines(ledger).joined(separator: "\n"),
             Schemas.proofAudit, risk: Verification.risk(wid, kind: w["kind"].s), avoidProvider: s["build"]["provider"].str,

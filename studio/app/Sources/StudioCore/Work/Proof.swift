@@ -55,6 +55,7 @@ public enum Proof {
     static func requirements(_ w: JSON, _ criteria: [String], _ report: JSON, extraOwner: Set<String> = []) -> [JSON] {
         let ml = Config.get("learn.needs"), tDev = ml["device"].optDbl ?? 0.75, tOwn = ml["owner"].optDbl ?? 0.8
         var out: [JSON] = [], anyDevice = false, anyOwner = false, unseen: [JSON] = []
+        let game = ((try? DB.project(w["project"].s)) ?? nil)?["kind"].s == "game"
         for (i, c) in criteria.enumerated() {
             var why: [String: String] = [:]
             let discipline = isDiscipline(c)
@@ -83,12 +84,13 @@ public enum Proof {
             anyDevice = anyDevice || why["real-device"] != nil
             anyOwner = anyOwner || why["owner"] != nil
             out.append(["id": J(id(i)), "criterion": J(c), "needs": J(["automated"] + ["real-device", "owner"].filter { why[$0] != nil }),
-                        "why": J(why), "qa": q ?? .null])
+                        "why": J(why), "qa": q ?? .null, "capture": .bool(Verification.needsCapture(c, game: game))])
         }
         // The report itself needs hardware or a person (rules on the title and instructions) but no criterion carries it.
         let work = Verification.inferredMethods(Verification.report(w))      // the criteria have been asked one by one
-        let audited = extraOwner.contains(reportedId)
-        let dev = !unseen.isEmpty || (work.contains("real-device") && !anyDevice), own = audited || (work.contains("owner") && !anyOwner)
+        let audited = extraOwner.contains(reportedId), capture = Verification.needsCapture(Verification.report(w), game: game)      // of the full text
+        let heard = out.contains { $0["capture"].truthy && $0["needs"].strings.contains("real-device") }
+        let dev = !unseen.isEmpty || (work.contains("real-device") && !anyDevice) || (capture && !heard), own = audited || (work.contains("owner") && !anyOwner)
         if dev || own {
             let reported = Verification.brief(w)
             let device = unseen.isEmpty ? "rule (reported)" : "QA", why: JSON = own ? ["real-device": J(device), "owner": audited ? "audit" : "rule (reported)"] : ["real-device": J(device)]
@@ -96,7 +98,7 @@ public enum Proof {
             var qa = open.first ?? unseen.first ?? .null
             if open.count > 1 { qa["evidence"] = J(open.map { $0["evidence"].s.trimmed }.filter { !$0.isEmpty }.joined(separator: " ")) }
             out.insert(["id": J(reportedId), "criterion": J(sentences(reported)), "needs": J(own ? ["real-device", "owner"] : ["real-device"]),
-                        "why": why, "qa": qa], at: 0)
+                        "why": why, "qa": qa, "capture": .bool(capture)], at: 0)
         }
         return out
     }
@@ -116,12 +118,16 @@ public enum Proof {
         let round = zip(checks, rounds).filter { last != nil && $0.1 == last }.map(\.0)
         let checksPass = checks.first?["result"].s == "pass" && (tests + round).allSatisfy { $0["result"].s == "pass" }
         let citations = tests.isEmpty ? Array(checks.prefix(1)) : tests
-        var hw: [String: JSON] = [:], probes: [String: JSON] = [:], owner: [JSON] = []
+        var hw: [String: JSON] = [:], probes: [String: JSON] = [:], shown: [String: [String: JSON]] = [:], owner: [JSON] = []
+        let types = try DB.project(w["project"].s).map { onMac($0, w) ? [] : DeviceRun.types($0, w) } ?? []
         for r in rows {                                          // newest first: keep the newest result per check
             switch r["kind"].s {
             case "real-device" where ["test", "build", "install+launch", "runtime", "crash"].contains(r["check_name"].s):
                 if hw[r["check_name"].s] == nil { hw[r["check_name"].s] = r }
-            case "runtime": if probes[r["check_name"].s] == nil { probes[r["check_name"].s] = r }
+            case "runtime":
+                let type = String(r["target"].s.lowercased().prefix { $0.isLetter })             // "iphone (iPhone 17)"
+                if probes[r["check_name"].s] == nil { probes[r["check_name"].s] = r }
+                if shown[r["check_name"].s]?[type] == nil { shown[r["check_name"].s, default: [:]][type] = r }
             case "owner-observed": owner.append(r)
             default: break
             }
@@ -144,7 +150,7 @@ public enum Proof {
         }
         var items: [JSON] = []
         for var it in requirements(w, criteria, report, extraOwner: extraOwner) {
-            let cid = it["id"].s, text = it["criterion"].s, q = it["qa"]
+            let cid = it["id"].s, text = it["criterion"].s, q = it["qa"], capture = it["capture"].truthy
             var proof: [String: String] = [:], missing: [String] = [], failed = ""
             for need in it["needs"].strings {
                 switch need {
@@ -158,16 +164,20 @@ public enum Proof {
                         else { failed = "owner reports it still fails " + cite(o) }
                     } else { missing.append(need) }
                 case "real-device":
-                    if let pr = probes[cid] {
-                        if pr["result"].s == "pass" { proof[need] = "probe " + cite(pr) }
-                        else if pr["result"].s == "fail" { failed = "runtime probe \(cid) failed " + cite(pr) }
-                    }
+                    // Microphone and camera differ from one kind of device to the other: each has to show it.
+                    let each = capture ? Array((shown[cid] ?? [:]).values) : probes[cid].map { [$0] } ?? []
+                    let left = capture ? types.subtracting((shown[cid] ?? [:]).filter { $0.value["result"].s == "pass" }.keys) : []
+                    if let bad = each.first(where: { $0["result"].s == "fail" }) { failed = "runtime probe \(cid) failed " + cite(bad) }
+                    else if let pr = probes[cid], pr["result"].s == "pass", left.isEmpty { proof[need] = "probe " + cite(pr) }
                     // When QA found nothing wrong but missed the sight of this very behaviour, it is no answer that the app starts there.
                     if proof[need] == nil, failed.isEmpty {
                         if let o = ownerRow(cid, text), o["result"].s == "pass" { proof[need] = "owner " + cite(o) }
                         else if let f = hwFailed { failed = "hardware run failed " + cite(f) }
-                        else if let h = hwPassed, q["passed"].truthy || !report["gaps_only"].truthy { proof[need] = "device run " + cite(h) }
-                        else { missing.append(need) }
+                        else if let h = hwPassed, q["passed"].truthy || !report["gaps_only"].truthy, !capture { proof[need] = "device run " + cite(h) }
+                        else {
+                            missing.append(need)
+                            if !left.isEmpty { it["devices"] = J(left.sorted()) }
+                        }
                     }
                 default:                                         // owner
                     if let o = ownerRow(cid, text) {
@@ -181,6 +191,7 @@ public enum Proof {
             it["status"] = J(!failed.isEmpty ? "failed" : missing.isEmpty ? "proven" : "missing")
             if q["passed"] == .bool(false), !q["evidence"].s.trimmed.isEmpty { it["qa_note"] = J(sentences(q["evidence"].s, 300)) }
             it["qa"] = nil
+            it["capture"] = nil
             items.append(it)
         }
         return ["candidate": J(candidate), "checks_pass": .bool(checksPass), "items": .array(items),
@@ -213,7 +224,7 @@ public enum Proof {
             || (ledger["checks_pass"].truthy && $0["missing"].strings.contains("automated"))) }
         let rank = { (it: JSON) -> Int in it["missing"].strings.contains("owner") ? 0 : it["missing"].strings.contains("real-device") ? 1 : 2 }
         let ranked = (0...2).flatMap { r in open.filter { rank($0) == r } }  // stable: criterion order within a rank
-        return ranked.map { ["id": $0["id"], "check": J(sentences($0["criterion"].s)), "how": J($0["qa_note"].s)] }
+        return ranked.map { ["id": $0["id"], "check": J(sentences($0["criterion"].s)), "how": J($0["qa_note"].s), "devices": $0["devices"]] }
     }
 
     static func ownerAction(_ checks: [JSON], candidate: String, mac: Bool, deviceRun: JSON) -> String {
@@ -225,7 +236,13 @@ public enum Proof {
         case "pass": pre = "The studio ran \(target) on \(firstNonEmpty(deviceRun["device"].s, "the device")) and it stayed up; only a person can confirm this. "
         default: break
         }
-        return pre + "\(mac ? "On this Mac" : "On a physical iPhone or iPad"), check \(list.isEmpty ? "the reported behavior" : list) for \(target), "
+        var place = "On a physical iPhone or iPad"
+        let types = Set(checks.flatMap { $0["devices"].strings })
+        if !types.isEmpty {                                      // for the microphone or the camera
+            let mirrored = ", while no Mac shows its screen (Device Hub, iPhone Mirroring): a Mac that does takes the microphone and the camera"
+            place = "On a physical " + [("iphone", "iPhone"), ("ipad", "iPad")].filter { types.contains($0.0) }.map(\.1).joined(separator: " and then on a physical ") + mirrored
+        }
+        return pre + "\(mac ? "On this Mac" : place), check \(list.isEmpty ? "the reported behavior" : list) for \(target), "
             + "then answer Works, or name the check that fails."
     }
 
@@ -250,12 +267,17 @@ public enum Proof {
     /// Prompt lines for build/debug/QA when criteria need hardware proof: their ids and the probe convention.
     static func probeHint(_ w: JSON, _ p: JSON, _ acceptance: [String]) -> String {
         guard Checks.commands(p).isEmpty else { return "" }
-        let ids = requirements(w, acceptance, [:]).filter { $0["needs"].strings.contains("real-device") }.map { $0["id"].s }
+        let rows = requirements(w, acceptance, [:]).filter { $0["needs"].strings.contains("real-device") }, ids = rows.map { $0["id"].s }
         guard !ids.isEmpty else { return "" }
         return "RUNTIME PROOF: \(ids.joined(separator: ", "))\(ids.contains(reportedId) ? " (AC0 = the reported behavior)" : "") must be proven on real "
             + "hardware; after QA the studio runs the app on a device. Where the app itself can observe the outcome, call "
-            + "StudioProbe.check(\"<id>\", passed, \"what was observed\") at that point (App/StudioProbe.swift; inert unless the studio's run sets "
-            + "STUDIO_PROBE=1). Report only what the code observed; what only a person can perceive (sound, vibration, lock-screen UI) goes to the owner.\n\n"
+            + "StudioProbe.check(\"\(mark(w["id"].int))\(ids[0])\", passed, \"what was observed\") at that point (App/StudioProbe.swift; inert unless the "
+            + "studio's run sets STUDIO_PROBE=1). \(mark(w["id"].int)) names this work item: a probe without it is from an earlier one, whose AC1 was "
+            + "something else, and proves nothing here. Report only what the code observed; what only a person can perceive (sound, vibration, lock-screen UI) goes to the owner.\n\n"
+            + (rows.contains { $0["capture"].truthy } ? "MICROPHONE AND CAMERA: a test that hands the app a finished file shows nothing "
+                + "of them, and the Simulator uses the Mac's. On an iPhone they can give silence or no picture without an error although permission is "
+                + "granted (a call, another app, a Mac that shows the screen in Device Hub or iPhone Mirroring). The app has to notice: check record(), read averagePower while it records, keep no "
+                + "empty take and tell the person. Put the measured length and level into the probe's detail.\n\n" : "")
     }
 
     /// Put the probe helper into a folder-synchronized Xcode project that lacks it (zero tokens; committed with the build).
@@ -265,6 +287,20 @@ public enum Proof {
         guard !wd.isEmpty, !proj.isEmpty, Files.exists(Files.join(wd, "App")), !Files.exists(file),
               (Files.read(Files.join(wd, proj, "project.pbxproj")) ?? "").contains("PBXFileSystemSynchronizedRootGroup") else { return }
         try? Files.write(file, probeSource)
+    }
+
+    /// What a probe's id begins with: every item counts its criteria from AC1, and the probes of earlier items stay in the app.
+    static func mark(_ work: Int) -> String { "W\(work)." }
+
+    /// The probes of a run as this item's criteria name them. Those of other items keep a name that is no criterion: what they saw is
+    /// recorded, and repaired when it failed, but it proves nothing here.
+    static func own(_ probes: [JSON], _ work: Int) -> [JSON] {
+        probes.map { probe in
+            var out = probe
+            let id = probe["id"].s
+            out["id"] = J(id.hasPrefix(mark(work)) ? String(id.dropFirst(mark(work).count)) : id.hasPrefix("W") ? id : "unnumbered \(id)")
+            return out
+        }
     }
 
     /// Probe lines from console output or the app's probe file for one run: [{id, pass, detail}], newest result per id.
@@ -323,8 +359,8 @@ public enum Proof {
     import Foundation
 
     /// Runtime proof for the studio. Its device runs launch the app with STUDIO_PROBE=1; each `check` then prints one line,
-    /// `STUDIO_PROBE {"detail":"…","id":"AC2","pass":true,…}`, and appends it to Library/Caches/studio-probe.jsonl. The studio
-    /// records each line as evidence for that acceptance criterion on that hardware. Without STUDIO_PROBE it does nothing.
+    /// `STUDIO_PROBE {"detail":"…","id":"W12.AC2","pass":true,…}`, and appends it to Library/Caches/studio-probe.jsonl. The studio
+    /// records each line as evidence for that acceptance criterion of that work item on that hardware. Without STUDIO_PROBE it does nothing.
     /// Report only what the app itself observed (an authorization status, a scheduled request, a delivered callback, a measured
     /// frame time); never pass a check the code did not see happen.
     enum StudioProbe {

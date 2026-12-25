@@ -382,9 +382,11 @@ public enum Apple {
         var errs = errorsOf(log)
         let tests = action == "test" ? testSummary(bundle, log) : nil
         var ok = code == 0 && (action != "test" || (tests != nil && tests!["failed"].int == 0 && tests!["passed"].int > 0))
-        // a clean build can still ship a broken Info.plist (dropped INFOPLIST_KEY_, missing privacy key): fail it so the debug loop fixes it
-        let plist = ok && hung == nil ? InfoPlistAudit.audit(workdir: p["workdir"].s, app: appPath(project, platform), platform: platform) : []
-        if !plist.isEmpty { ok = false; errs = plist + errs }
+        // A clean build can still ship a broken Info.plist (dropped INFOPLIST_KEY_, missing privacy key), or save silence as a recording: fail it
+        // so the debug loop fixes it.
+        let built = ok && hung == nil, plist = built ? InfoPlistAudit.audit(workdir: p["workdir"].s, app: appPath(project, platform), platform: platform) : []
+        let unheard = built ? CaptureAudit.audit(workdir: p["workdir"].s, action: action) : []
+        if !plist.isEmpty || !unheard.isEmpty { ok = false; errs = plist + unheard + errs }
         let blk = ok ? "" : firstNonEmpty(blockerOf(log, tests: tests), kind == "real-device" ? stalled(hung, errs, on: devName, udid: device?["udid"].str) : "")
         var summary: String
         if let hung {                                      // killed (stalled or timed out): say so, and show where it stopped
@@ -397,6 +399,7 @@ public enum Apple {
             summary = ok ? "build succeeded" : (action == "test" && code == 0 ? "no tests ran" : "build failed")
         }
         if !plist.isEmpty { summary = "built, but the app's Info.plist is wrong (\(plist.count) problem\(plist.count == 1 ? "" : "s"))" }
+        else if !unheard.isEmpty { summary = "the tests pass, but the app does not notice when its recording is silent (\(unheard.count) problem\(unheard.count == 1 ? "" : "s"))" }
         if !ok, !errs.isEmpty { summary += " | " + errs.prefix(6).joined(separator: " | ") }
         if let left { summary += " | " + left }
         let result = ok ? "pass" : (blk.isEmpty ? "fail" : "blocked")

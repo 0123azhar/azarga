@@ -12,7 +12,7 @@ Apple-platform app (iOS, iPadOS, macOS) made with the game-studio toolkit. Works
 - Keep app rules in plain value types with unit tests; keep SwiftUI views thin. Support touch, keyboard and pointer input, Dynamic Type and VoiceOver labels.
 - Use current APIs for the deployment target in `Config/Base.xcconfig`; guard anything newer with `if #available` and a fallback.
 - Verify with the build and test commands (or the studio's `apple_build` / `apple_test` tools) before you say a task is done.
-- Hardware proof: acceptance criteria have ids (AC1…). For one that must be proven on a real device, call `StudioProbe.check("AC2", passed, "what was observed")` (`App/StudioProbe.swift`) where the app itself can observe the outcome; it does nothing unless the studio's device run sets `STUDIO_PROBE=1`. Never report a pass the code did not observe.
+- Hardware proof: acceptance criteria have ids (AC1…). For one that must be proven on a real device, call `StudioProbe.check("W12.AC2", passed, "what was observed")` with the number of the work item (`App/StudioProbe.swift`) where the app itself can observe the outcome; it does nothing unless the studio's device run sets `STUDIO_PROBE=1`. Never report a pass the code did not observe.
 - When the studio runs you as an agent: change files only where the task allows, **do not commit** (the studio commits after checking your work), and return the requested result.
 - Project state lives in `.game/` and is changed only with `.game/gs`.
 
