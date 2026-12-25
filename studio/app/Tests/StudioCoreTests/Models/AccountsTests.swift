@@ -141,6 +141,25 @@ final class AccountsTests: Base {
         XCTAssertTrue(try Quota.providerState("claude")["reason"].s.contains("used"), "the plan's own windows count again")
     }
 
+    /// While a key pays, the plan's windows say nothing about whether work can start, so Usage shows the key's month instead.
+    func testUsageCountsTheKeyAndNotThePlan() throws {
+        try fresh("claude_sub", 40)
+        func rows() throws -> [JSON] { try Quota.grouped { $0 }.first { $0["provider"].s == "claude" }!["rows"].arr }
+        XCTAssertTrue(try rows().contains { $0["pool"].s == "claude_sub" })
+        try useKey(limit: 10)
+        Accounts.add("claude", usd: 2.5, tokens: 100)
+        let r = try rows()
+        XCTAssertEqual(r.map { $0["pool"].s }, ["claude_key"])
+        XCTAssertEqual(r[0]["used_pct"].dbl, 25)
+        XCTAssertGreaterThan(r[0]["resets_at"].dbl, now())
+        XCTAssertEqual(r[0]["members"].s, "$2.50 of $10 this month")
+        XCTAssertEqual(Quota.windowName(r[0]["win"].s), "monthly limit")
+        try Accounts.setLimit("claude", 0)
+        XCTAssertTrue(try rows()[0]["used_pct"].isNull)
+        try Accounts.usePlan("claude")
+        XCTAssertTrue(try rows().contains { $0["pool"].s == "claude_sub" })
+    }
+
     func testBackToThePlanAndForgetting() throws {
         try useKey()
         XCTAssertTrue(Providers.authenticationStatus("claude")["authenticated"].truthy, "a key needs no sign-in")

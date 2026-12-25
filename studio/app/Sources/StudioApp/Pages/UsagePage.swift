@@ -35,7 +35,7 @@ struct UsagePage: View {
                             UsageRow(u: u)
                         }
                     }
-                    KeychainLine(g: g)
+                    if g["rows"][0]["billing"].s != "key" { KeychainLine(g: g) }
                 }
             }
         }
@@ -177,14 +177,15 @@ struct UsageRow: View {
 
     static func poolName(_ p: String) -> String {
         ["claude_sub": "Claude plan", "codex_sub": "ChatGPT plan (Codex)", "chatgpt_chat": "ChatGPT chat",
-         "claude_api": "Anthropic API", "openai_api": "OpenAI API"][p] ?? p
+         "claude_api": "Anthropic API", "openai_api": "OpenAI API", "claude_key": "Your Anthropic API key", "codex_key": "Your OpenAI API key"][p] ?? p
     }
     /// How the number was obtained, in plain words.
     static func readingName(_ u: JSON) -> String {
         switch u["label"].s {
         case "provider-reported": return "live"
         case "stale": return "out of date"
-        case "unavailable": return u["billing"].s == "api" ? "not used (pay-per-use, off)" : "can't be read automatically"
+        case "counted": return u["members"].s
+        case "unavailable": return u["billing"].s == "api" ? "not used" : "can't be read automatically"
         default: return u["label"].s
         }
     }

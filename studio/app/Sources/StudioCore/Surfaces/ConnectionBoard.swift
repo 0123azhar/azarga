@@ -30,7 +30,7 @@ extension Connections {
             var j: JSON = ["id": J(p), "kind": "agent", "name": J(t.name), "maker": J(t.maker), "active": .bool(on.contains(p)), "installed": .bool(!Config.findBin(p).isEmpty),
                            "adapter": J(Providers.adapter(p)), "models": cfg["models"], "model_list": J(Models.choices(p)), "account": Accounts.info(p), "look": look, "room": room, "custom": .bool(!Providers.catalog.contains(p)),
                            "runs": runs[p].map { ["n": $0["n"], "ok": $0["ok"], "at": $0["at"]] } ?? .null]
-            if keyed { j["spent"] = Accounts.spent(p); j["used_pct"] = .double(Accounts.usedPct(p)) }
+            if keyed { j["spent"] = J(Accounts.words(p)); j["used_pct"] = .double(Accounts.usedPct(p)) }
             else {
                 let rows = (try? Quota.latest(cfg["pool"].s)) ?? [:]
                 j["windows"] = .array(rows.sorted { $0.key < $1.key }.compactMap { win, r in

@@ -219,7 +219,7 @@ extension AppState {
     @discardableResult
     public static func readIssues(_ slug: String) throws -> (ok: Bool, what: String) {
         guard let p = try DB.project(slug) else { throw StudioError.value("unknown app \(slug)") }
-        guard GitHubBridge.offered else { return (false, "GitHub is not connected (see Connections on Home)") }
+        guard GitHubBridge.offered else { return (false, "GitHub is not connected (see the Connections page)") }
         let key = issuesKey(slug)
         guard let (owner, repo) = try? GitHubBridge.repo(p) else {
             try DB.kvSet(key, .null)                                                                       // it may have been there before

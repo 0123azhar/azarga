@@ -14,7 +14,7 @@ public enum Guide {
     public static let pages = ["home": "Home", "connections": "Connections", "app": "an app's page", "agent": "Studio agent", "specialists": "Specialists", "restore": "Restore points",
                                "chat": "Phone chat", "remote": "Remote access", "usage": "Usage", "security": "Privacy & Security", "knowledge": "Knowledge", "diagnostics": "Diagnostics", "guide": "Guide",
                                "components": "Components"]
-    /// Owner tools of other servers, by prefix: the server, its switch on Home and the tools that the studio lets through. The guide names
+    /// Owner tools of other servers, by prefix: the server, its switch on the Connections page and the tools that the studio lets through. The guide names
     /// them as a group. Which of them a server has only the server can say, and to ask it takes as long as to start it.
     static let bridges: [String: (name: String, connection: String, tools: [String])] = [
         "github_": ("GitHub", "github", GitHubBridge.roleTools["owner"] ?? []), "vscode_": ("VS Code", "vscode-tools", VSCodeBridge.roleTools["owner"] ?? []),

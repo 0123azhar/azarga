@@ -208,13 +208,26 @@ public enum Accounts {
         return limit <= 0 ? 0 : min(100, 100 * (unit(provider) == "usd" ? s["usd"].dbl : s["tokens"].dbl / 1e6) / limit)
     }
 
+    /// What the key paid this month, for people: "$3.20 of $25 this month".
+    public static func words(_ provider: String) -> String {
+        let limit = info(provider)["limit"].dbl, s = spent(provider)
+        return amount(unit(provider) == "usd" ? s["usd"].dbl : s["tokens"].dbl / 1e6, provider) + (limit > 0 ? " of \(amount(limit, provider))" : "") + " this month"
+    }
+    private static var nextMonth: Double { Calendar.current.dateInterval(of: .month, for: Date())?.end.timeIntervalSince1970 ?? now() + 86400 }
+
+    /// The key's month as a row of `Quota.report`.
+    static func row(_ provider: String) -> JSON {
+        let limited = info(provider)["limit"].dbl > 0
+        return ["pool": J("\(provider)_key"), "win": "month", "plan": "", "used_pct": limited ? .double(usedPct(provider)) : .null, "resets_at": limited ? .double(nextMonth) : .null,
+                "throttle": "-", "label": "counted", "billing": "key", "source": "what the studio's own runs cost", "members": J(words(provider))]
+    }
+
     /// Whether a run may start on the key, in the form of `Quota.providerState`.
     static func state(_ provider: String) -> JSON {
         let used = usedPct(provider)
         if !Secrets.has(provider) { return ["eligible": false, "reason": "its API key is not in the Keychain", "until": nil, "headroom": 0, "label": "n/a"] }
         guard used >= 100 else { return ["eligible": true, "reason": "ok", "until": nil, "headroom": .double(round1(100 - used)), "label": "counted"] }
-        let next = Calendar.current.dateInterval(of: .month, for: Date())?.end.timeIntervalSince1970 ?? now() + 86400
-        return ["eligible": false, "reason": J("the limit of \(amount(info(provider)["limit"].dbl, provider)) a month for its API key is used up"), "until": .double(next), "headroom": 0, "label": "counted"]
+        return ["eligible": false, "reason": J("the limit of \(amount(info(provider)["limit"].dbl, provider)) a month for its API key is used up"), "until": .double(nextMonth), "headroom": 0, "label": "counted"]
     }
 
     // ------------------------------------------------------------ the command line

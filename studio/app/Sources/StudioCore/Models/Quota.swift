@@ -78,7 +78,7 @@ public enum Quota {
 
     /// A window in plain words: "5-hour limit", "weekly limit", "30-day limit".
     public static func windowName(_ win: String) -> String {
-        if let known = ["five_hour": "5-hour limit", "seven_day": "weekly limit", "-": ""][win] { return known }
+        if let known = ["five_hour": "5-hour limit", "seven_day": "weekly limit", "month": "monthly limit", "-": ""][win] { return known }
         guard win.hasSuffix("m"), let seconds = length(win) else { return win.replacingOccurrences(of: "_", with: " ") }
         let (n, unit) = seconds >= 86400 ? (seconds / 86400, "day") : seconds >= 3600 ? (seconds / 3600, "hour") : (seconds / 60, "minute")
         return "\(Int(n.rounded()))-\(unit) limit"
@@ -410,7 +410,7 @@ public enum Quota {
             let st = try providerState(provider)
             return ["name": J(name), "provider": J(provider), "can_start": st["eligible"], "reason": st["reason"], "headroom": st["headroom"],
                     "keychain": DirectUsage.status()[provider], "fallback": J(fallbackMode(provider)),
-                    "rows": .array(rows.filter { pools.contains($0["pool"].s) }.map(row))]
+                    "rows": .array((Accounts.mode(provider) == .key ? [Accounts.row(provider)] : rows.filter { pools.contains($0["pool"].s) }).map(row))]
         }
     }
 

@@ -84,16 +84,14 @@ struct AgentRow: View {
     @ViewBuilder private var roomLine: some View {
         let worst = a["windows"].arr.max { $0["used"].dbl + $0["kept"].dbl < $1["used"].dbl + $1["kept"].dbl }
         if keyed {
-            let most = a["account"]["limit"].dbl
-            if most > 0 { RoomBar(used: a["used_pct"].dbl, kept: 0) }
-            Text("\(spent)\(most > 0 ? " of \(Accounts.amount(most, id))" : "") this month").font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
+            if a["account"]["limit"].dbl > 0 { RoomBar(used: a["used_pct"].dbl, kept: 0) }
+            Text(a["spent"].s).font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
         } else if let w = worst {
             RoomBar(used: w["used"].dbl, kept: w["kept"].dbl)
             Text(waits ? "waits until \(Crew.when(a["room"]["until"]))" : "\(w["name"].s) \(Int(w["used"].dbl.rounded()))% used").font(.caption).foregroundStyle(waits ? Theme.warn : Theme.muted).lineLimit(1)
         } else { Text("no usage reading yet").font(.caption).foregroundStyle(Theme.muted) }
     }
     private var waits: Bool { !a["room"]["eligible"].truthy && !a["room"]["until"].isNull }
-    private var spent: String { Accounts.amount(Accounts.unit(id) == "usd" ? a["spent"]["usd"].dbl : a["spent"]["tokens"].dbl / 1e6, id) }
     private var trouble: JSON { ["id": a["id"], "kind": "agent", "name": a["name"], "say": a["trouble"]["say"], "fix": a["trouble"]["fix"]] }
 
     private func turn(_ on: Bool) {

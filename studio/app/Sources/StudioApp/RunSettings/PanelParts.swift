@@ -100,7 +100,7 @@ struct RoomPart: View {
         let used = Int(r["used"].dbl.rounded()), kept = Int(r["kept"].dbl), resets = r["resets"].isNull ? "" : ", resets \(Crew.when(r["resets"]))"
         return "\(used)% used, \(kept)% kept for you\(resets) (\(r["label"].s))"
     }
-    private static let windows = ["five_hour": "5 hours", "seven_day": "Week", "thirty_day": "Month"]
+    private static let windows = ["five_hour": "5 hours", "seven_day": "Week", "thirty_day": "Month", "month": "Month"]
     var body: some View {
         PanelSection(title: "Room in your plans") {
             ForEach(Array(room.enumerated()), id: \.offset) { _, p in plan(p) }

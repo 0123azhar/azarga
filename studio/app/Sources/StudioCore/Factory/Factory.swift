@@ -62,7 +62,7 @@ public enum Factory {
         guard Sync.adopted(p) else { return ["The studio works in your own folder. Give it a copy of its own first: “Switch to separate copy” under Folders & sync, or `studio folder \(slug) --separate`."] }
         guard (try? GitHubBridge.repo(p)) != nil else { return ["The app's repository has no GitHub remote called origin. Put it on GitHub first."] }
         var out: [String] = []
-        if !Connections.isActive("github") { out.append("GitHub is switched off on Home.") }
+        if !Connections.isActive("github") { out.append("GitHub is switched off on the Connections page.") }
         if !Hub.signedIn { out.append("The GitHub command line is not signed in: run `gh auth login` in Terminal (install it with `brew install gh`).") }
         if !has(p, remote(p)) { out.append("GitHub has no branch \(Sync.base(p)) of this app yet: push it first.") }
         if mode == .auto, Checks.commands(p).isEmpty, Apple.xcproject(p).0.isEmpty, Config.get("workflow.checks").s != "sim" {
