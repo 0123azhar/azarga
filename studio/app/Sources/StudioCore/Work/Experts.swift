@@ -20,11 +20,12 @@ public struct Specialist {
 public enum Experts {
     /// Rules every specialist gets. `studioTools`: files and commands go through Studio's MCP tools (the default); otherwise the
     /// provider's built-in file tools are in use (`agent_tools.provider_tools`).
-    static func common(studioTools: Bool = true) -> String {
+    /// Claude Code and Codex name a tool of the studio mcp__studio__term_run, Gemini CLI mcp_studio_term_run.
+    static func common(studioTools: Bool = true, provider: String = "claude") -> String {
         "You work inside an autonomous studio. Rules: (1) Do only the task given; the orchestrator checks the acceptance criteria "
         + "itself, commits, and updates project state, so do not run git commit/push or `.game/gs`. (2) "
         + (studioTools
-            ? "Work only through the `studio` MCP tools. In these instructions they have short names; call them by the full name, mcp__studio__term_run for term_run: file_outline to find and read one declaration, file_list, file_search and file_read for the rest, file_edit and file_write to change files, "
+            ? "Work only through the `studio` MCP tools. In these instructions they have short names; call them by the full name, \(provider == "gemini" ? "mcp_studio_term_run" : "mcp__studio__term_run") for term_run: file_outline to find and read one declaration, file_list, file_search and file_read for the rest, file_edit and file_write to change files, "
               + "term_run for shell commands (Studio's sandboxed terminal in the app folder; term_read/term_write/term_stop for commands that keep running). "
               + "Do not use any other file or shell tool. Stay inside the repository and your write scope. "
             : "Read and edit files with your own file tools (Codex: shell commands such as cat, sed or apply_patch), only inside the repository and your write scope. ")
@@ -455,7 +456,7 @@ public enum Experts {
                 + "apple_build and apple_test do not apply, so do not call them; build and test with project_check only.")
                 + (!Checks.commands(p).isEmpty || !s.prompt.contains("project_check") ? "" : " This project defines no command checks, so "
                     + "project_check is not available: verify with the project's own test command instead.")
-                + " " + common(studioTools: Providers.native(spec).isDisjoint(with: ["read", "write"]))
+                + " " + common(studioTools: Providers.native(spec).isDisjoint(with: ["read", "write"]), provider: Providers.adapter(r["provider"].s))
             spec.resumeId = resume
             spec.timeoutS = timeoutS
             spec.name = "\(p["name"].s): \(node)"

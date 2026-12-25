@@ -36,6 +36,11 @@ final class PatternsTests: WorkflowBase {
             ("work", "Many alarms", "verification needed: AC9 (owner check)", .owner),
             ("step", "qa", "token budget used up before qa: 1810750 of 1500000 fresh tokens", .limit),
             ("step", "build", "xcodebuild exited 65", .unknown),
+            // a line number is no HTTP status, and a red build no provider
+            ("tool", "mcp__studio__apple_build", "FAIL: build: View.swift:401:12: error: cannot find 'x' in scope", .app),
+            ("tool", "mcp__studio__apple_test", "FAIL: test: 429 passed, 1 failed", .app),
+            ("step", "verify", "tests failed: LoginTests.swift:503: rate limit is shown", .app),
+            ("agent", "build:x", "API Error: 401 invalid credentials", .provider),
         ]
         for (kind, name, error, cause) in cases { XCTAssertEqual(Patterns.cause(kind, name, error), cause, "\(kind) \(name): \(error)") }
     }
@@ -140,6 +145,44 @@ final class PatternsTests: WorkflowBase {
         }
         XCTAssertFalse(brief.contains("sk-abc"), brief)
         XCTAssertThrowsError(try Patterns.brief("nope"))
+    }
+
+    /// Spans that "Close them" ended are the traces of a crash that was dealt with, not new failures.
+    func testRecordsClosedByARepairAreNoFailures() throws {
+        for i in 1...3 { _ = Spans.open("step", "build", work: i, project: slug, started: now() - Double(i) * day) }
+        XCTAssertTrue(try Diag.fix("spans")["ok"].truthy)
+        XCTAssertEqual(try patterns().map(\.id), [])
+    }
+
+    /// The first overload was a retry span, and retries exist for failures only: the agents' good runs have to count.
+    func testAFailureOfSeveralKindsIsProvenByAllItsCalls() throws {
+        span("retry", "claude", "API Error: 529 overloaded_error", ago: 3); span("agent", "build:x", "API Error: 529 overloaded_error", ago: 2)
+        for i in 0..<8 { span("agent", "build:x", ago: 2 + Double(i) / 10) }
+        try Patterns.mark("provider-limit", as: "fixed", note: "second provider")
+        try DB.kvChange(Patterns.key) { $0["provider-limit"]["at"] = .double(now() - day) }
+        for i in 0..<40 { span("agent", "build:x", ago: 0.5 + Double(i) / 1000) }
+        let p = try only("provider-limit")
+        XCTAssertEqual(p.chances, 40); XCTAssertEqual(p.state, .gone, p.proof)
+    }
+
+    func testUnreadableRecordsAreNoGoodNews() throws {
+        try DB.x("ALTER TABLE spans RENAME TO gone")
+        defer { _ = try? DB.x("ALTER TABLE gone RENAME TO spans") }
+        XCTAssertThrowsError(try patterns())
+    }
+
+    /// Codex names a shell call after its command, which may hold a key; and an app may be called like the studio.
+    func testABriefKeepsItsCommandsAndNoSecret() throws {
+        try DB.x("UPDATE projects SET name='Studio', slug=slug WHERE slug=?", slug)
+        let agent = span("agent", "build:x")
+        for i in 1...3 {
+            span("tool", "shell: curl -H 'Authorization: Bearer sk-ant-abcdefghijklmnopqrstuvwxyz'", work: i, parent: agent)
+            span("tool", "term_run", "Error: No such tool available: term_run", work: i, parent: agent)
+        }
+        try Patterns.mark("no-such-tool", as: "fixed", note: "Studio names them in full")
+        let brief = try Patterns.brief("no-such-tool")
+        XCTAssertFalse(brief.contains("sk-ant") || brief.contains("curl"), brief)
+        for part in ["`studio diag handled no-such-tool", "`studio red ", "Sources/StudioCore/Work/Experts.swift", "pilot app names them in full"] { XCTAssertTrue(brief.contains(part), "\(part) not in\n\(brief)") }
     }
 
     /// A brief is pasted elsewhere, and this repository is public.

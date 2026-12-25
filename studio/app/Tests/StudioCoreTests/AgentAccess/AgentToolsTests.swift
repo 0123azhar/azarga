@@ -179,6 +179,7 @@ final class AgentToolsTests: Base {
         XCTAssertTrue(Experts.common().contains("file_edit") && Experts.common().contains("term_run"))
         // agents called `term_run`, which does not exist, 12 times in a week: they see the tools under their full names only
         XCTAssertTrue(Experts.common().contains("mcp__studio__term_run"))
+        XCTAssertTrue(Experts.common(provider: "gemini").contains("mcp_studio_term_run"), "Gemini CLI puts single underscores around the server")
         XCTAssertTrue(Experts.common(studioTools: false).contains("your own file tools"))
         XCTAssertTrue(Config.get("codex_features_off").strings.contains("apps"))
     }

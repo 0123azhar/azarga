@@ -109,7 +109,11 @@ extension Diag {
 
         // failures that keep happening and need somebody (Patterns): they cost time, but stop nothing
         // A bundle is for somebody who cannot open the page: it names the single incidents, too.
-        let patterns = (try? Patterns.find(db: db)) ?? [], repeats = patterns.filter { bundle ? $0.cause.needsFix : $0.attention }
+        var patterns: [Patterns.Pattern] = []
+        do { patterns = try Patterns.find(db: db) } catch {
+            f.append(Finding("patterns-unread", 1, "The records of failures could not be read", detail: ["\(error)".cut(200)], todo: "Check again. If it stays, look at the database check below.", dig: sql("PRAGMA quick_check")))
+        }
+        let repeats = patterns.filter { bundle ? $0.cause.needsFix : $0.attention }
         if !repeats.isEmpty {
             f.append(Finding("patterns", 1, bundle ? "\(count(repeats.count, "failure")) that somebody has to fix" : "\(count(repeats.count, "failure")) keep\(repeats.count == 1 ? "s" : "") happening",
                              detail: repeats.prefix(5).map { "\($0.count)× \($0.title), last \(ago($0.last))" + (bundle ? ": " + ($0.examples.first?["error"].s ?? "").cut(160) : "") },
@@ -261,16 +265,23 @@ extension Diag {
             return ["ok": true, "message": J(try AppState.start())]
         case "resume": return try AppState.pauseAll(false)
         case "usage":
-            _ = try Quota.refresh(force: true)
-            return ["ok": true, "message": J("Usage read again." + (try Decide.maybeStart()))]
+            let r = try Quota.refresh(force: true), n = try Quota.releaseWaits()
+            return ["ok": true, "message": J("Usage: \(Quota.said(r)). \(count(n, "waiting item")) released." + (try Decide.maybeStart()))]
         case "spans":
-            let lost = try DB.q("SELECT s.id FROM spans s LEFT JOIN work w ON w.id=s.work_id WHERE \(orphan)")
-            for s in lost { Spans.close(s["id"].int, ok: false, error: "closed by diagnostics: its run was cut off") }
+            // The inner ones first: each ends with the last thing that happened in it, not now, or a crash would count as days of work.
+            let lost = try DB.q("SELECT s.id, s.started FROM spans s LEFT JOIN work w ON w.id=s.work_id WHERE \(orphan) ORDER BY s.id DESC")
+            for s in lost {
+                let last = try DB.one("SELECT MAX(COALESCE(ended,started)) t FROM spans WHERE parent=?", s["id"].int)?["t"].dbl ?? 0
+                Spans.close(s["id"].int, ok: false, error: "\(cutOff): its run was cut off", ended: max(last, s["started"].dbl))
+            }
             _ = try DB.audit("diagnostics.spans_closed", ["n": .int(lost.count)])
             return ["ok": true, "message": J("\(count(lost.count, "record")) closed.")]
         default: throw StudioError.value("no repair \(id)")
         }
     }
+
+    /// How the error of such a record begins. Patterns leaves them out: the crash is over, and they are its traces.
+    static let cutOff = "closed by diagnostics"
 
     /// A span that is open although its item is not running. The item's own span stays open while the item waits.
     private static let orphan = "s.ended IS NULL AND s.work_id IS NOT NULL AND COALESCE(w.state,'')<>'running' AND (s.kind<>'work' OR COALESCE(w.state,'') IN ('done','failed','cancelled',''))"

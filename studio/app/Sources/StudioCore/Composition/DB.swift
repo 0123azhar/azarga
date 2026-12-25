@@ -90,7 +90,7 @@ public enum DB {
     CREATE INDEX IF NOT EXISTS decision_predictions_feature ON decision_predictions(feature_id, id);
     CREATE INDEX IF NOT EXISTS criterion_outcomes_work ON criterion_outcomes(work_id, id);
     """ + "\n" + SQLiteRetriever.ddl          // rag_docs, rag_fts, rag_vec
-        + "\n" + SQLiteTracer.ddl + "\n" + SQLiteCheckpointer.ddl   // spans (+ index), wf
+        + "\n" + SQLiteTracer.ddl + "\nCREATE INDEX IF NOT EXISTS spans_started ON spans(started);\n" + SQLiteCheckpointer.ddl   // spans (+ index), wf
 
     static let secretKey = Redactor.standard.keys
     static let secretVal = Redactor.standard.values

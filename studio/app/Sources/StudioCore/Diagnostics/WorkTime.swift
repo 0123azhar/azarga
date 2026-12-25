@@ -6,6 +6,7 @@ import Foundation
 public enum WorkTime {
     /// Stages that judge the work of another one.
     static let checks: Set<String> = ["verify", "qa", "device", "acceptance_gate", "audit"]
+    /// After a check, both repair. As the first step of a small fix, `quick_fix` is how it is built.
     static let repairs: Set<String> = ["debug", "quick_fix"]
     /// Tests and builds, whether an agent ran them or the studio.
     private static let testing = "(kind='tool' AND instr(name,'apple_')>0 OR kind='step' AND name IN ('verify','device'))"
@@ -20,40 +21,50 @@ public enum WorkTime {
         return try works.map { w in
             let id = w["id"].int
             let spans = try DB.q("SELECT kind, name, started, dur_s, COALESCE(input,0)+COALESCE(output,0) tokens, cost_usd, \(testing) testing FROM spans "
-                + "WHERE work_id=? AND ended IS NOT NULL AND (kind IN ('agent','step') OR \(testing)) ORDER BY started", id)
+                + "WHERE work_id=? AND ended IS NOT NULL AND started<? AND (kind IN ('agent','step') OR \(testing)) ORDER BY started", id, end)
+            func ran(_ step: String) -> Int { spans.filter { $0["kind"].s == "step" && $0["name"].s == step }.count }
             let agent = spans.filter { $0["kind"].s == "agent" }, tested = spans.filter { $0["testing"].truthy }
-            let spent = try phases(id, state: w["state"].s, until: end), tests = elapsed(tested), both = elapsed(spans.filter { $0["kind"].s == "agent" || $0["testing"].truthy }), agents = both - tests
+            let over = until == nil && ["done", "cancelled", "failed"].contains(w["state"].s), spent = try phases(id, over: over, until: end)
+            let tests = elapsed(tested, until: end), agents = elapsed(spans.filter { $0["kind"].s == "agent" || $0["testing"].truthy }, until: end) - tests
             var out = w
             out["agents"] = tenth(agents / 60); out["tests"] = tenth(tests / 60); out["studio"] = tenth(max(0, spent["running", default: 0] - agents - tests) / 60)
             for k in ["owner", "quota", "queued", "paused"] { out[k] = tenth(spent[k, default: 0] / 60) }
-            out["repairs"] = .int(spans.filter { $0["kind"].s == "step" && repairs.contains($0["name"].s) }.count)
+            out["repairs"] = .int(ran("debug") + max(0, ran("quick_fix") - 1))
             out["tokens"] = .int(agent.reduce(0) { $0 + $1["tokens"].int }); out["cost"] = .double(agent.reduce(0) { $0 + $1["cost_usd"].dbl })
             return out
         }
     }
 
     /// The seconds in which at least one of these spans ran: agents ask for several things at once. They come in the order they began.
-    static func elapsed(_ spans: [JSON]) -> Double {
-        var sum = 0.0, until = 0.0
+    static func elapsed(_ spans: [JSON], until end: Double = .infinity) -> Double {
+        var sum = 0.0, done = 0.0
         for s in spans {
-            let from = max(s["started"].dbl, until), to = s["started"].dbl + s["dur_s"].dbl
-            if to > from { sum += to - from; until = to }
+            let from = max(s["started"].dbl, done), to = min(end, s["started"].dbl + s["dur_s"].dbl)
+            if to > from { sum += to - from; done = to }
         }
         return sum
     }
 
-    /// Seconds in each phase of an item, from its audit events. The last one goes on until now while the item is open.
-    private static func phases(_ id: Int, state: String, until end: Double) throws -> [String: Double] {
+    /// Seconds in each phase of an item, from its audit events. The last one goes on until `end`, unless the item is `over`.
+    private static func phases(_ id: Int, over: Bool, until end: Double) throws -> [String: Double] {
         let next: [String: String] = ["work.queued": "queued", "work.resume": "queued", "work.run_step": "queued", "work.retry": "queued", "work.retry_by_owner": "queued",
-                                      "work.started": "running", "work.blocked": "owner", "work.waiting_quota": "quota", "work.pause": "paused", "work.stopped_by_owner": "paused",
-                                      "work.done": "", "work.cancel": "", "work.failed": ""]
+                                      "work.recovered": "queued", "work.started": "running", "work.blocked": "owner",
+                                      "work.waiting_approval": "owner", "approval.approved": "queued", "approval.denied": "queued", "work.paused": "paused", "work.waiting_quota": "quota", "work.pause": "paused", "work.stopped_by_owner": "paused",
+                                      "work.done": "", "work.cancel": "", "work.cancelled": "", "work.failed": ""]
         var out: [String: Double] = [:], phase = "", since = 0.0
-        for e in try DB.q("SELECT ts, event FROM audit WHERE work_id=? AND event LIKE 'work.%' AND ts<=? ORDER BY seq", id, end) {
+        let events = try DB.q("SELECT ts, event FROM audit WHERE work_id=? AND (event LIKE 'work.%' OR event LIKE 'approval.%') AND ts<=? ORDER BY seq", id, end).filter { next[$0["event"].s] != nil }
+        for (i, e) in events.enumerated() {
             guard let to = next[e["event"].s] else { continue }
-            if !phase.isEmpty { out[phase, default: 0] += max(0, e["ts"].dbl - since) }
+            var at = e["ts"].dbl
+            // Found dead when the studio started again (a retry or a failure is written just before): it worked until its last sign of life.
+            let found = e["event"].s == "work.recovered" || (i + 1 < events.count && events[i + 1]["event"].s == "work.recovered" && events[i + 1]["ts"].dbl - at < 5)
+            if phase == "running", found {
+                at = min(at, max(since, try DB.one("SELECT MAX(CASE WHEN ended<? THEN ended ELSE started END) t FROM spans WHERE work_id=? AND started<?", at, id, at)?["t"].dbl ?? 0))
+            }
+            if !phase.isEmpty { out[phase, default: 0] += max(0, at - since) }
             phase = to; since = e["ts"].dbl
         }
-        if !phase.isEmpty, !["done", "cancelled", "failed"].contains(state) { out[phase, default: 0] += max(0, end - since) }
+        if !phase.isEmpty, !over { out[phase, default: 0] += max(0, end - since) }
         return out
     }
 
@@ -105,7 +116,7 @@ public enum WorkTime {
     /// The numbers a change of the studio is judged by, for the last `days` and the same time before. `few`: fewer than five items on a side,
     /// where one unusual item decides.
     public static func trend(days: Double = 7) throws -> [JSON] {
-        let t = now(), split = try [t, t - days * 86400].map { end in try items(days: days, until: end, limit: 500) }
+        let t = now(), split = [try items(days: days, limit: 500), try items(days: days, until: t - days * 86400, limit: 500)]
         func middle(_ v: [Double]) -> Double { v.isEmpty ? 0 : v.sorted()[v.count / 2] }
         func active(_ i: JSON) -> Double { i["agents"].dbl + i["tests"].dbl + i["studio"].dbl }
         let numbers: [(String, String, String, Bool, ([JSON]) -> Double)] = [

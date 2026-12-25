@@ -37,6 +37,10 @@ public enum Patterns {
         var look: [String] = []
     }
 
+    /// Only what talks to a model can fail because of a provider. A red build says "401" too, as a line number.
+    private static let talks: Set<String> = ["agent", "retry", "step", "work"]
+    private static let noCheck = Rx("^(?!(verify|device)$)")
+
     /// The first that fits decides. `%` in a title stands for the tool or step.
     static let rules: [Rule] = [
         Rule(id: "owner-check", cause: .owner, title: "Finished work waits for your check", kinds: ["work", "step"],
@@ -45,15 +49,15 @@ public enum Patterns {
         Rule(id: "budget", cause: .limit, title: "Items used up their token budget",
              error: Rx("token budget", ci: true), means: "The item stopped instead of spending more tokens than you allow.",
              todo: "Look at what it spent them on (Work item). A smaller task costs less than a larger budget; the budget is under Run settings."),
-        Rule(id: "model-refused", cause: .provider, title: "A plan does not offer the chosen model",
+        Rule(id: "model-refused", cause: .provider, title: "A plan does not offer the chosen model", kinds: talks, name: noCheck,
              error: Rx("model is not supported|model_not_found|does not exist or you do not have access|not have access to (the )?model", ci: true),
              means: "Every call with this model fails, so its steps go to another provider or stop.", todo: "Choose another model for the specialist (Specialists), or update the provider's command line tool.",
              look: ["Sources/StudioCore/Models/Models.swift"]),
-        Rule(id: "sign-in", cause: .provider, title: "A provider is signed out",
-             error: Rx("not logged in|please (run /)?login|invalid api key|authentication_error|\\b401\\b", ci: true),
+        Rule(id: "sign-in", cause: .provider, title: "A provider is signed out", kinds: talks, name: noCheck,
+             error: Rx("not logged in|please (run /)?login|invalid api key|authentication_error|(status|http|error|code):?\\s*\\(?401\\b", ci: true),
              means: "No step can use this provider.", todo: "Sign in again: Run settings, Manage providers."),
-        Rule(id: "provider-limit", cause: .provider, title: "A provider was busy or out of quota",
-             error: Rx("usage limit|rate.?limit|hit your .*limit|no eligible provider|overloaded|\\b(429|529|503)\\b", ci: true),
+        Rule(id: "provider-limit", cause: .provider, title: "A provider was busy or out of quota", kinds: talks, name: noCheck,
+             error: Rx("usage limit|rate.?limit|hit your .*limit|no eligible provider|overloaded|(status|http|error|code):?\\s*\\(?(429|529|503)\\b", ci: true),
              means: "The studio waits or changes to another provider by itself.", todo: "Nothing, unless it stops work often: then set a second provider or change the reserve (Usage)."),
         Rule(id: "no-such-tool", cause: .studio, title: "Agents call tools by names that do not exist", kinds: ["tool"],
              error: Rx("no such tool available|unknown tool|tool .*not found", ci: true),
@@ -130,7 +134,7 @@ public enum Patterns {
         /// How much of it there was: "12 of 79 calls of term_run. After 10 of them the next try worked. They took 4 min."
         public var extent: String {
             let what = names.prefix(4).joined(separator: ", ")
-            guard kind == "tool" || kind == "agent" || kind == "step" else { return "\(Diag.count(count, "time")) in \(Diag.count(works.count, "work item"))." }
+            guard ["tool", "agent", "step"].contains(kind), calls >= count else { return "\(Diag.count(count, "time")) in \(Diag.count(works.count, "work item"))." }
             return "\(count) of \(calls) \(kind == "tool" ? "calls" : "runs") of \(what)." + (recovered > 0 ? " After \(recovered) of them the next try worked." : "") + (lost >= 1 && cause != .owner ? " They took \(Diag.dur(lost))." : "")
         }
         /// Why it is in its state, in one sentence.
@@ -151,8 +155,9 @@ public enum Patterns {
 
     static func find(days: Int = 7, db: Diag.Handle) throws -> [Pattern] {
         let t = now(), span = Double(max(1, days)) * 86400, from = t - span
-        let rows = db.objects("SELECT id, parent, work_id, kind, name, COALESCE(provider,'') provider, CASE WHEN ok=0 THEN COALESCE(error,'') END error, started, dur_s, ok "
-            + "FROM spans WHERE started>=? AND ended IS NOT NULL ORDER BY id", [from - span])
+        let read = try db.rows("SELECT id, parent, work_id, kind, name, COALESCE(provider,'') provider, CASE WHEN ok=0 THEN COALESCE(error,'') END error, started, dur_s, ok "
+            + "FROM spans WHERE started>=? AND ended IS NOT NULL AND COALESCE(error,'') NOT LIKE ? ORDER BY id", [from - span, Diag.cutOff + "%"])
+        let rows = read.rows.map { JSON.object(Dictionary(zip(read.cols, $0), uniquingKeysWith: { a, _ in a })) }
         // A failed call fails its agent, that the step and that the item: only the innermost counts.
         let carried = Set(rows.filter { !$0["ok"].truthy && ["agent", "step"].contains($0["kind"].s) }.map { $0["parent"].int })
         var good: [String: Int] = [:]                                  // the newest success of a tool in an agent's run
@@ -180,7 +185,9 @@ public enum Patterns {
                 return mine.filter { ($0["started"].dbl >= start || back == days - 1) && $0["started"].dbl < end }.count
             }
             p.names = Array(NSOrderedSet(array: mine.map { bare($0["name"].s) })) as? [String] ?? []
-            let names = Set(p.names), tried = rows.filter { $0["kind"].s == p.kind && names.contains(bare($0["name"].s)) }
+            // A retry is recorded for failures only: what was tried are the agents' runs.
+            let names = Set(p.names), kinds = Set(mine.map { $0["kind"].s }).subtracting(["retry"])
+            let tried = rows.filter { kinds.isEmpty ? $0["kind"].s == "agent" : kinds.contains($0["kind"].s) && names.contains(bare($0["name"].s)) }
             p.calls = tried.filter { $0["started"].dbl >= from }.count
             p.recovered = mine.filter { ($0["kind"].s == "tool") && (good["\($0["parent"].int) \(bare($0["name"].s))"] ?? 0) > $0["id"].int }.count
             p.lost = mine.reduce(0) { $0 + $1["dur_s"].dbl }
@@ -201,7 +208,7 @@ public enum Patterns {
             guard base > 0 else { return p }
             p.after = all.filter { $0["started"].dbl > base }.count
             p.chances = tried.filter { $0["started"].dbl > base }.count
-            let earlier = tried.count - p.chances, rate = earlier > 0 ? Double(all.count - p.after) / Double(earlier) : 1
+            let earlier = tried.count - p.chances, rate = earlier > 0 ? min(1, Double(all.count - p.after) / Double(earlier)) : 1
             p.needed = calls(toProve: rate)
             if p.after > 0 { p.state = p.decided ? .returned : .active } else { p.state = p.chances >= p.needed ? .gone : .untested }
             return p
@@ -248,29 +255,29 @@ public enum Patterns {
         var found = try find(days: days).first { $0.id == id }
         if found == nil { found = try find(days: 30).first { $0.id == id } }
         guard let p = found else { throw StudioError.value("no failure pattern \(id); `studio diag patterns` lists them") }
-        var out = ["# Fix a failure that keeps happening in Game Studio: \(p.title)", "",
-                   "In \(p.days.count) days: \(p.extent) \(Diag.count(p.works.count, "work item")); the \(p.days.count) days before: \(p.before)×. Cause: \(p.cause.label.lowercased()). \(p.means)",
+        var out = ["# Fix a failure that keeps happening in Game Studio: \(impersonal(p.title))", "",
+                   "In \(p.days.count) days: \(impersonal(p.extent)) \(Diag.count(p.works.count, "work item")); the \(p.days.count) days before: \(p.before)×. Cause: \(p.cause.label.lowercased()). \(p.means)",
                    "Suggested: \(p.todo)", "", "## How it looks (secrets and names removed)"]
         for e in p.examples {
-            out.append("- \(e["name"].s), work #\(e["work"].int), \(fmtTime(e["at"].dbl, "d MMM HH:mm")): \(e["error"].s)")
+            out.append("- \(impersonal(e["name"].s)), work #\(e["work"].int), \(fmtTime(e["at"].dbl, "d MMM HH:mm")): \(impersonal(e["error"].s))")
             let near = try DB.q("SELECT name FROM (SELECT id, name FROM spans WHERE parent=(SELECT parent FROM spans WHERE id=?) AND id BETWEEN ? AND ? ORDER BY id)",
-                                e["span"], e["span"].int - 3, e["span"].int + 2).map { $0["name"].s.cut(60) }
+                                e["span"], e["span"].int - 3, e["span"].int + 2).map { $0["name"].s.hasPrefix("shell:") ? "shell" : impersonal(Diag.scrub($0["name"].s)).cut(60) }   // a shell call is named after its command
             if near.count > 1 { out.append("  calls around it: " + near.joined(separator: " → ")) }
         }
         out += ["", "## Where to look (in azarga/studio/app)"] + (p.look.isEmpty ? ["- `studio outline Sources \(p.names.first ?? "")`"] : p.look.map { "- \($0)" })
         out.append("- `studio diag trace \(p.works.last ?? 0)` shows a run with it")
         if !p.history.isEmpty {
             out += ["", "## Tried before. Do not repeat what did not hold"] + p.history.map { h in
-                "- \(fmtTime(h["at"].dbl, "d MMM yyyy")) \(h["version"].s) \(h["state"].s): \(h["note"].s)"
+                "- \(fmtTime(h["at"].dbl, "d MMM yyyy")) \(h["version"].s) \(h["state"].s): \(impersonal(h["note"].s))"
             }
             if !p.proof.isEmpty { out.append("- Now: \(p.proof)") }
         }
         out += ["", "## Done when", "1. A test shows the failure without the change: `studio red \"swift test --filter …\"`.", "2. The checks pass: `./check.sh pinned`.",
                 "3. `studio diag handled \(id) \"what was changed\"`. The pattern then counts calls and says by itself whether it is gone or came back."]
-        return impersonal(out.joined(separator: "\n"))
+        return out.joined(separator: "\n")
     }
 
-    /// Without what tells whose Mac and which app it was: a brief is pasted into other tools, and from there into public repositories.
+    /// Recorded text without what tells whose Mac and which app it was: a brief is pasted into other tools, and from there into public repositories.
     static func impersonal(_ text: String) -> String {
         var s = text
         for p in ((try? DB.q("SELECT name, slug, bundle_id, workdir FROM projects")) ?? []) {
@@ -280,7 +287,7 @@ public enum Patterns {
         }
         s = s.replacingOccurrences(of: NSHomeDirectory(), with: "~")
         s = s.replacingOccurrences(of: "(\\p{Lu}[\\p{L}-]+ ){0,2}\\p{Lu}[\\p{L}-]+['’]s (iPhone|iPad|Mac|Apple)", with: "the owner's $2", options: .regularExpression)
-        for name in [NSFullUserName(), NSUserName()] where name.count > 2 { s = s.replacingOccurrences(of: name, with: "the owner", options: .caseInsensitive) }
+        for name in [NSFullUserName(), NSUserName()] where name.count > 2 { s = Rx("\\b" + NSRegularExpression.escapedPattern(for: name) + "\\b", ci: true).sub(s, "the owner") }
         return s
     }
 

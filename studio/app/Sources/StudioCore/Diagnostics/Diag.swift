@@ -619,8 +619,8 @@ public enum Diag {
     // MARK: actions (owner tool studio_diagnostics, `studio diag`)
 
     public static let actions = ["triage", "patterns", "brief", "time", "schema", "sql", "logs", "log", "grep", "trace", "diagnose", "cost", "disk"]
-    /// Actions that read raw data (any row, any log line); a remote app gets them only when the owner allows it.
-    public static let raw: Set<String> = ["sql", "logs", "log", "grep"]
+    /// Actions that read raw data (any row, any log line, the messages in a brief); a remote app gets them only when the owner allows it.
+    public static let raw: Set<String> = ["sql", "logs", "log", "grep", "brief"]
 
     /// One action; `a` holds query, file, pattern, work, line and offset. At most `page` lines.
     public static func run(_ action: String, _ a: JSON) throws -> (ok: Bool, head: String, lines: [String]) {

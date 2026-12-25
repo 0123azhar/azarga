@@ -124,12 +124,13 @@ final class RunDumpTests: WorkflowBase {
     func testRemoteAppsGetSummariesButNotRawDataUnlessAllowed() throws {
         let w = try Projects.enqueue(slug, "fix", "Remote")
         let remote = OwnerMCP(actor: "remote")
-        XCTAssertTrue(remote.call("studio_diagnostics", ["action": "sql", "query": "SELECT 1"]).hasPrefix("FAIL: database queries and logs stay on the Mac"))
+        XCTAssertTrue(remote.call("studio_diagnostics", ["action": "sql", "query": "SELECT 1"]).hasPrefix("FAIL: database queries, logs and briefs stay on the Mac"))
         XCTAssertTrue(remote.call("studio_diagnostics", ["action": "log", "file": "work:\(w)"]).hasPrefix("FAIL"))
-        XCTAssertTrue(remote.call("studio_diagnostics", ["action": "triage"]).hasPrefix("OK"))
+        XCTAssertTrue(remote.call("studio_diagnostics", ["action": "brief", "pattern": "no-such-tool"]).contains("stay on the Mac"), "a brief quotes messages")
+        for summary in ["triage", "patterns", "time"] { XCTAssertTrue(remote.call("studio_diagnostics", ["action": J(summary)]).hasPrefix("OK"), summary) }
         XCTAssertTrue(remote.call("studio_diagnostics", ["action": "diagnose", "work": .int(w)]).hasPrefix("OK"))
         XCTAssertTrue(OwnerMCP().call("studio_diagnostics", ["action": "sql", "query": "SELECT 1"]).hasPrefix("OK"), "local apps are not limited")
-        XCTAssertEqual(try DB.one("SELECT COUNT(*) n FROM audit WHERE event='remote.diagnostics_blocked'")?["n"].int, 2)
+        XCTAssertEqual(try DB.one("SELECT COUNT(*) n FROM audit WHERE event='remote.diagnostics_blocked'")?["n"].int, 3)
         XCTAssertEqual(Security.checkup(verifyAudit: false).first { $0["id"].s == "remote_diagnostics" }?["state"].s, "ok")
         try Config.set("security.remote.diagnostics", true)
         XCTAssertTrue(remote.call("studio_diagnostics", ["action": "sql", "query": "SELECT 1"]).hasPrefix("OK"))

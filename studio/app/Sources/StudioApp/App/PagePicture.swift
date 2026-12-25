@@ -18,13 +18,18 @@ struct PagePicture {
     init?(_ args: [String]) {
         guard args.count > 3, args[1] == "--picture" else { return nil }
         let place = args[2].split(separator: "/", maxSplits: 1).map(String.init), size = (args.count > 4 ? args[4] : "").split(separator: "x").compactMap { Double($0) }
+        let name = place.first ?? "", tabs = DiagnosticsPage.Tab.allCases.map(\.rawValue)
+        guard Page.ids.contains(name) else { Self.refuse("no page \(name); there are \(Page.ids.joined(separator: ", "))") }
+        guard place.count < 2 || (name == "diagnostics" && tabs.contains(place[1])) else { Self.refuse("no such tab; diagnostics has \(tabs.joined(separator: ", "))") }
         page = Page.named(place.first ?? "", firstApp: (try? AppState.state())?["apps"].arr.first?["slug"].s)
         tab = place.count > 1 ? place[1] : ""
         file = args[3]
         self.size = size.count == 2 ? NSSize(width: size[0], height: size[1]) : NSSize(width: 1440, height: 1200)
     }
 
-    /// Draws until two pictures in a row are the same (a page loads its data after it is on screen), at most for 15 seconds.
+    private static func refuse(_ why: String) -> Never { print("FAIL: \(why)"); exit(1) }
+
+    /// Draws until the page has its data and two pictures in a row are the same, at most for a minute.
     @MainActor func take() {
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
@@ -37,14 +42,17 @@ struct PagePicture {
         window.setContentSize(size)
         window.orderBack(nil)
         Task { @MainActor in
-            var last = Data()
-            for turn in 1...30 {
+            var last = Data(), ready = false
+            for turn in 1...120 where !ready {
                 try? await Task.sleep(for: .milliseconds(500))
-                guard store.loaded, let png = Self.draw(view) else { continue }
-                if png == last, turn > 4 { break }
+                guard store.loaded, store.fetching == 0, let png = Self.draw(view) else { continue }
+                ready = png == last && turn > 4
                 last = png
             }
-            do { try last.write(to: URL(fileURLWithPath: file)); print("OK: \(file)"); exit(0) } catch { print("FAIL: \(error)"); exit(1) }
+            guard !last.isEmpty else { Self.refuse("the page had no data after a minute") }
+            do { try last.write(to: URL(fileURLWithPath: file)) } catch { Self.refuse("\(error)") }
+            if !ready { Self.refuse("the page did not come to rest in a minute; \(file) shows how far it was") }
+            print("OK: \(file)"); exit(0)
         }
         app.run()
     }

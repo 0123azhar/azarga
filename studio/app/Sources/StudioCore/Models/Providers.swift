@@ -7,6 +7,8 @@ import Foundation
 public enum Providers {
     public static let catalog = ["claude", "codex", "gemini"]
     public static let adapters = ["claude", "codex", "gemini"]
+    /// Which of them runs the provider `name`; a provider of the owner names one.
+    static func adapter(_ name: String) -> String { Config.get("providers.\(name).adapter").str ?? name }
     public static func allNames() -> [String] {
         Array(Set(catalog + Config.get("providers").obj.keys)).filter { !Config.get("providers.\($0).deleted").truthy }.sorted()
     }
@@ -65,7 +67,7 @@ public enum Providers {
     /// Local-only readiness for onboarding. Provider credentials remain owned by the desktop app/CLI.
     public static func localStatus(_ name: String) -> JSON {
         let bin = Config.findBin(name)
-        let adapter = Config.get("providers.\(name).adapter").str ?? name
+        let adapter = adapter(name)
         let app = adapter == "codex" ? "/Applications/ChatGPT.app" : adapter == "gemini" ? "/Applications/Gemini.app" : "/Applications/Claude.app"
         return ["provider": J(name), "available": J(!bin.isEmpty), "binary": J(bin),
                 "desktop_app": J(Files.isDir(app)), "auth": "desktop-or-cli-session",
@@ -78,7 +80,7 @@ public enum Providers {
     public static func authenticationStatus(_ name: String) -> JSON {
         let status = localStatus(name)
         guard status["available"].truthy else { return ["authenticated": false, "message": status["message"]] }
-        let adapter = Config.get("providers.\(name).adapter").str ?? name
+        let adapter = adapter(name)
         return authChecker(adapter, status["binary"].s)
     }
 
@@ -87,7 +89,7 @@ public enum Providers {
     public static func signOut(_ name: String) throws {
         let status = localStatus(name)
         guard status["available"].truthy else { throw StudioError.value(status["message"].s) }
-        let adapter = Config.get("providers.\(name).adapter").str ?? name
+        let adapter = adapter(name)
         let command: [String]
         switch adapter {
         case "claude": command = [status["binary"].s, "auth", "logout"]
@@ -114,12 +116,12 @@ public enum Providers {
 
     /// Whether the provider's agent is kept inside its work folder: Claude runs with file tools only (no shell, edits outside the
     /// folder are refused), Codex in its OS sandbox (`workspace-write`). Gemini runs `--approval-mode yolo` with a free shell.
-    public static func confined(_ name: String) -> Bool { (Config.get("providers.\(name).adapter").str ?? name) != "gemini" }
+    public static func confined(_ name: String) -> Bool { adapter(name) != "gemini" }
 
     public static func get(_ name: String) throws -> Provider {
         guard names().contains(name) else { throw StudioError.value("provider \(name) is not onboarded") }
         if Config.get("providers.\(name).sim").truthy { return Retrying(Sim(name: name)) }
-        switch Config.get("providers.\(name).adapter").str ?? name {
+        switch adapter(name) {
         case "claude": return Retrying(Claude(name: name))
         case "codex": return Retrying(Codex(name: name))
         case "gemini": return Retrying(Gemini(name: name))

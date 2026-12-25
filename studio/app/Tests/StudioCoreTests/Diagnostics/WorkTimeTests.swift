@@ -56,6 +56,49 @@ final class WorkTimeTests: WorkflowBase {
         XCTAssertEqual(try XCTUnwrap(WorkTime.items(days: 7).first)["owner"].dbl, 24 * 60 - 10, accuracy: 1)
     }
 
+    func work(_ title: String, _ state: String = "done") throws -> Int {
+        try DB.x("INSERT INTO work(project,kind,title,state,created,updated) VALUES(?,?,?,?,?,?)", slug, "fix", title, state, t, t).lastRowId
+    }
+
+    /// `quick_fix` is how a small fix is built; only its second round is a repair.
+    func testASmallFixThatWorkedAtOnceNeededNoRepair() throws {
+        let good = try work("Small"), again = try work("Small, twice")
+        span("step", "quick_fix", good, 0, 5); span("step", "quick_fix", again, 0, 5); span("step", "quick_fix", again, 6, 5)
+        let r = try WorkTime.items(days: 7)
+        XCTAssertEqual(r.map { $0["repairs"].int }, [1, 0], "newest first")
+        XCTAssertEqual(try WorkTime.trend(days: 7).first { $0["id"].s == "first" }?["now"].dbl, 50)
+    }
+
+    /// An item that goes on in the next period brings only what it did in this one.
+    func testAPeriodEndsWhereItEnds() throws {
+        let w = try work("Long")
+        try event(w, "work.started", 0); try event(w, "work.done", 200)
+        span("agent", "build:x", w, 0, 10, parent: span("step", "build", w, 0, 10), tokens: 100)
+        for i in 0..<5 { span("agent", "debug:x", w, 100 + Double(i) * 10, 5, parent: span("step", "debug", w, 100 + Double(i) * 10, 5), tokens: 1000) }
+        let r = try XCTUnwrap(WorkTime.items(days: 7, until: t + 20 * 60).first)
+        XCTAssertEqual(r["repairs"].int, 0); XCTAssertEqual(r["tokens"].int, 100)
+        XCTAssertEqual(r["agents"].dbl, 10, accuracy: 0.1); XCTAssertEqual(r["studio"].dbl, 10, accuracy: 0.1, "it still ran at the end, whatever it is today")
+    }
+
+    func testWaitingForAnApprovalOrAfterACrashIsNotWork() throws {
+        let w = try work("Release"), dead = try work("Crash")
+        try event(w, "work.started", 0); try event(w, "work.waiting_approval", 10); try event(w, "approval.approved", 850); try event(w, "work.started", 852); try event(w, "work.done", 860)
+        span("step", "build", w, 0, 10); span("step", "device", w, 852, 8)
+        try event(dead, "work.started", 0); try event(dead, "work.recovered", 600); try event(dead, "work.started", 601); try event(dead, "work.done", 611)
+        span("step", "plan", dead, 0, 4); span("step", "build", dead, 601, 10)
+        let r = try WorkTime.items(days: 7), a = try XCTUnwrap(r.first { $0["id"].int == w }), b = try XCTUnwrap(r.first { $0["id"].int == dead })
+        XCTAssertEqual(a["owner"].dbl, 840, accuracy: 0.1); XCTAssertEqual(a["studio"].dbl + a["tests"].dbl, 18, accuracy: 0.1)
+        XCTAssertEqual(b["studio"].dbl, 14, accuracy: 0.1, "the ten hours until somebody started the studio again are no work")
+    }
+
+    /// "Close them" five days after a crash made a step of five days out of ten minutes.
+    func testARecordThatIsClosedLaterEndsWhereItStopped() throws {
+        let w = try work("Cut off", "failed"), step = Spans.open("step", "build", work: w, project: slug, started: t), agent = Spans.open("agent", "build:x", work: w, project: slug, parent: step, started: t + 60)
+        span("tool", "mcp__studio__file_read", w, 2, 8, parent: agent)
+        XCTAssertTrue(try Diag.fix("spans")["ok"].truthy)
+        XCTAssertEqual(try DB.q("SELECT dur_s FROM spans WHERE id IN (?,?) ORDER BY id", step, agent).map { ($0["dur_s"].dbl / 60).rounded() }, [10, 9])
+    }
+
     func testAStageIsJudgedByWhatItCatches() throws {
         _ = try item()
         let rows = try WorkTime.stages(days: 7)

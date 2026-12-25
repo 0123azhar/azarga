@@ -230,6 +230,12 @@ public enum Quota {
         return false
     }
 
+    /// What `refresh` answered, for the owner: "Claude read from Keychain, Codex not read (fallback off)".
+    public static func said(_ r: JSON) -> String {
+        let say = ["keychain": "read from Keychain", "fallback": "fallback", "asked": "needs your choice", "off": "not read (fallback off)", "failed": "unavailable", "skipped": "not read"]
+        return "Claude \(say[r["claude"].s] ?? "?"), Codex \(say[r["codex"].s] ?? "?")"
+    }
+
     /// Refresh provider-reported readings. First the free direct read (`DirectUsage`: Keychain login > usage endpoint);
     /// when it fails, the owner's `usage_fallback.<provider>`: always | never | ask (the app pops up the question).
     /// Per provider the result is keychain | fallback | asked | off | failed | skipped.

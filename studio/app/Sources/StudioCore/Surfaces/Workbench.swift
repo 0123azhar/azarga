@@ -57,8 +57,8 @@ enum Workbench {
         }
         let program = windowProgram(), file = save.hasPrefix("/") ? save : Files.join(FileManager.default.currentDirectoryPath, save)
         guard Files.exists(program) else { throw StudioError.value("no window program at \(program): swift build --product StudioApp") }
-        let r = Sh.run([program, "--picture", page, file, size], timeout: 60)
-        return r.ok && Files.exists(file) ? "OK: \(file)" : "FAIL: no picture: \(r.text.trimmed.tail(300))"
+        let r = Sh.run([program, "--picture", page, file, size], timeout: 90)
+        return r.ok && Files.exists(file) ? "OK: \(file)" : "FAIL: no picture: \(Rx("^FAIL: ").sub(r.text.trimmed.tail(400), ""))"
     }
 
     static func number(_ s: String) throws -> Int {

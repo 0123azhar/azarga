@@ -185,6 +185,11 @@
     "type": "table"
   },
   {
+    "name": "spans_started",
+    "sql": "CREATE INDEX spans_started ON spans(started)",
+    "type": "index"
+  },
+  {
     "name": "spans_work",
     "sql": "CREATE INDEX spans_work ON spans(work_id, id)",
     "type": "index"

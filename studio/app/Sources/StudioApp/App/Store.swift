@@ -26,6 +26,8 @@ final class Store: ObservableObject {
     @Published var newApp = false
     @Published var vscodeSheet = false
     @Published var loaded = false
+    /// How many answers of `fetch` and `background` are still to come: a picture of a page waits for them.
+    private(set) var fetching = 0
     private let worker = DatabaseWorker(), keeper = DatabaseWorker(), watch = StateWatch()
     /// One after another, so that two changes of a setting end in the order they were made.
     private let commands = DispatchQueue(label: "studio-app-commands", qos: .userInitiated)
@@ -73,10 +75,11 @@ final class Store: ObservableObject {
     /// Slow work that never touches this process's database (environment probes, disk sizes, a replay in its own process):
     /// off the database worker, so the window keeps refreshing.
     func background(_ body: @escaping () throws -> JSON, _ done: @escaping (JSON) -> Void) {
+        fetching += 1
         DispatchQueue.global(qos: .userInitiated).async {
             let r: JSON
             do { r = try body() } catch { r = ["error": J("\(error)")] }
-            DispatchQueue.main.async { done(r) }
+            DispatchQueue.main.async { done(r); self.fetching -= 1 }
         }
     }
 
@@ -232,10 +235,11 @@ final class Store: ObservableObject {
 
     /// Compute something off the main thread and hand the result back on it.
     func fetch(_ body: @escaping () throws -> JSON, _ done: @escaping (JSON) -> Void) {
+        fetching += 1
         worker.run {
             let r: JSON
             do { r = try body() } catch { r = ["error": J("\(error)")] }
-            DispatchQueue.main.async { done(r) }
+            DispatchQueue.main.async { done(r); self.fetching -= 1 }
         }
     }
 

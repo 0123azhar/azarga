@@ -74,6 +74,19 @@ final class TriageTests: WorkflowBase {
         XCTAssertThrowsError(try Diag.fix("format-disk"))
     }
 
+    /// The finding says that a new reading ends the wait, so the button has to end it.
+    func testReadingTheUsageAgainEndsAStaleWait() throws {
+        let keychain = DirectUsage.keychain
+        defer { DirectUsage.keychain = keychain }
+        DirectUsage.keychain = { _ in ("denied", nil, "User canceled") }
+        for p in ["claude", "codex"] { try Config.set("usage_fallback.\(p)", "never") }
+        let w = try DB.x("INSERT INTO work(project,kind,title,state,not_before,created,updated) VALUES(?,?,?,?,?,?,?)", slug, "fix", "Waits", "waiting_quota", now() + 9000, now(), now()).lastRowId
+        try DB.kvSet("paused_all", true)                                  // nothing starts here
+        let r = try Diag.fix("usage")
+        XCTAssertEqual(try DB.work(w)?["not_before"].dbl, 0)
+        XCTAssertTrue(r["message"].s.contains("Claude") && r["message"].s.contains("not read") && r["message"].s.contains("1 waiting item"), r["message"].s)
+    }
+
     /// The badge in the sidebar and the headline count the same.
     func testTheHeadlineSaysWhetherWorkIsStopped() throws {
         XCTAssertEqual(Diag.headline([]).title, "Nothing is stopping work")
