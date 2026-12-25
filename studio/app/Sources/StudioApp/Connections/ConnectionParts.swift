@@ -158,7 +158,7 @@ struct LinkFact<More: View>: View {
     var body: some View {
         GridRow(alignment: .firstTextBaseline) {
             Text(name).foregroundStyle(Theme.muted).gridColumnAlignment(.leading)
-            HStack(spacing: 8) { Text(verbatim: text).foregroundStyle(Theme.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true); more }
+            HStack(spacing: 8) { if !text.isEmpty { Text(verbatim: text).foregroundStyle(Theme.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }; more }
         }.font(.callout)
     }
 }

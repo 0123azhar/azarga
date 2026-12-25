@@ -104,7 +104,7 @@ struct SpentPart: View {
 
     private func load() async {
         let n = days, at = day
-        let r = await Task.detached { (try? Burn.spent(days: n, day: at)) ?? [:] }.value
+        let r = await offMain { (try? Burn.spent(days: n, day: at)) ?? [:] }
         if !Task.isCancelled { d = r }
     }
 }

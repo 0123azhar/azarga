@@ -42,6 +42,7 @@ struct PlanCard: View {
                 if open { PlanDetails(window: window, account: account, changed: changed) }
             }
         }
+        .onAppear { if store.opensWith == plan["provider"].s { open = true; store.opensWith = "" } }
     }
 
     @ViewBuilder private var state: some View {
@@ -80,7 +81,7 @@ private struct ShareLine: View {
     private var ran: [String] { Array(Set(w["runs"].arr.map { $0["app"].s })).sorted() }
     var body: some View {
         let s = w["share"], own = ran.isEmpty ? [Theme.accent] : ran.map { Theme.app($0, apps) }
-        let parts = [("while the studio's agents ran", s["studio"].dbl, own), ("while they did not", s["rest"].dbl, [Theme.text.opacity(0.25)]), ("before the first reading", s["before"].dbl, [Theme.text.opacity(0.12)])].filter { $0.1 >= 0.5 }
+        let parts = [("while the studio's agents ran", s["studio"].dbl, own), ("while they did not", s["rest"].dbl, [Theme.text.opacity(0.25)]), (s["since"].isNull ? "before the first reading" : "at once after it", s["before"].dbl, [Theme.text.opacity(0.12)])].filter { $0.1 >= 0.5 }
         if !parts.isEmpty {
             FlowLayout(spacing: 14) {
                 ForEach(parts, id: \.0) { p in
@@ -90,7 +91,7 @@ private struct ShareLine: View {
                         Text(p.0).font(.callout).foregroundStyle(Theme.muted)
                     }
                 }
-                if !s["since"].isNull { Text("counted since \(Crew.when(s["since"])), when the provider set it back").font(.callout).foregroundStyle(Theme.muted) }
+                if !s["since"].isNull { Text("The provider set the count back \(Crew.when(s["since"])); this is what came after it.").font(.callout).foregroundStyle(Theme.muted) }
             }
             .help("The provider only says how much is used, not by whom. Your own chats and sessions can have used some of it while the studio's agents ran.")
         }

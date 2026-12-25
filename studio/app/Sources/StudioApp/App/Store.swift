@@ -165,6 +165,10 @@ final class Store: ObservableObject {
     /// The question that the Studio agent is working on, and the last one that it could not answer. They are not in its page: leaving the page
     /// would lose the request, and a second one could run beside it.
     @Published private(set) var agentAsked = ""
+    /// A question that another page hands over: it is put into the field of the Studio agent, and sent by whoever reads it there.
+    var agentDraft: String?
+    /// What a page opens with: the question of the Guide, or the plan on the Usage page whose details are shown (`studio page guide/QUESTION`).
+    var opensWith = ""
     @Published private(set) var agentFailed: (question: String, why: String)?
     private var agentRequest: Sh.CancellationToken?
 

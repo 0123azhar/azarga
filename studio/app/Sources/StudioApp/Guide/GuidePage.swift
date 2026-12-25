@@ -1,4 +1,5 @@
-// Guide screen.
+// Guide: a question that is answered while it is typed, the way of an item through the studio, everything it can do, and the manuals.
+// The content is from StudioCore.Guide; the Studio agent and remote apps read the same.
 @_spi(Internal) import SwilChainCore
 import StudioCore
 import SwiftUI
@@ -9,110 +10,149 @@ struct GuidePage: View {
     @State private var g: JSON = [:]
     @State private var query = ""
     @State private var hits: [JSON] = []
-    @State private var searched = false
+    @State private var asked = ""
     @State private var expanded: Set<String> = []
+    @FocusState private var typing: Bool
+    private var caps: [JSON] { g["capabilities"].arr }
+    private var question: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private static let examples = ["When does my limit reset?", "Put an app on my iPhone", "Undo a change", "Something keeps failing", "Turn an issue into a pull request", "Get a push on my phone"]
 
     var body: some View {
-        let caps = g["capabilities"].arr, sync = g["sync"]
         var areas: [String] = []
         for c in caps where !areas.contains(c["area"].s) { areas.append(c["area"].s) }
-        return VStack(alignment: .leading, spacing: 14) {
-            Text("Guide").font(.system(size: 26, weight: .medium)).foregroundStyle(Theme.text)
-            Text("Everything the studio can do, where to find it, and the command or owner tool behind it. The Studio agent and remote clients read the same guide.")
-                .font(.callout).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
-            Card {
-                HStack {
-                    TextField("Ask how to do something", text: $query).textFieldStyle(.roundedBorder).onSubmit(search)
-                    Button("Search", action: search).disabled(query.trimmingCharacters(in: .whitespaces).isEmpty)
-                    if searched { Button("Clear") { query = ""; hits = []; searched = false } }
-                }
-                if searched, hits.isEmpty { Text("Nothing in the guide answers that.").font(.callout).foregroundStyle(Theme.muted) }
-                PassageList(hits: hits)
-                HStack(spacing: 8) {
-                    let drift = g["missing"].arr.count + g["unknown"].arr.count
-                    Chip(text: g.obj.isEmpty ? "Checking…" : drift == 0 ? "In sync with this version" : "\(drift) not in the guide", color: drift == 0 ? Theme.good : Theme.warn)
-                    Text(verbatim: "\(caps.count) capabilities · \(g["manuals"].arr.count) manuals · \(sync["passages"].int) passages indexed"
-                        + (sync["at"].dbl > 0 ? " · indexed \(fmtTime(sync["at"].optDbl, "d MMM HH:mm"))" : ""))
-                        .font(.caption).foregroundStyle(Theme.muted)
-                    Spacer()
-                    Button("Re-index") {
-                        store.act({
-                            let r = try Guide.sync(force: true)
-                            return ["ok": true, "message": J("Guide re-indexed: \(r["documents"].int) documents, \(r["passages"].int) passages.")]
-                        }) { _ in load() }
+        return VStack(alignment: .leading, spacing: 24) {
+            PageHeader(title: "Guide", about: "How the studio works, what it can do, and where to find it.") { EmptyView() }
+            ask
+            if question.isEmpty {
+                if g.obj.isEmpty { ProgressView().frame(maxWidth: .infinity) } else {
+                    PagePart("From an idea to a finished app", "The way of every item, with the numbers of your own work. Choose a step to see what the studio does there, and what you do.") {
+                        GuidePath(path: g["path"]) { id in if let c = caps.first(where: { $0["id"].s == id }) { open(c["page"].s) } }
                     }
-                    .help("The guide is checked and re-indexed by itself whenever it changes; this forces it")
+                    ForEach(areas, id: \.self) { area in PagePart(area, "") { ForEach(caps.filter { $0["area"].s == area }, id: \.["id"].s) { row($0) } } }
+                    PagePart("Manuals", "The longer texts, for looking things up.") { ForEach(g["books"].arr, id: \.["file"].s) { ManualRow(book: $0) } }
+                    state
                 }
-                if !g["missing"].arr.isEmpty {
-                    Text(verbatim: "Not described yet: " + g["missing"].strings.joined(separator: ", ")).font(.caption).foregroundStyle(Theme.warn)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            ForEach(areas, id: \.self) { area in
-                Text(area).font(.headline).foregroundStyle(Theme.muted).padding(.top, 4)
-                ForEach(Array(caps.filter { $0["area"].s == area }.enumerated()), id: \.offset) { _, c in capability(c) }
-            }
+            } else { answers }
         }
-        .onAppear(perform: load)
+        .onAppear { load(); if !store.opensWith.isEmpty { query = store.opensWith; store.opensWith = "" } }
+        .task(id: question) { await search() }
     }
 
-    func capability(_ c: JSON) -> some View {
-        let id = c["id"].s, isOpen = expanded.contains(id)
-        let count = c["commands"].arr.count + c["tools"].arr.count + c["bridges"].arr.reduce(0) { $0 + $1["tools"].arr.count }
-        return Card {
-            HStack {
-                Text(verbatim: c["title"].s).font(.headline).foregroundStyle(Theme.text)
-                if !c["status"].s.isEmpty { Chip(text: c["status"].s, color: Theme.accent) }
-                Spacer()
-                Button(isOpen ? "Hide" : "\(count) commands and tools") { if isOpen { expanded.remove(id) } else { expanded.insert(id) } }
-                    .buttonStyle(.plain).foregroundStyle(Theme.accent)
-                if c["page"].s != "guide" {
-                    Button("Open") { open(c["page"].s) }.help("Go to \(Guide.pages[c["page"].s] ?? "Home")")
+    // ------------------------------------------------------------ the question
+    private var ask: some View {
+        Card {
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass").foregroundStyle(Theme.muted)
+                TextField("What do you want to do?", text: $query).textFieldStyle(.plain).font(.title3).foregroundStyle(Theme.text).focused($typing).onExitCommand { query = "" }
+                if !query.isEmpty { Button { query = ""; typing = true } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).foregroundStyle(Theme.muted).help("Clear").accessibilityLabel("Clear the question") }
+            }.padding(.vertical, 2)
+            if question.isEmpty {
+                FlowLayout(spacing: 6) {
+                    ForEach(Self.examples, id: \.self) { e in
+                        Button { query = e } label: { Text(e).font(.callout).foregroundStyle(Theme.muted).padding(.horizontal, 10).padding(.vertical, 5).background(Capsule().fill(Theme.raised)).contentShape(Capsule()) }.buttonStyle(.plain)
+                    }
                 }
             }
-            Text(verbatim: c["what"].s).font(.callout).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder private var answers: some View {
+        let found = Guide.find(question), waiting = asked != question
+        if !found.isEmpty { PagePart("Where to do it", "") { ForEach(found, id: \.self) { id in if let c = caps.first(where: { $0["id"].s == id }) { row(c) } } } }
+        PagePart("What the guide and the manuals say", "") {
+            if waiting && hits.isEmpty { ProgressView().controlSize(.small) }
+            else if hits.isEmpty { Text("Nothing in them answers that.").font(.callout).foregroundStyle(Theme.muted) }
+            PassageList(hits: hits, plain: true)
+        }
+        HStack(spacing: 10) {
+            Text("Not what you need?").font(.callout).foregroundStyle(Theme.muted)
+            Button { store.agentDraft = question; open("agent") } label: { Label("Take the question to the Studio agent", systemImage: "sparkles") }.buttonStyle(Pill()).help("Puts it into the agent's field. Nothing is sent before you press Return there")
+        }
+    }
+
+    /// The passages come a moment after the last key: they need the index.
+    private func search() async {
+        let q = question
+        guard q.count > 1 else { hits = []; asked = q; return }
+        try? await Task.sleep(for: .milliseconds(300))
+        guard !Task.isCancelled else { return }
+        let r = await offMain { (try? Guide.search(q, k: 4)) ?? [] }
+        if !Task.isCancelled { hits = r; asked = q }
+    }
+
+    // ------------------------------------------------------------ what it can do
+    private func row(_ c: JSON) -> some View {
+        let id = c["id"].s, isOpen = expanded.contains(id), page = c["page"].s
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                Button { withAnimation(.snappy(duration: 0.2)) { if isOpen { expanded.remove(id) } else { expanded.insert(id) } } } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: c["icon"].s).foregroundStyle(Theme.accent).frame(width: 24)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(c["title"].s).font(.callout.weight(.semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                            Text(c["line"].s).font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        if !c["status"].s.isEmpty { Text(c["status"].s).font(.caption).foregroundStyle(Theme.muted).lineLimit(1).frame(maxWidth: 200, alignment: .trailing) }
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Theme.muted).rotationEffect(.degrees(isOpen ? 90 : 0))
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityHint(isOpen ? "Closes the details" : "Shows more about it, its commands and tools")
+                Button("Open") { open(page) }.buttonStyle(Pill()).help("Go to \(Guide.pages[page] ?? "Home")").opacity(page == "guide" ? 0 : 1).disabled(page == "guide").accessibilityHidden(page == "guide")
+            }
+            .padding(.horizontal, 14).padding(.vertical, 9)
             if isOpen {
-                ForEach(Array(c["commands"].arr.enumerated()), id: \.offset) { _, cmd in
-                    entry(code: cmd["line"].s, help: cmd["help"].s, copy: cmd["line"].s)
-                }
-                ForEach(Array(c["tools"].arr.enumerated()), id: \.offset) { _, t in
-                    entry(code: "\(t["name"].s)(\(t["params"].s))", help: t["help"].s, copy: t["name"].s, tool: true)
-                }
-                ForEach(Array(c["bridges"].arr.enumerated()), id: \.offset) { _, b in
-                    Text(verbatim: "\(b["name"].s) tools, as far as its server has them: " + b["tools"].strings.joined(separator: ", ")).font(.caption).foregroundStyle(Theme.muted)
-                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                Divider().overlay(Theme.line)
+                VStack(alignment: .leading, spacing: 14) {
+                    MarkdownText(text: c["what"].s).font(.callout).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    list("In a terminal", c["commands"].arr.map { ($0["line"].s, $0["help"].s, $0["line"].s) })
+                    list("Tools of the Studio agent and of remote apps", c["tools"].arr.map { ("\($0["name"].s)(\($0["params"].s))", $0["help"].s, $0["name"].s) })
+                    ForEach(c["bridges"].arr, id: \.["name"].s) { b in
+                        Text(verbatim: "\(b["name"].s) tools, as far as its server has them: " + b["tools"].strings.joined(separator: ", ")).font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    }
+                }.padding(16)
+            }
+        }
+        .modifier(LinkFrame(open: isOpen, bad: false))
+    }
+
+    @ViewBuilder private func list(_ title: String, _ entries: [(code: String, help: String, copy: String)]) -> some View {
+        if !entries.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
+                ForEach(entries, id: \.code) { e in
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: e.code).font(.system(.caption, design: .monospaced)).foregroundStyle(Theme.accent).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            Text(verbatim: e.help).font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 8)
+                        Button { copyText(e.copy) } label: { Image(systemName: "doc.on.doc") }.buttonStyle(.plain).foregroundStyle(Theme.muted).help("Copy \(e.copy)").accessibilityLabel("Copy \(e.copy)")
+                    }
                 }
             }
         }
     }
 
-    func entry(code: String, help: String, copy: String, tool: Bool = false) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Chip(text: tool ? "tool" : "command", color: tool ? Theme.good : Theme.accent)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: code).font(.system(.callout, design: .monospaced)).foregroundStyle(Theme.text).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(verbatim: help).font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer()
-            Button { copyText(copy) } label: { Image(systemName: "doc.on.doc") }.buttonStyle(.plain).foregroundStyle(Theme.muted).help("Copy")
-        }
-        .padding(.vertical, 2)
+    // ------------------------------------------------------------ its own state
+    private var state: some View {
+        let sync = g["sync"], drift = g["missing"].strings + g["unknown"].strings
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: drift.isEmpty ? "checkmark.circle" : "exclamationmark.triangle").foregroundStyle(drift.isEmpty ? Theme.good : Theme.warn)
+            Text(drift.isEmpty ? "The guide fits this version of the studio. \(sync["passages"].int) passages can be searched\(sync["at"].dbl > 0 ? ", since \(Crew.when(sync["at"]))" : "")."
+                : "The guide does not fit this version: \(drift.joined(separator: ", ")).").foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button("Read it in again") {
+                store.act({
+                    let r = try Guide.sync(force: true)
+                    return ["ok": true, "message": J("The guide was read in again: \(r["documents"].int) documents, \(r["passages"].int) passages.")]
+                }) { _ in load() }
+            }.buttonStyle(.borderless).help("It is read in by itself whenever it changes; this does it now")
+        }.font(.caption)
     }
 
-    func load() {
+    private func load() {
         DispatchQueue.global(qos: .userInitiated).async {
             let s = Guide.state()
             DispatchQueue.main.async { g = s }
-        }
-    }
-
-    func search() {
-        let q = query.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { return }
-        DispatchQueue.global(qos: .userInitiated).async {
-            let r = (try? Guide.search(q, k: 5)) ?? []
-            DispatchQueue.main.async { hits = r; searched = true }
         }
     }
 }

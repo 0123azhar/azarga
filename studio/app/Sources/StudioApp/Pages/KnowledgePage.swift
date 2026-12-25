@@ -7,17 +7,22 @@ import SwiftUI
 /// Passages found by a search: title line, similarity when ranked by meaning, then the text.
 struct PassageList: View {
     let hits: [JSON]
+    /// For reading, not for judging the search: no similarity, no passage that is only a heading.
+    var plain = false
+    private func text(_ h: JSON) -> String {
+        h["text"].s.components(separatedBy: "\n").dropFirst().filter { !plain || !$0.hasPrefix("#") }.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
     var body: some View {
-        ForEach(Array(hits.enumerated()), id: \.offset) { _, h in
+        ForEach(Array(hits.filter { !plain || !text($0).isEmpty }.enumerated()), id: \.offset) { _, h in
             let parts = h["text"].s.components(separatedBy: "\n")
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
                     Text(verbatim: (parts.first ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "[]"))).font(.callout.weight(.medium)).foregroundStyle(Theme.text)
                     Spacer()
-                    if let sim = h["similarity"].optDbl { Chip(text: String(format: "similarity %.2f", sim), color: Theme.accent) }
+                    if !plain, let sim = h["similarity"].optDbl { Chip(text: String(format: "similarity %.2f", sim), color: Theme.accent) }
                     if h["stale"].truthy { Chip(text: "stale", color: Theme.warn) }
                 }
-                Text(verbatim: parts.dropFirst().joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)).font(.callout).foregroundStyle(Theme.muted)
+                MarkdownText(text: text(h)).font(.callout).foregroundStyle(Theme.muted)
                     .lineLimit(10).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
             .padding(10).frame(maxWidth: .infinity, alignment: .leading)
