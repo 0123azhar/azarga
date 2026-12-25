@@ -279,24 +279,7 @@ public enum Diag {
             """
     }
 
-    // MARK: triage
-
-    public struct Finding {
-        public let level: Int                 // 0 problem, 1 warning, 2 fine
-        public let title: String
-        public var detail: [String] = []
-        public var dig = ""
-        public var works: [Int] = []
-
-        var mark: String { ["✗", "!", "✓"][level] }
-        /// The query to run next when the live triage names one (`sql: …`).
-        public var query: String? { dig.hasPrefix("sql: ") ? String(dig.dropFirst(5)) : nil }
-        public var json: JSON {
-            ["level": J(["problem", "warning", "ok"][level]), "title": J(title), "detail": J(detail), "dig": J(dig), "query": J(query ?? ""), "works": J(works)]
-        }
-        public var lines: [String] { ["\(mark) \(title)"] + detail.map { "    \($0)" } + (dig.isEmpty ? [] : ["    → \(dig)"]) }
-        var short: [String] { ["\(mark) \(title)"] + (level == 0 ? detail.prefix(1).map { "    \($0)" } : []) + (dig.isEmpty ? [] : ["    → \(dig)"]) }
-    }
+    // MARK: words
 
     static func dur(_ s: Double) -> String {
         let m = Int(s / 60), h = m / 60
@@ -311,206 +294,6 @@ public enum Diag {
         s = Rx("/[^\\s:'\"]+").sub(s, "/…")
         s = Rx("\\b[0-9a-f]{7,}\\b", ci: true).sub(s, "#")
         return Rx("\\d+(\\.\\d+)?").sub(s, "N").trimmed.cut(120)
-    }
-
-    static let errLine = Rx("\\b(error|fatal|panic|exception|traceback|crash(ed)?|failed)\\b", ci: true)
-
-    /// What looks wrong now, worst first, each with where to dig: in a bundle (`bundle`) its files and `sqlite3 studio.db`, live this tool's actions.
-    public static func triage(bundle: Bool = false) throws -> [Finding] {
-        let db: Handle
-        do { db = try Handle(Config.dbPath()) } catch {
-            return [Finding(level: 0, title: DB.damage("\(error)") ?? "The studio database cannot be read: \(error)")]
-        }
-        let t = now(), day = 86400.0
-        func q(_ sql: String, _ args: JSONable?...) -> [JSON] { db.objects(sql, args) }
-        func sql(_ s: String) -> String { bundle ? "sqlite3 studio.db \"\(s)\"" : "sql: \(s)" }
-        func work(_ id: Int) -> String { bundle ? "works/\(id)/ (trace.txt, diagnose.json, activity.log)" : "trace \(id); diagnose \(id)" }
-        func ago(_ ts: Double) -> String { dur(t - ts) + " ago" }
-        func ids(_ rows: [JSON], _ k: String = "id") -> [Int] { rows.map { $0[k].int } }
-        func list(_ v: [Int]) -> String { v.map(String.init).joined(separator: ",") }
-        var f: [Finding] = []
-        if let damage = Config.damage() { f.append(Finding(level: 0, title: damage)) }
-
-        // scheduler, pause, runnable work nobody starts
-        let sched = Scheduler.isRunning(), paused = (JSON.parse(q("SELECT value FROM kv WHERE key='paused_all'").first?["value"].str) ?? .null).truthy
-        let running = ids(q("SELECT id FROM work WHERE state='running'"))
-        if !running.isEmpty && !sched {
-            f.append(Finding(level: 0, title: "\(running.count) work item(s) marked running but no scheduler holds the lock: the run died (start the studio or `studio run` to requeue from the checkpoint)",
-                             dig: sql("SELECT id, project, stage, updated FROM work WHERE state='running'"), works: running))
-        }
-        if paused { f.append(Finding(level: 1, title: "Everything is paused (pause_all): no work starts")) }
-        let waiting = q("SELECT COUNT(*) n FROM work w JOIN projects p ON p.slug=w.project WHERE w.state IN ('queued','waiting_quota') AND p.state='active'").first?["n"].int ?? 0
-        let exit = q("SELECT ts, data FROM audit WHERE event='scheduler.exit' ORDER BY seq DESC LIMIT 1").first
-        let stopped = exit.map { "last stopped \(ago($0["ts"].dbl)): \(flat(scrub($0["data"].s), 120))" } ?? "no recorded stop"
-        f.append(Finding(level: sched || waiting == 0 ? 2 : 1,
-                         title: sched ? "Scheduler running" : "Scheduler not running (\(stopped))" + (waiting > 0 ? "; \(waiting) item(s) waiting to run" : "")))
-        let due = q("SELECT w.id FROM work w JOIN projects p ON p.slug=w.project WHERE w.state IN ('queued','waiting_quota') AND p.state='active' "
-            + "AND w.not_before<=? AND MAX(w.not_before, w.updated)<? ORDER BY w.id", t, t - 900)
-        if !due.isEmpty && !paused {
-            f.append(Finding(level: sched ? 0 : 1, title: "\(due.count) item(s) runnable for over 15 min but not started" + (sched ? " although the scheduler runs" : ""),
-                             dig: bundle ? "works/N/diagnose.json" : "diagnose N", works: ids(due)))
-        }
-
-        // providers that cannot start work, and quota waits that look stale
-        var blocked: [String] = [], free: [String] = []
-        for p in Providers.names() {
-            let s = (try? Quota.providerState(p)) ?? [:]
-            if s["eligible"].truthy { free.append(p) } else { blocked.append("\(p): \(s["reason"].s)" + (s["until"].isNull ? "" : " until \(AppState.when(s["until"].dbl))")) }
-        }
-        if free.isEmpty && !blocked.isEmpty {
-            f.append(Finding(level: waiting > 0 ? 0 : 1, title: "No provider can start work now", detail: blocked, dig: sql("SELECT pool, win, used_pct, resets_at, label, source, ts FROM quota ORDER BY id DESC LIMIT 10")))
-        }
-        let quotaWait = q("SELECT id FROM work WHERE state='waiting_quota' AND not_before>?", t)
-        if !quotaWait.isEmpty && !free.isEmpty {
-            f.append(Finding(level: 1, title: "\(quotaWait.count) item(s) wait for quota although \(free.joined(separator: " and ")) can start now (stale wait; a usage refresh lifts it)",
-                             dig: bundle ? "works/N/diagnose.json" : "diagnose N", works: ids(quotaWait)))
-        }
-
-        // repeated failures (7 days), grouped by step, provider and error shape
-        struct Cluster { var ids: [Int] = [], works = Set<Int>(), last = 0.0, kind = "", name = "", provider = "", error = "" }
-        var groups: [String: Cluster] = [:], order: [String] = []
-        let since = t - 7 * day
-        for r in q("SELECT id, work_id, kind, name, COALESCE(provider,'') provider, COALESCE(error,'') error, started FROM spans "
-            + "WHERE ended IS NOT NULL AND ok=0 AND started>=? ORDER BY id DESC LIMIT 20000", since) {
-            let k = [r["kind"].s, r["name"].s, r["provider"].s, signature(r["error"].s)].joined(separator: "|")
-            if groups[k] == nil { order.append(k); groups[k] = Cluster(kind: r["kind"].s, name: r["name"].s, provider: r["provider"].s, error: r["error"].s) }
-            groups[k]!.ids.append(r["id"].int)
-            groups[k]!.works.insert(r["work_id"].int)
-            groups[k]!.last = max(groups[k]!.last, r["started"].dbl)
-        }
-        let top = order.compactMap { groups[$0] }.sorted { $0.ids.count > $1.ids.count }
-        for g in top.prefix(5) {
-            let who = "\(g.kind) \(g.name.cut(60))" + (g.provider.isEmpty ? "" : " [\(g.provider)]")
-            f.append(Finding(level: g.ids.count >= 3 ? 0 : 1,
-                             title: "\(g.ids.count)× \(who) failed in 7 days (\(g.works.count) work item(s), last \(ago(g.last)))",
-                             detail: ["error: " + flat(scrub(g.error), 240)],
-                             dig: sql("SELECT id, work_id, datetime(started,'unixepoch','localtime') AS at, error FROM spans WHERE id IN (\(list(Array(g.ids.prefix(20))))) ORDER BY id DESC"),
-                             works: Array(g.works.sorted().suffix(3))))
-        }
-        if top.count > 5 {
-            f.append(Finding(level: 1, title: "\(top.count - 5) more failure pattern(s) in 7 days",
-                             dig: sql("SELECT kind, name, provider, COUNT(*) AS n FROM spans WHERE ok=0 AND ended IS NOT NULL AND started>=\(Int(since)) GROUP BY 1, 2, 3 ORDER BY n DESC")))
-        }
-
-        // spans: open far longer than usual (innermost only), and spans left open after their run ended
-        let open = q("SELECT s.id, s.parent, s.work_id, s.kind, s.name, s.started, COALESCE(w.state,'') wstate FROM spans s "
-            + "LEFT JOIN work w ON w.id=s.work_id WHERE s.ended IS NULL AND s.work_id IS NOT NULL ORDER BY s.id")
-        let parents = Set(open.map { $0["parent"].int })
-        for s in open where s["wstate"].s == "running" && s["kind"].s != "work" && !parents.contains(s["id"].int) {
-            let age = t - s["started"].dbl
-            let durs = q("SELECT dur_s FROM spans WHERE kind=? AND name=? AND ended IS NOT NULL AND ok=1 AND started>=? ORDER BY dur_s",
-                         s["kind"].s, s["name"].s, t - 30 * day).map { $0["dur_s"].dbl }
-            let usual = durs.isEmpty ? 0 : durs[durs.count / 2]
-            if age > max(900, 3 * usual) {
-                f.append(Finding(level: 0, title: "work #\(s["work_id"].int): \(s["kind"].s) \(s["name"].s.cut(60)) open for \(dur(age)) (usual \(usual > 0 ? dur(usual) : "unknown"))",
-                                 dig: work(s["work_id"].int), works: [s["work_id"].int]))
-            }
-        }
-        let orphans = open.filter { $0["wstate"].s != "running" && ($0["kind"].s != "work" || ["done", "failed", "cancelled", ""].contains($0["wstate"].s)) }
-        if !orphans.isEmpty {
-            f.append(Finding(level: 1, title: "\(orphans.count) span(s) never closed although their work is not running (a crash or a missing close; traces show them as running)",
-                             detail: orphans.prefix(3).map { "span \($0["id"].int): \($0["kind"].s) \($0["name"].s.cut(50)) of work #\($0["work_id"].int) (\(firstNonEmpty($0["wstate"].s, "no work row"))), opened \(ago($0["started"].dbl))" },
-                             dig: sql("SELECT id, work_id, kind, name, started FROM spans WHERE id IN (\(list(ids(Array(orphans.prefix(50))))))"),
-                             works: Array(Set(ids(orphans, "work_id")).sorted().suffix(3))))
-        }
-
-        // leases, approvals, notifications, external actions, failure records
-        for l in q("SELECT l.resource, l.holder, l.expires, w.id wid, w.state FROM leases l LEFT JOIN work w ON l.holder='work:' || w.id") {
-            if l["expires"].dbl <= t {
-                f.append(Finding(level: 1, title: "Expired lease \(l["resource"].s) (\(l["holder"].s)) still recorded; the next scheduling round clears it"))
-            } else if !l["wid"].isNull && l["state"].s != "running" {
-                f.append(Finding(level: 0, title: "Lease \(l["resource"].s) held by work #\(l["wid"].int), which is \(l["state"].s), until \(AppState.when(l["expires"].dbl)): the app's other work cannot start",
-                                 dig: sql("SELECT * FROM leases"), works: [l["wid"].int]))
-            }
-        }
-        let late = q("SELECT id, work_id, action, expires FROM approvals WHERE state='pending' AND expires>0 AND expires<? ORDER BY expires", t)
-        if !late.isEmpty {
-            f.append(Finding(level: 0, title: "\(late.count) pending approval(s) past their deadline (the default action was not applied)",
-                             detail: late.prefix(3).map { "\($0["id"].s) \($0["action"].s) for work #\($0["work_id"].int), due \(ago($0["expires"].dbl))" },
-                             dig: sql("SELECT id, project, work_id, action, expires, default_action FROM approvals WHERE state='pending' ORDER BY expires"), works: ids(late, "work_id")))
-        }
-        let stale = q("SELECT COUNT(*) n, MIN(ts) first FROM notifications WHERE state='queued' AND ts<?", t - max(600, Config.get("batch_interval_s").dbl + 600)).first
-        if let n = stale?["n"].int, n > 0 {
-            f.append(Finding(level: 1, title: "\(n) notification(s) still queued, oldest \(ago(stale!["first"].dbl))",
-                             dig: sql("SELECT id, ts, channel, urgency, subject, state FROM notifications WHERE state='queued' ORDER BY id")))
-        }
-        let ext = q("SELECT key, action, state, attempts, updated FROM external_actions WHERE state='ambiguous' OR (state='attempting' AND updated<?)", t - 1800)
-        if !ext.isEmpty {
-            f.append(Finding(level: 0, title: "\(ext.count) external action(s) in an uncertain state: an upload or submission may or may not have happened",
-                             detail: ext.prefix(3).map { "\($0["action"].s) \($0["state"].s) after \($0["attempts"].int) attempt(s), \(ago($0["updated"].dbl))" },
-                             dig: sql("SELECT * FROM external_actions WHERE state IN ('ambiguous','attempting')")))
-        }
-        let open2 = q("SELECT id, work_id, check_name, symptoms FROM failures WHERE state='open' "
-            + "AND project NOT IN (SELECT slug FROM projects WHERE state='deleted') ORDER BY id DESC")
-        if !open2.isEmpty {
-            f.append(Finding(level: 1, title: "\(open2.count) open failure record(s)",
-                             detail: open2.prefix(3).map { "#\($0["id"].int) work #\($0["work_id"].int) \($0["check_name"].s): \(flat(scrub($0["symptoms"].s), 140))" },
-                             dig: sql("SELECT id, ts, work_id, check_name, symptoms, next_action FROM failures WHERE state='open' ORDER BY id DESC")))
-        }
-
-        // storms in the last 24 hours: call retries, provider switches, steps re-run
-        let d1 = t - day
-        let storms: [(String, [JSON], String)] = [
-            ("call retries", q("SELECT work_id, COUNT(*) n FROM spans WHERE kind='retry' AND started>=? AND work_id IS NOT NULL GROUP BY work_id HAVING n>=5 ORDER BY n DESC LIMIT 5", d1),
-             "SELECT work_id, name, error FROM spans WHERE kind='retry' AND started>=\(Int(d1)) ORDER BY id DESC LIMIT 20"),
-            ("provider switches", q("SELECT work_id, COUNT(*) n FROM audit WHERE event='provider.switched' AND ts>=? AND work_id IS NOT NULL GROUP BY work_id HAVING n>=3 ORDER BY n DESC LIMIT 5", d1),
-             "SELECT work_id, ts, data FROM audit WHERE event='provider.switched' AND ts>=\(Int(d1)) ORDER BY seq DESC LIMIT 20"),
-            ("step re-runs", q("SELECT work_id, name, COUNT(*) n FROM spans WHERE kind='step' AND started>=? AND work_id IS NOT NULL GROUP BY work_id, name HAVING n>=4 ORDER BY n DESC LIMIT 5", d1),
-             "SELECT work_id, name, COUNT(*) AS n FROM spans WHERE kind='step' AND started>=\(Int(d1)) GROUP BY 1, 2 HAVING n>=4 ORDER BY n DESC"),
-        ]
-        for (what, rows, dig) in storms where !rows.isEmpty {
-            f.append(Finding(level: 1, title: "Many \(what) in 24 h: " + rows.map { "work #\($0["work_id"].int)\($0["name"].s.isEmpty ? "" : " " + $0["name"].s.cut(40)) ×\($0["n"].int)" }.joined(separator: ", "),
-                             dig: sql(dig), works: ids(rows, "work_id")))
-        }
-
-        // integrity: audit chain, database, run health, disk
-        if let v = try? DB.auditVerify() {
-            f.append(v.ok ? Finding(level: 2, title: "Audit chain intact (\(v.rows) events)")
-                          : Finding(level: 0, title: "Audit chain broken at seq \(v.bad ?? 0) after \(v.rows) verified events (a write outside DB.audit, a migration or tampering)",
-                                    dig: sql("SELECT * FROM audit WHERE seq>=\(max(0, (v.bad ?? 0) - 1)) ORDER BY seq LIMIT 3")))
-        }
-        do {
-            let check = try Handle(Config.dbPath(), guarded: false).rows("PRAGMA quick_check", timeout: 60).rows.map { $0.first?.s ?? "" }
-            f.append(check == ["ok"] ? Finding(level: 2, title: "Database quick_check ok")
-                                     : Finding(level: 0, title: "Database quick_check: " + flat(check.prefix(3).joined(separator: "; "), 200)))
-        } catch { f.append(Finding(level: 1, title: "Database quick_check did not run: \(error)")) }
-        if let s = try? Spans.stats(days: 7, project: nil), s["step_runs"].int > 0 {
-            f.append(Finding(level: s["failure_rate"].dbl >= 20 ? 1 : 2,
-                             title: "7 days: \(s["step_runs"].int) step runs, \(s["failure_rate"].dbl)% failed, \(s["retries"].int) re-runs, "
-                                 + "\(s["call_retries"].int) call retries, \(s["provider_switches"].int) provider switches, $\(s["cost_usd"].dbl)"))
-        }
-        // tool health: the studio's own tools failing is overhead on every run (target < 10%); the reason is in the span error
-        let tw = t - 7 * day, tt = q("SELECT COUNT(*) n, SUM(ok=0) bad FROM spans WHERE kind='tool' AND started>=? AND ended IS NOT NULL", tw).first
-        if let tt, tt["n"].int > 0 {
-            let rate = Double(tt["bad"].int) * 100 / Double(tt["n"].int), worst = q("SELECT name, provider, COUNT(*) n, MAX(error) e FROM spans "
-                + "WHERE kind='tool' AND ok=0 AND started>=? GROUP BY name, provider ORDER BY n DESC LIMIT 5", tw)
-            f.append(Finding(level: rate >= 10 ? 1 : 2, title: String(format: "7 days: %d tool calls, %.1f%% failed (target < 10%%)", tt["n"].int, rate),
-                             detail: worst.map { "\($0["name"].s.replacingOccurrences(of: "mcp__studio__", with: "")) [\($0["provider"].s)] ×\($0["n"].int): "
-                                 + flat(scrub($0["e"].s), 140) },
-                             dig: sql("SELECT work_id, name, provider, error FROM spans WHERE kind='tool' AND ok=0 AND started>=\(Int(tw)) ORDER BY id DESC LIMIT 20")))
-        }
-        let gb = freeBytes(Config.gsHome()) >> 30
-        if gb < 20 {
-            f.append(Finding(level: gb < 5 ? 0 : 1, title: "Only \(gb) GB free on the studio's disk (builds, simulators and snapshots fail when it runs out)",
-                             dig: bundle ? "env.json (disk)" : "disk (what uses space; the app's Diagnostics page can free the studio's share)"))
-        }
-
-        // errors near the end of the most recent logs
-        let dir = logDir()
-        var hits: [String] = []
-        for name in recentLogs().prefix(12) {
-            let errs = tail(Files.join(dir, name), 65536).lines.filter { errLine.test($0) }
-            if let last = errs.last { hits.append("\(name) (\(errs.count) in its last 64 KB): \(flat(scrub(last.trimmed), 160))") }
-        }
-        if !hits.isEmpty {
-            f.append(Finding(level: 1, title: "Error lines in \(hits.count) recent log(s)", detail: Array(hits.prefix(5)),
-                             dig: bundle ? "logs/" : "grep FILE error"))
-        }
-        let sf = q("SELECT COUNT(DISTINCT work_id) n FROM steps WHERE node='quick_fix' AND started>?", t - 7 * 86400).first
-        let esc = q("SELECT COUNT(*) n FROM wf WHERE state LIKE '%\"quick_escalated\"%'").first?["n"].int ?? 0
-        f.append(Finding(level: 2, title: "Small-fix routing: \(Config.get("small_fix.enabled").truthy ? "on" : "off"); last 7 days \(sf?["n"].int ?? 0) item(s), \(esc) escalated",
-                         detail: [Workflow.smallFixRule], dig: sql("SELECT work_id, key, provider, model, effort, state, tokens, ended-started secs FROM steps WHERE node='quick_fix' ORDER BY id DESC LIMIT 20")))
-        return f.enumerated().sorted { ($0.element.level, $0.offset) < ($1.element.level, $1.offset) }.map(\.element)
     }
 
     // MARK: logs
@@ -674,7 +457,7 @@ public enum Diag {
         var out: JSON = ["providers": providers, "environment": vars]
         out["studio"] = ["commit": J(commit()), "executable": J(Bundle.main.executablePath ?? CommandLine.arguments[0]), "cli": J(cli()),
                          "plugin_version": J(plugin), "toolkit": J(Config.toolkit()), "home": J(home), "database_mb": J(Files.size(Config.dbPath()) >> 20)]
-        out["os"] = ["version": J(pi.operatingSystemVersionString), "sw_vers": first("sw_vers", 3), "model": first("model"), "cpus": J(pi.activeProcessorCount),
+        out["os"] = ["version": J(pi.operatingSystemVersionString), "sw_vers": J((got["sw_vers"] ?? "").lines.map { ($0.split(separator: ":", maxSplits: 1).last.map(String.init) ?? "").trimmed }.filter { !$0.isEmpty }.joined(separator: " ")), "model": first("model"), "cpus": J(pi.activeProcessorCount),
                      "memory_gb": J(Int(pi.physicalMemory >> 30)), "uptime_h": J(Int(pi.systemUptime / 3600)),
                      "time_zone": J(TimeZone.current.identifier), "locale": J(Locale.current.identifier)]
         out["toolchain"] = ["xcode": first("xcode", 2), "xcode_path": first("xcode_path"), "swift": first("swift"), "git": first("git"),
@@ -686,15 +469,16 @@ public enum Diag {
     // MARK: the app's Diagnostics page
 
     /// A work item's spans for a waterfall: tree order and depth, start and length relative to its first span, state (ok, failed,
-    /// open, waiting), tokens and the error, redacted. At most `limit` spans.
-    public static func waterfall(_ work: Int, limit: Int = 400) throws -> [JSON] {
+    /// open, waiting), tokens and the error, redacted. After `limit` spans the
+    /// tool calls that went well are left out; steps, agents and failures never are.
+    public static func waterfall(_ work: Int, limit: Int = 1500) throws -> [JSON] {
         let rows = try DB.q("SELECT * FROM spans WHERE work_id=? ORDER BY id", work), t = now()
         guard let t0 = rows.map({ $0["started"].dbl }).min() else { return [] }
         let ids = Set(rows.map { $0["id"].int })
         var kids: [Int: [JSON]] = [:], out: [JSON] = []
         for r in rows { kids[ids.contains(r["parent"].int) ? r["parent"].int : 0, default: []].append(r) }
         func walk(_ p: Int, _ depth: Int) {
-            for r in kids[p] ?? [] where out.count < limit {
+            for r in kids[p] ?? [] where out.count < limit || r["kind"].s != "tool" || (!r["ended"].isNull && !r["ok"].truthy) {
                 let err = r["error"].s
                 let state = r["ended"].isNull ? "open" : !r["ok"].truthy ? "failed" : err.hasPrefix("waiting:") ? "waiting" : "ok"
                 out.append(["id": r["id"], "depth": J(depth), "kind": r["kind"], "name": J(flat(scrub(r["name"].s), 200)), "provider": r["provider"],
@@ -835,9 +619,9 @@ public enum Diag {
 
     // MARK: actions (owner tool studio_diagnostics, `studio diag`)
 
-    public static let actions = ["triage", "schema", "sql", "logs", "log", "grep", "trace", "diagnose", "cost", "disk"]
-    /// Actions that read raw data (any row, any log line); a remote app gets them only when the owner allows it.
-    public static let raw: Set<String> = ["sql", "logs", "log", "grep"]
+    public static let actions = ["triage", "patterns", "brief", "time", "schema", "sql", "logs", "log", "grep", "trace", "diagnose", "cost", "disk"]
+    /// Actions that read raw data (any row, any log line, the messages in a brief); a remote app gets them only when the owner allows it.
+    public static let raw: Set<String> = ["sql", "logs", "log", "grep", "brief"]
 
     /// One action; `a` holds query, file, pattern, work, line and offset. At most `page` lines.
     public static func run(_ action: String, _ a: JSON) throws -> (ok: Bool, head: String, lines: [String]) {
@@ -862,6 +646,13 @@ public enum Diag {
             let f = try triage(), all = f.flatMap(\.short)
             let bad = f.filter { $0.level == 0 }.count, warn = f.filter { $0.level == 1 }.count
             return (true, "\(bad) problem(s), \(warn) warning(s)\(more(all.count)); → names this tool's next action", pageOf(all))
+        case "patterns":
+            let p = try Patterns.find(), all = Patterns.lines(p)
+            return (true, "\(p.filter(\.attention).count) to fix, \(p.count) failure pattern(s) in 7 days\(more(all.count)); brief PATTERN hands one over", pageOf(all).map { flat($0) })
+        case "brief": return (true, "", try Patterns.brief(a["pattern"].s).lines)
+        case "time":
+            let all = try WorkTime.lines()
+            return (true, "7 days: against the 7 before, by stage, by item\(more(all.count))", pageOf(all).map { flat($0) })
         case "cost":
             let c = Spans.workCost(try work()), t = c["total"]
             func row(_ r: JSON, _ k: String) -> String {
@@ -921,10 +712,17 @@ public enum Diag {
 
 extension CLI {
     static func diag(_ a: Args, _ o: inout Out) throws {
-        let p = a.pos, act = p[0].lowercased(), off = try a.int("offset") ?? 0, line = try a.int("line") ?? 0
+        let p = a.pos, act = p[0].lowercased()
+        if act == "handled" || act == "expected" {
+            guard p.count > 2 else { throw StudioError.value("usage: studio diag \(act) PATTERN WHY") }
+            try Patterns.mark(p[1], as: act == "handled" ? "fixed" : act, note: p.dropFirst(2).joined(separator: " "), by: "cli")
+            return o.set(true, act == "handled" ? "\(p[1]) is watched now: it is gone after enough calls without it, and speaks up when it returns" : "\(p[1]) stays quiet from now on")
+        }
+        let off = try a.int("offset") ?? 0, line = try a.int("line") ?? 0
         var j: JSON = ["offset": J(off), "line": J(line)]
         switch act {
         case "sql": j["query"] = J(p.dropFirst().joined(separator: " "))
+        case "brief": j["pattern"] = J(p.count > 1 ? p[1] : "")
         case "log": j["file"] = J(p.count > 1 ? p[1] : "")
         case "grep": j["file"] = J(p.count > 1 ? p[1] : ""); j["pattern"] = J(p.dropFirst(2).joined(separator: " "))
         case "trace", "diagnose", "cost": j["work"] = J(Int(p.count > 1 ? p[1] : "") ?? 0)

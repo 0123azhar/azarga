@@ -171,4 +171,20 @@ final class WorkbenchTests: WorkflowBase {
         try DB.x("DELETE FROM quota")
         XCTAssertEqual(run("usage", "--pool", "claude", "--stop-at", "97").code, 1, "nothing is known")
     }
+
+    /// The page is drawn by the window's own program; what it needs is refused before that starts.
+    func testAPageIsPicturedInTheBackground() throws {
+        let old = Workbench.windowProgram, fake = Files.join(tmp, "StudioApp"), file = Files.join(tmp, "page.png")
+        defer { Workbench.windowProgram = old }
+        Workbench.windowProgram = { fake }
+        XCTAssertTrue(CLI.main(["page", "usage", "--save", file]).out.contains("swift build --product StudioApp"))
+        try Files.write(fake, "#!/bin/sh\n[ \"$2\" = nowhere ] && { echo \"no such page\"; exit 1; }\necho \"$@\" > \"$3\"\n")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake)
+        XCTAssertTrue(CLI.main(["page", "diagnostics/patterns", "--save", file, "--size", "1000x2000"]).out.hasPrefix("OK: \(file)"))
+        XCTAssertEqual(Files.read(file)?.trimmed, "--picture diagnostics/patterns \(file) 1000x2000")
+        XCTAssertTrue(CLI.main(["page", "nowhere", "--save", Files.join(tmp, "x.png")]).out.contains("FAIL: no picture: no such page"))
+        for bad in [["page", "usage"], ["page", "usage", "--save", file, "--size", "10x10"], ["page", "usage", "--save", file, "--size", "big"]] {
+            XCTAssertNotEqual(CLI.main(bad).code, 0, "\(bad)")
+        }
+    }
 }

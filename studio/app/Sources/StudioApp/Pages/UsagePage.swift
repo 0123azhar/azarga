@@ -15,9 +15,7 @@ struct UsagePage: View {
                     store.act {
                         let r = try Quota.refresh(force: true)
                         _ = try Quota.releaseWaits()
-                        let say = ["keychain": "read from Keychain", "fallback": "fallback", "asked": "needs your choice", "off": "not read (fallback off)",
-                                   "failed": "unavailable", "skipped": "not read"]
-                        return ["ok": true, "message": J("Usage refreshed (Claude \(say[r["claude"].s] ?? "?"), Codex \(say[r["codex"].s] ?? "?"))")]
+                        return ["ok": true, "message": J("Usage refreshed (\(Quota.said(r)))")]
                     }
                 } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                     .help("Re-read Claude and Codex usage now through your saved logins in the macOS Keychain (no tokens)")

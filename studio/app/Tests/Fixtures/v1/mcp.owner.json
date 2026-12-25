@@ -1133,7 +1133,7 @@
             "openWorldHint": false,
             "readOnlyHint": true
           },
-          "description": "Read-only diagnostics of the studio itself, secrets redacted. action: triage (what looks wrong, worst first, each with where to dig) | schema | sql (query: one SELECT on the studio database) | logs | log (file; line, else its end) | grep (file, pattern) | trace (work: span tree) | diagnose (work) | cost (work: tokens by step, model and round) | disk (what uses space). file: a name from logs, work:N or evidence:ID; offset pages. Remote apps get sql and logs only when the owner allows it.",
+          "description": "Read-only diagnostics of the studio itself, secrets redacted. action: triage (what stops work or is at risk, worst first, each with what to do) | patterns (failures that keep happening, by cause) | brief (pattern: hand one over to an agent) | time (where the time goes: trend, stages, items) | schema | sql (query: one SELECT on the studio database) | logs | log (file; line, else its end) | grep (file, pattern) | trace (work: span tree) | diagnose (work) | cost (work: tokens by step, model and round) | disk (what uses space). file: a name from logs, work:N or evidence:ID; offset pages. Remote apps get sql, logs and briefs only when the owner allows it.",
           "inputSchema": {
             "properties": {
               "action": {

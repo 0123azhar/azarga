@@ -41,6 +41,7 @@ final class SchedulerTests: Base {
         XCTAssertEqual(try work(ids["quota"]!)["not_before"].dbl, until, accuracy: 1)
         XCTAssertEqual(try work(ids["blocked"]!)["state"].s, "blocked")
         XCTAssertEqual(try work(ids["approval"]!)["state"].s, "waiting_approval")
+        XCTAssertNotNil(try DB.one("SELECT 1 FROM audit WHERE work_id=? AND event='work.waiting_approval'", ids["approval"]!), "Diagnostics counts the wait from here")
         XCTAssertEqual(try work(ids["cancel"]!)["state"].s, "cancelled")
         XCTAssertEqual(try DB.kvGet("sim_outbox").arr.map { $0["subject"].s }, ["Blocked: needs you"])
     }

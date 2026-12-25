@@ -147,16 +147,13 @@ struct LogPanel: View {
             }
         }
         .onAppear {
-            store.fetch({ .array(Diag.logNames().map { ["name": J($0.name), "kb": J($0.bytes >> 10), "at": J(fmtTime($0.at, "MM-dd HH:mm"))] }) }) { logs = $0.arr }
+            store.fetch({ .array(Diag.logNames().map { ["name": J($0.name), "kb": J($0.bytes >> 10), "at": J(fmtTime($0.at, "MM-dd HH:mm"))] }) }) { logs = $0.arr; if file.isEmpty, let newest = logs.first { file = newest["name"].s } }
             load()
         }
         .onChange(of: file) { load() }
     }
 
-    static func bad(_ s: String) -> Bool {
-        let l = s.lowercased()
-        return l.contains("error") || l.contains("fail") || l.contains("fatal") || l.contains("⚠") || l.contains("✗")
-    }
+    static func bad(_ s: String) -> Bool { s.contains("⚠") || s.contains("✗") || Diag.isError(s) }
 
     func load() {
         let f = file, q = filter

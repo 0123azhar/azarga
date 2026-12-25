@@ -268,7 +268,7 @@ final class RemoteTests: Base {
         func look(_ actor: String, _ action: String) -> String { OwnerMCP(actor: actor).call("studio_diagnostics", ["action": J(action), "query": "SELECT id FROM work"]) }
         for actor in ["remote", "agent:\(a2a.role)@claude"] {
             XCTAssertFalse(OwnerMCP(actor: actor).toolNames.contains("app_do"), actor)
-            for action in ["sql", "logs"] { XCTAssertTrue(look(actor, action).hasPrefix("FAIL: database queries and logs stay on the Mac"), look(actor, action)) }
+            for action in ["sql", "logs"] { XCTAssertTrue(look(actor, action).hasPrefix("FAIL: database queries, logs and briefs stay on the Mac"), look(actor, action)) }
         }
         XCTAssertTrue(look("agent:\(app.role)@claude", "sql").hasPrefix("OK"))
         try Config.set("security.remote.diagnostics", true)

@@ -56,6 +56,8 @@
       "mcp_servers.studio.env={GAME_STUDIO_HOME=\"<tmp>/gshome\", GAME_STUDIO_TOOLKIT=\"<tmp>/toolkit\", STUDIO_ACTOR=\"agent:engineer@codex\"}",
       "-c",
       "mcp_servers.studio.default_tools_approval_mode=\"approve\"",
+      "-c",
+      "mcp_servers.studio.tool_timeout_sec=1800",
       "-C",
       "/tmp/demo",
       "-s",

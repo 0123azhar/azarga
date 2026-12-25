@@ -22,6 +22,8 @@ Read this first. It holds what earlier sessions had to find out, so that you nee
 | use a tool as an app or an agent would | `studio call` lists them, `studio call app_ui '{"app": "x", "action": "view"}' --save DIR` uses one, `--role engineer --project x` as an agent |
 | test a sequence of tool calls | `studio call --steps FILE`: a JSON list of `{tool, args, expect}`; examples in `studio/app/Tests/Live` |
 | understand a work item | `studio show 29`: criteria, review findings, checks, commits, end of the log on one page |
+| know what keeps going wrong | `studio diag patterns`, then `studio diag brief ID`; after the fix `studio diag handled ID "what was changed"`. `studio diag time`: where the hours go |
+| see a page of the window | `studio page diagnostics/patterns --save FILE.png`: drawn in the background, nothing comes to the front. A build draws its own: `swift build --product StudioApp` |
 | wait for work | `studio watch 29`: returns when the item needs somebody, or after 9 minutes with FAIL; then run it again |
 | try something without touching the owner's data | `studio scratch new APP` (copy) or `studio scratch new --simulator iphone` (sample app, own simulator), then `studio scratch remove NAME` |
 | use the window of a Mac app | `studio window "Game Studio" tap "Settings" --save FILE`; impossible while the Mac's screen is locked |
@@ -38,7 +40,7 @@ Never write to `studio.db` yourself, and never answer an approval or an owner's 
 | Models | providers, routing, quota |
 | Apple, AgentAccess | builds, tests, devices, simulators; the tools that agents get, the drivers of apps |
 | Surfaces | CLI (`Workbench.swift`: the commands above), MCP servers for agents (`MCPServer`) and the owner (`OwnerMCP`), remote access |
-| Knowledge, Diagnostics, Repository, Composition | guide, search, handoff; doctor, replay, scratch; git; database, settings, set-up |
+| Knowledge, Diagnostics, Repository, Composition | guide, search, handoff; triage, failure patterns, where time goes, replay, scratch; git; database, settings, set-up |
 
 The window is in `Sources/StudioApp`. The toolkit for Claude Code and Codex is `plugins/game-studio`.
 
@@ -61,6 +63,7 @@ swift test --filter WorkbenchTests     # while you work
 
 ## Traps
 
+- **The external disk is slow**: `--scratch-path` on the internal one builds three times as fast (the checks use the checkout's own `.build`).
 - **A file has at most 1,000 lines**, stored state changes in a transaction (`DB.kvChange`), a closure that returns `JSON?` never says `cond ? nil : x`:
   `SourceRulesTests` checks these.
 - **A checkout below `/tmp` fails the sandbox tests**: agents may write there.

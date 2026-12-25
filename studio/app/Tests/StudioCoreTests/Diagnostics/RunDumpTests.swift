@@ -124,12 +124,13 @@ final class RunDumpTests: WorkflowBase {
     func testRemoteAppsGetSummariesButNotRawDataUnlessAllowed() throws {
         let w = try Projects.enqueue(slug, "fix", "Remote")
         let remote = OwnerMCP(actor: "remote")
-        XCTAssertTrue(remote.call("studio_diagnostics", ["action": "sql", "query": "SELECT 1"]).hasPrefix("FAIL: database queries and logs stay on the Mac"))
+        XCTAssertTrue(remote.call("studio_diagnostics", ["action": "sql", "query": "SELECT 1"]).hasPrefix("FAIL: database queries, logs and briefs stay on the Mac"))
         XCTAssertTrue(remote.call("studio_diagnostics", ["action": "log", "file": "work:\(w)"]).hasPrefix("FAIL"))
-        XCTAssertTrue(remote.call("studio_diagnostics", ["action": "triage"]).hasPrefix("OK"))
+        XCTAssertTrue(remote.call("studio_diagnostics", ["action": "brief", "pattern": "no-such-tool"]).contains("stay on the Mac"), "a brief quotes messages")
+        for summary in ["triage", "patterns", "time"] { XCTAssertTrue(remote.call("studio_diagnostics", ["action": J(summary)]).hasPrefix("OK"), summary) }
         XCTAssertTrue(remote.call("studio_diagnostics", ["action": "diagnose", "work": .int(w)]).hasPrefix("OK"))
         XCTAssertTrue(OwnerMCP().call("studio_diagnostics", ["action": "sql", "query": "SELECT 1"]).hasPrefix("OK"), "local apps are not limited")
-        XCTAssertEqual(try DB.one("SELECT COUNT(*) n FROM audit WHERE event='remote.diagnostics_blocked'")?["n"].int, 2)
+        XCTAssertEqual(try DB.one("SELECT COUNT(*) n FROM audit WHERE event='remote.diagnostics_blocked'")?["n"].int, 3)
         XCTAssertEqual(Security.checkup(verifyAudit: false).first { $0["id"].s == "remote_diagnostics" }?["state"].s, "ok")
         try Config.set("security.remote.diagnostics", true)
         XCTAssertTrue(remote.call("studio_diagnostics", ["action": "sql", "query": "SELECT 1"]).hasPrefix("OK"))
@@ -144,6 +145,9 @@ final class RunDumpTests: WorkflowBase {
         XCTAssertEqual(spans.map { $0["depth"].int }, [0, 1])
         XCTAssertEqual(spans.map { $0["state"].s }, ["open", "failed"])
         XCTAssertTrue(spans[1]["error"].s.contains("<redacted>") && !spans[1]["error"].s.contains("sk-abc"))
+        // A long item is cut among the calls that went well, never among steps, agents and failures.
+        for i in 1...5 { Spans.close(Spans.open("tool", "t\(i)", work: w, project: slug, parent: step), ok: i != 5, error: i == 5 ? "late" : "") }
+        XCTAssertEqual(try Diag.waterfall(w, limit: 3).map { $0["name"].s }, ["build", "engineer", "t1", "t5"])
         let trace = try Diag.exportTrace(w)
         XCTAssertTrue(JSON.parse(Files.read(trace))?["traceEvents"].arr.contains { $0["name"].s == "agent engineer" } ?? false)
         XCTAssertTrue(Files.exists(trace.replacingOccurrences(of: "-trace.json", with: "-otlp.json")))

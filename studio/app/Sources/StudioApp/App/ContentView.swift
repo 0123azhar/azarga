@@ -8,7 +8,7 @@ import SwiftUI
 /// resizable inspector (both sides start at the same width; the toolbar toggles each, and the window can go full screen).
 struct ContentView: View {
     @EnvironmentObject var store: Store
-    @State private var page: Page = .home
+    @State private var page: Page
     @AppStorage("runSettingsShown") private var settings = true
     @State private var width: CGFloat = 1440
     /// A narrow window keeps its room for the page: with Run settings beside it, titles and buttons were cut.
@@ -18,6 +18,8 @@ struct ContentView: View {
     @State private var scope = Scope()
     @State private var focus: String?
     @AppStorage(Origins.key) private var originsShown = true
+
+    init(page: Page = .home) { _page = State(initialValue: page) }
 
     var body: some View {
         let s = store.state

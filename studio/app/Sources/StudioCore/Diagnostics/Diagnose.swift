@@ -17,7 +17,7 @@ extension AppState {
         }
         let lease = try DB.one("SELECT holder, expires FROM leases WHERE resource=? AND expires>?", "repo:\(slug)", t)
         let lastExit = try DB.one("SELECT ts, data FROM audit WHERE event='scheduler.exit' ORDER BY seq DESC LIMIT 1")
-        let exitText = lastExit.map { "last stopped \(AppState.when($0["ts"].dbl)): \($0["data"].s.cut(160))" } ?? "no recorded stop"
+        let exitText = lastExit.map { "last stopped \(AppState.when($0["ts"].dbl)): \(Diag.why($0["data"].s))" } ?? "no recorded stop"
         let at = { (x: Double) in AppState.when(x) }
 
         var v: [String] = []

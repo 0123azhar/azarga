@@ -357,6 +357,7 @@ public enum CLI {
             try s.lock()
             defer { s.unlock() }
             try s.recover()
+            try? Updates.note()
             if a.has("drain") {
                 try DB.audit("scheduler.start", ["wait_quota": .bool(a.has("wait-quota"))])
                 let why = try s.drain(maxTicks: try a.int("ticks"), waitQuota: a.has("wait-quota"))
@@ -366,6 +367,7 @@ public enum CLI {
             try status(nil, &o)
         },
         Command(name: "serve", usage: "", help: "run the scheduler service loop", pos: 0...0) { _, o in
+            try? Updates.note()
             try Scheduler().loop()
             o.set(true, "scheduler stopped")
         },
@@ -590,7 +592,7 @@ public enum CLI {
             o.set(true, "\(t.count) spans for work \(w)", t)
         },
         Command(name: "dump", usage: "[WORK_ID]", help: "debug bundle for an outside AI agent: triage, redacted database snapshot, logs, traces, environment, replay.sh", pos: 0...1) { a, o in try dump(a, &o) },
-        Command(name: "diag", usage: "triage | schema | sql QUERY | logs | log FILE [--line N] | grep FILE PATTERN | trace WORK_ID | diagnose WORK_ID | disk [--offset N]",
+        Command(name: "diag", usage: "triage | patterns | brief PATTERN | handled PATTERN WHY | expected PATTERN WHY | time | schema | sql QUERY | logs | log FILE [--line N] | grep FILE PATTERN | trace WORK_ID | diagnose WORK_ID | disk [--offset N]",
                 help: "live read-only diagnostics of the studio, secrets redacted (owner tool studio_diagnostics)", pos: 1...200) { a, o in try diag(a, &o) },
         Command(name: "bench", usage: "start PROJECT TASK --mode studio|single [--provider P] | report | mark RUN held|broke | tasks",
                 help: "studio pipeline vs one agent with the same tools on fixed tasks: tokens, wall time, owner actions, held on device", pos: 1...3) { a, o in try bench(a, &o) },

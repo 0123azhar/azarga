@@ -41,6 +41,9 @@ enum Page: Hashable { case home, usage, specialists, remote, chat, security, age
         }
     }
 
+    /// The names of all pages. `app` is the first app.
+    static let ids = ["home", "app", "usage", "specialists", "remote", "chat", "security", "agent", "restore", "knowledge", "diagnostics", "guide", "components"]
+
     /// The screen a guide entry opens ("app" = the first app, since the entry is not about one in particular).
     static func named(_ id: String, firstApp: String?) -> Page {
         switch id {

@@ -26,17 +26,27 @@ final class Store: ObservableObject {
     @Published var newApp = false
     @Published var vscodeSheet = false
     @Published var loaded = false
+    /// How many answers of `fetch`, `background` and `refreshTriage` are still to come: a picture of a page waits for them.
+    private(set) var fetching = 0
     private let worker = DatabaseWorker(), keeper = DatabaseWorker(), watch = StateWatch()
     /// One after another, so that two changes of a setting end in the order they were made.
     private let commands = DispatchQueue(label: "studio-app-commands", qos: .userInitiated)
     private var timer: Timer?
 
-    init() {
+    /// The tab that Diagnostics shows (its id), so that another page can open one and coming back finds the same.
+    @Published var diagnosticsTab = ""
+
+    /// `quiet`: for a picture of a page. It reads once and does none of the window's chores.
+    private let quiet: Bool
+    init(quiet: Bool = false) {
+        self.quiet = quiet
         worker.name = "studio-app-db"
         worker.start()
+        guard !quiet else { refresh(); return }
         keeper.name = "studio-app-housekeeping"
         keeper.start()
         refresh()
+        worker.run { try? Updates.note() }
         worker.run { _ = try? Guide.sync() }      // the guide index follows the installed version from the first second
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.refresh(byTimer: true) }
         refreshDevice()
@@ -55,20 +65,25 @@ final class Store: ObservableObject {
     @Published var problems = 0
     private var triageTimer: Timer?
     func refreshTriage(_ done: (([JSON]) -> Void)? = nil) {
+        if done != nil { fetching += 1 }
         worker.run(done == nil ? "triage" : "") { [weak self] in
             let f = (try? Diag.triage()) ?? []
             let json = f.map(\.json), n = f.filter { $0.level == 0 }.count
-            DispatchQueue.main.async { self?.problems = n; done?(json) }
+            DispatchQueue.main.async {
+                self?.problems = n
+                if let done { done(json); self?.fetching -= 1 }
+            }
         }
     }
 
     /// Slow work that never touches this process's database (environment probes, disk sizes, a replay in its own process):
     /// off the database worker, so the window keeps refreshing.
     func background(_ body: @escaping () throws -> JSON, _ done: @escaping (JSON) -> Void) {
+        fetching += 1
         DispatchQueue.global(qos: .userInitiated).async {
             let r: JSON
             do { r = try body() } catch { r = ["error": J("\(error)")] }
-            DispatchQueue.main.async { done(r) }
+            DispatchQueue.main.async { done(r); self.fetching -= 1 }
         }
     }
 
@@ -148,11 +163,10 @@ final class Store: ObservableObject {
 
     /// Show the state as it is now. A round of the timer reads it only when there can be news. `shown` runs once it is on screen.
     func refresh(byTimer: Bool = false, shown: (() -> Void)? = nil) {
-        worker.run(byTimer ? "timer" : shown == nil ? "refresh" : "") { [weak self] in
-            Quota.autoRefresh()                       // these two look into the database whether it is time
-            Factory.autoRound()
+        worker.run(byTimer ? "timer" : shown == nil ? "refresh" : "") { [weak self, quiet] in
+            if !quiet { Quota.autoRefresh(); Factory.autoRound() }       // these two look into the database whether it is time
             if byTimer, self?.watch.due() != true { return }
-            try? AppState.resumeFolders()             // a disk that was connected again
+            if !quiet { try? AppState.resumeFolders() }                  // a disk that was connected again
             do {
                 let s = try AppState.state()
                 DispatchQueue.main.async { self?.state = s; self?.loaded = true; shown?() }
@@ -225,10 +239,11 @@ final class Store: ObservableObject {
 
     /// Compute something off the main thread and hand the result back on it.
     func fetch(_ body: @escaping () throws -> JSON, _ done: @escaping (JSON) -> Void) {
+        fetching += 1
         worker.run {
             let r: JSON
             do { r = try body() } catch { r = ["error": J("\(error)")] }
-            DispatchQueue.main.async { done(r) }
+            DispatchQueue.main.async { done(r); self.fetching -= 1 }
         }
     }
 

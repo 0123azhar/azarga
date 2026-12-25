@@ -403,17 +403,17 @@ public final class OwnerMCP {
                 let r = try AppState.diagnose(a["work"].int)
                 return fmt(true, r["verdict"].strings.joined(separator: " "), r)
             },
-            .init(name: "studio_diagnostics", desc: "Read-only diagnostics of the studio itself, secrets redacted. action: triage (what looks wrong, worst first, "
-                  + "each with where to dig) | schema | sql (query: one SELECT on the studio database) | logs | log (file; line, else its end) | "
+            .init(name: "studio_diagnostics", desc: "Read-only diagnostics of the studio itself, secrets redacted. action: triage (what stops work or is at risk, worst first, "
+                  + "each with what to do) | patterns (failures that keep happening, by cause) | brief (pattern: hand one over to an agent) | time (where the time goes: trend, stages, items) | schema | sql (query: one SELECT on the studio database) | logs | log (file; line, else its end) | "
                   + "grep (file, pattern) | trace (work: span tree) | diagnose (work) | cost (work: tokens by step, model and round) | disk (what uses space). file: a name from logs, work:N or "
-                  + "evidence:ID; offset pages. Remote apps get sql and logs only when the owner allows it.",
+                  + "evidence:ID; offset pages. Remote apps get sql, logs and briefs only when the owner allows it.",
                   params: [s("action"), s("query", required: false), s("file", required: false), s("pattern", required: false),
                            i("work", anyInt, required: false), i("line", offset, required: false), i("offset", offset, required: false)]) { [unowned self] a in
                 let act = a["action"].s.lowercased()
                 if isRemote, Diag.raw.contains(act), !Config.get("security.remote.diagnostics").truthy {
                     _ = try? DB.audit("remote.diagnostics_blocked", actor: actor, ["action": J(act)])
-                    return fmt(false, "database queries and logs stay on the Mac (the owner can allow them under Privacy & Security); "
-                               + "triage, schema, trace, diagnose and disk work remotely")
+                    return fmt(false, "database queries, logs and briefs stay on the Mac (the owner can allow them under Privacy & Security); "
+                               + "triage, patterns, time, schema, trace, diagnose and disk work remotely")
                 }
                 let r = try Diag.run(act, a)
                 return fmt(r.ok, r.head, r.lines.isEmpty ? nil : J(r.lines.joined(separator: "\n")))

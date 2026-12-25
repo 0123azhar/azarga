@@ -167,6 +167,7 @@ public final class Scheduler {
                 try DB.audit("work.waiting_quota", project: project, work: workId, ["until": .double(until), "reason": J(reason.cut(200))])
             } catch StudioError.awaitingApproval(let id) {
                 try DB.workSet(workId, ["state": "waiting_approval", "blocker": "approval \(id)"])
+                try DB.audit("work.waiting_approval", project: project, work: workId, ref: id)
             } catch StudioError.blocked(let why) {
                 try DB.workSet(workId, ["state": "blocked", "blocker": why.cut(300)])
                 let quick = (try? DB.work(workId))??["next_action"].s ?? ""     // the proof gate's quick checks, numbered
@@ -186,6 +187,7 @@ public final class Scheduler {
                 try DB.audit("work.blocked", project: project, work: workId, ["reason": J(why.cut(200))])
             } catch StudioError.paused {
                 if try DB.work(workId)?["state"].s == "running" { try DB.workSet(workId, ["state": "queued"]) }   // picked up again once lifted
+                try DB.audit("work.paused", project: project, work: workId)
             } catch StudioError.cancelled {
                 try DB.workSet(workId, ["state": "cancelled"])
                 try DB.audit("work.cancelled", project: project, work: workId)

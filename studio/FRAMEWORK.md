@@ -557,7 +557,9 @@ update the next-step pointer at the top and commit on its branch. Preserve the g
     command leaves a program running, Codex turns that recover a lost connection counted as done instead of run again, finished turns
     no longer reported as timeouts, and hung MCP servers that are ended. Built with Xcode 27.3 only. Studio pins `exact: "0.4.4"`.
     `0.4.5` (2026-12-25): adds `file_outline`, no other API change. Studio's agents and `studio outline` find code without reading files. Built
-    with Xcode 27.3 only. Studio pins `exact: "0.4.5"`.
+    with Xcode 27.3 only.
+    `0.4.6` (2026-12-25): Codex waits for a tool of the host as long as the run may take, no API change. Built with Xcode 27.3 only. Studio pins
+    `exact: "0.4.6"`.
 
 ### Historical implementation notes
 
