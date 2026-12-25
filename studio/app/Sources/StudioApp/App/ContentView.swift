@@ -50,6 +50,7 @@ struct ContentView: View {
         .modifier(CrewPlace(place: place, shown: page == .specialists || (settings && settingsFit)))
         .modifier(UsageFallbackAsk())
         .environment(\.openComponent) { id in focus = id; page = .components }
+        .environment(\.openPage) { page = $0 }
     }
 
     /// The page of the specialist has to be built before it can be scrolled.
@@ -69,6 +70,7 @@ struct ContentView: View {
                     if !store.loaded { ProgressView().frame(maxWidth: .infinity) }
                     else if page == .components { ComponentsPage(focus: $focus) }
                     else if let app { AppPage(app: app) { scope = Scope(app: app["slug"].s); page = .specialists } }
+                    else if page == .connections { ConnectionsPage() }
                     else if page == .usage { UsagePage() }
                     else if page == .specialists { SpecialistsPage(scope: $scope) }
                     else if page == .remote { RemotePage() }

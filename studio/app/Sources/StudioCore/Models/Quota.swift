@@ -78,7 +78,7 @@ public enum Quota {
 
     /// A window in plain words: "5-hour limit", "weekly limit", "30-day limit".
     public static func windowName(_ win: String) -> String {
-        if let known = ["five_hour": "5-hour limit", "seven_day": "weekly limit", "-": ""][win] { return known }
+        if let known = ["five_hour": "5-hour limit", "seven_day": "weekly limit", "month": "monthly limit", "-": ""][win] { return known }
         guard win.hasSuffix("m"), let seconds = length(win) else { return win.replacingOccurrences(of: "_", with: " ") }
         let (n, unit) = seconds >= 86400 ? (seconds / 86400, "day") : seconds >= 3600 ? (seconds / 3600, "hour") : (seconds / 60, "minute")
         return "\(Int(n.rounded()))-\(unit) limit"
@@ -200,7 +200,7 @@ public enum Quota {
             let wins = [snap["primary"], snap["secondary"]].filter { $0.truthy }
             let full = wins.filter { $0["usedPercent"].dbl >= 100 }
             let until = (full.isEmpty ? wins : full).map { $0["resetsAt"].dbl }.max() ?? 0     // the window that is actually exhausted
-            try markThrottled("codex", until == 0 ? nil : until, "account/rateLimits/read: \(firstNonEmpty(snap["rateLimitReachedType"].s, "usage not allowed"))")
+            try markThrottled("codex", until == 0 ? nil : until, "account/rateLimits/read: \(firstNonEmpty(snap["rateLimitReachedType"].s, "usage not allowed"))", plan: true)
             snap["throttled_until"] = .double(until == 0 ? now() + 900 : until)
         }
         return snap
@@ -356,15 +356,19 @@ public enum Quota {
         try DB.audit("quota.manual", actor: "owner", ["pool": J(pool), "win": J(win), "used_pct": J(usedPct), "resets_at": J(resetsAt)])
     }
 
-    public static func markThrottled(_ provider: String, _ resetsAt: Double?, _ source: String) throws {
+    /// A limit belongs to what pays: the plan's does not stop runs on an API key, and the key's not those on the plan.
+    private static func payer(_ provider: String, _ plan: Bool) -> String { !plan && Accounts.mode(provider) == .key ? "\(provider) key" : provider }
+
+    /// `plan`: the plan's own reading says so. Else it is what the provider's runs are paid by now.
+    public static func markThrottled(_ provider: String, _ resetsAt: Double?, _ source: String, plan: Bool = false) throws {
         let t = now(), reported = resetsAt ?? 0
         let known = reported > t
         let until = known ? reported : t + 900                  // missing or expired reset: bounded 15 minute backoff
-        try DB.kvChange("throttle") { $0[provider] = ["until": .double(until), "source": J(source), "ts": .double(t), "known_reset": .bool(known)] }
+        try DB.kvChange("throttle") { $0[payer(provider, plan)] = ["until": .double(until), "source": J(source), "ts": .double(t), "known_reset": .bool(known)] }
         try DB.audit("quota.throttled", ["provider": J(provider), "until": .double(until), "source": J(source)])
     }
 
-    public static func throttledUntil(_ provider: String) throws -> Double { try DB.kvGet("throttle")[provider]["until"].dbl }
+    public static func throttledUntil(_ provider: String, plan: Bool = false) throws -> Double { try DB.kvGet("throttle")[payer(provider, plan)]["until"].dbl }
 
     /// Can the scheduler start a run on this provider now? Returns eligible, reason, until, headroom, label.
     public static func providerState(_ provider: String) throws -> JSON {
@@ -374,6 +378,7 @@ public enum Quota {
         }
         let until = try throttledUntil(provider)
         if until > now() { return ["eligible": false, "reason": "throttled", "until": .double(until), "headroom": 0, "label": "provider-reported"] }
+        if Accounts.mode(provider) == .key { return Accounts.state(provider) }
         let rows = try latest(cfg["pool"].s)
         var head = 100.0, labels = Set<String>()
         for (win, r) in rows.sorted(by: { $0.key < $1.key }) {
@@ -409,7 +414,7 @@ public enum Quota {
             let st = try providerState(provider)
             return ["name": J(name), "provider": J(provider), "can_start": st["eligible"], "reason": st["reason"], "headroom": st["headroom"],
                     "keychain": DirectUsage.status()[provider], "fallback": J(fallbackMode(provider)),
-                    "rows": .array(rows.filter { pools.contains($0["pool"].s) }.map(row))]
+                    "rows": .array((Accounts.mode(provider) == .key ? [Accounts.row(provider)] : rows.filter { pools.contains($0["pool"].s) }).map(row))]
         }
     }
 
@@ -451,7 +456,7 @@ public enum Quota {
         var rows: [JSON] = []
         for (pool, meta) in pools {
             let cur = try latest(pool)
-            let thr = meta["provider"].str != nil ? try throttledUntil(meta["provider"].s) : 0
+            let thr = meta["provider"].str != nil ? try throttledUntil(meta["provider"].s, plan: true) : 0
             if cur.isEmpty {
                 rows.append(["pool": J(pool), "win": "-", "plan": "", "used_pct": nil, "remaining_pct": nil, "resets_at": nil,
                              "throttle": thr > now() ? "throttled" : "-", "label": "unavailable", "source": J("check: " + meta["check"].s),

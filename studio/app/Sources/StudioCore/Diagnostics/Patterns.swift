@@ -55,7 +55,7 @@ public enum Patterns {
              look: ["Sources/StudioCore/Models/Models.swift"]),
         Rule(id: "sign-in", cause: .provider, title: "A provider is signed out", kinds: talks, name: noCheck,
              error: Rx("not logged in|please (run /)?login|invalid api key|authentication_error|(status|http|error|code):?\\s*\\(?401\\b", ci: true),
-             means: "No step can use this provider.", todo: "Sign in again: Run settings, Manage providers."),
+             means: "No step can use this provider.", todo: "Sign in again on the Connections page."),
         Rule(id: "provider-limit", cause: .provider, title: "A provider was busy or out of quota", kinds: talks, name: noCheck,
              error: Rx("usage limit|rate.?limit|hit your .*limit|no eligible provider|overloaded|(status|http|error|code):?\\s*\\(?(429|529|503)\\b", ci: true),
              means: "The studio waits or changes to another provider by itself.", todo: "Nothing, unless it stops work often: then set a second provider or change the reserve (Usage)."),

@@ -90,7 +90,7 @@ public enum DirectUsage {
         }
         guard !named.isEmpty else { return fail("usage endpoint returned no windows") }
         try Quota.reported("claude_sub", named)
-        if !full.isEmpty { try Quota.markThrottled("claude", full.max(), "/api/oauth/usage: window at 100%") }
+        if !full.isEmpty { try Quota.markThrottled("claude", full.max(), "/api/oauth/usage: window at 100%", plan: true) }
         note("claude", keychain: kc.status, source: "Keychain", read: "ok")
         return nil
     }
@@ -139,7 +139,7 @@ public enum DirectUsage {
         if rl["limit_reached"].truthy || rl["allowed"] == .bool(false) {
             let full = ends.filter { $0.0 >= 100 }
             let until = (full.isEmpty ? ends : full).map { $0.1 }.max() ?? 0
-            try Quota.markThrottled("codex", until == 0 ? nil : until, "/wham/usage: limit reached")
+            try Quota.markThrottled("codex", until == 0 ? nil : until, "/wham/usage: limit reached", plan: true)
             snap["throttled_until"] = .double(until == 0 ? now() + 900 : until)
         }
         return snap

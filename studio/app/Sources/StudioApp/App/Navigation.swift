@@ -3,11 +3,12 @@
 import StudioCore
 import SwiftUI
 
-enum Page: Hashable { case home, usage, specialists, remote, chat, security, agent, restorePoints, knowledge, diagnostics, guide, components, app(String)
+enum Page: Hashable { case home, connections, usage, specialists, remote, chat, security, agent, restorePoints, knowledge, diagnostics, guide, components, app(String)
 
     var title: String {
         switch self {
         case .home, .app: return "Home"
+        case .connections: return "Connections"
         case .usage: return "Usage"
         case .specialists: return "Specialists"
         case .remote: return "Remote access"
@@ -27,6 +28,7 @@ enum Page: Hashable { case home, usage, specialists, remote, chat, security, age
         switch self {
         case .home: return "home"
         case .app: return "app"
+        case .connections: return "connections"
         case .usage: return "usage"
         case .specialists: return "specialists"
         case .remote: return "remote"
@@ -42,11 +44,12 @@ enum Page: Hashable { case home, usage, specialists, remote, chat, security, age
     }
 
     /// The names of all pages. `app` is the first app.
-    static let ids = ["home", "app", "usage", "specialists", "remote", "chat", "security", "agent", "restore", "knowledge", "diagnostics", "guide", "components"]
+    static let ids = ["home", "app", "connections", "usage", "specialists", "remote", "chat", "security", "agent", "restore", "knowledge", "diagnostics", "guide", "components"]
 
     /// The screen a guide entry opens ("app" = the first app, since the entry is not about one in particular).
     static func named(_ id: String, firstApp: String?) -> Page {
         switch id {
+        case "connections": return .connections
         case "usage": return .usage
         case "specialists": return .specialists
         case "remote": return .remote
@@ -87,6 +90,7 @@ struct Rail: View {
             Section("Studio") {
                 RailRow(title: "Studio agent", icon: "sparkles", page: "agent").tag(Page.agent)
                 RailRow(title: "Specialists", icon: "person.2.badge.gearshape", page: "specialists").tag(Page.specialists)
+                RailRow(title: "Connections", icon: "point.3.connected.trianglepath.dotted", page: "connections").badge(s["connections"]["attention"].arr.count).tag(Page.connections)
                 RailRow(title: "Restore points", icon: "arrow.counterclockwise", page: "restore").tag(Page.restorePoints)
                 RailRow(title: "Phone chat", icon: "message", page: "chat").tag(Page.chat)
                 RailRow(title: "Remote access", icon: "globe", page: "remote").badge(s["remote"]["pending"].arr.count).tag(Page.remote)

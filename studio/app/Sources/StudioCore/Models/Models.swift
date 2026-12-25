@@ -170,6 +170,17 @@ public enum Models {
         try DB.audit("models.tier", ["provider": J(provider), "tier": J(tier), "model": J(model)])
     }
 
+    /// The models that can be chosen for a provider: those in its list, and those that its API key may use.
+    static func choices(_ provider: String) -> [String] {
+        let list = Config.get("providers.\(provider).model_list").strings
+        return list + (Accounts.mode(provider) == .key ? Accounts.info(provider)["models"].strings.filter { !list.contains($0) } : [])
+    }
+    /// Sets the model of a tier; one that the API key may use joins the provider's list.
+    public static func choose(_ provider: String, _ tier: String, _ model: String) throws {
+        if Accounts.mode(provider) == .key, Accounts.info(provider)["models"].strings.contains(model), !Config.get("providers.\(provider).model_list").strings.contains(model) { try add(provider, model) }
+        try setTier(provider, tier, model)
+    }
+
     public static func setTierEffort(_ tier: String, _ effort: String) throws {
         try check(tier: tier)
         try check(effort: effort)
@@ -224,6 +235,8 @@ public enum Models {
     @discardableResult public static func onboard(_ provider: String) throws -> JSON {
         guard Providers.catalog.contains(provider) || Config.get("providers").obj[provider] != nil else { throw StudioError.value("unknown provider \(provider)") }
         if provider == "gemini", Config.get("providers.gemini.models").isNull {
+            let account = Accounts.info("gemini")                       // its API key may be there already, and pays then
+            defer { if !account.isNull { try? Config.set("providers.gemini.account", account) } }
             try Config.set("providers.gemini", ["enabled": false, "adapter": "gemini", "bin": "", "pool": "gemini_local", "billing": "subscription",
                 "models": ["cheap": "gemini-3.1-flash-lite", "standard": "gemini-3.5-flash", "deep": "auto"],
                 "model_list": ["gemini-3.1-flash-lite", "gemini-3.5-flash", "auto"], "efforts": ["low", "medium", "high"]])
@@ -241,7 +254,7 @@ public enum Models {
     }
 
     /// Onboard inference and connect the matching app/CLI to Studio's owner MCP server as one rollback-safe flow.
-    @discardableResult public static func onboardAndConnect(_ provider: String, studio: String = Config.studioBin(), home: String = NSHomeDirectory()) throws -> JSON {
+    @discardableResult public static func onboardAndConnect(_ provider: String, studio: String = Config.studioBin(), home: String = Connections.home) throws -> JSON {
         let status = try onboard(provider)
         let ids = provider == "claude" ? ["claude-desktop", "claude-code"] : provider == "codex" ? ["codex"] : provider == "gemini" ? ["gemini"] : []
         var connected: [String] = []
@@ -295,7 +308,7 @@ public enum Models {
         try DB.audit("provider.removed", ["provider": J(provider), "credentials_removed": false])
     }
 
-    public static func removeProviderAndDisconnect(_ provider: String, studio: String = Config.studioBin(), home: String = NSHomeDirectory()) throws {
+    public static func removeProviderAndDisconnect(_ provider: String, studio: String = Config.studioBin(), home: String = Connections.home) throws {
         let ids = provider == "claude" ? ["claude-desktop", "claude-code"] : provider == "codex" ? ["codex"] : provider == "gemini" ? ["gemini"] : []
         for id in ids where Connections.get(id) != nil {
             let result = Connections.setActive(id, false, studio: studio, home: home)
@@ -304,18 +317,18 @@ public enum Models {
         try removeProvider(provider)
     }
 
-    /// Sign out of the provider-owned local CLI, then make it unavailable to Studio.
-    public static func signOutProvider(_ provider: String, studio: String = Config.studioBin(), home: String = NSHomeDirectory()) throws {
+    /// Sign out of the provider's own command line, then give it no more work. Its app keeps the studio's tools: that is another connection.
+    public static func signOutProvider(_ provider: String) throws {
         guard Providers.allNames().contains(provider) else { throw StudioError.value("unknown provider \(provider)") }
         let active = Providers.names().contains(provider)
         if active, Providers.names().count <= 1 { throw StudioError.value("cannot sign out of the last provider") }
         try Providers.signOut(provider)
-        if active { try removeProviderAndDisconnect(provider, studio: studio, home: home) }
+        if active { try removeProvider(provider) }
         try DB.audit("provider.signed_out", ["provider": J(provider)])
     }
 
     /// Permanently forget a provider from Studio while leaving its separately owned app, CLI and credentials untouched.
-    public static func deleteProviderAndDisconnect(_ provider: String, studio: String = Config.studioBin(), home: String = NSHomeDirectory()) throws {
+    public static func deleteProviderAndDisconnect(_ provider: String, studio: String = Config.studioBin(), home: String = Connections.home) throws {
         guard Providers.allNames().contains(provider) else { throw StudioError.value("unknown provider \(provider)") }
         guard !Providers.names().contains(provider) || Providers.names().count > 1 else { throw StudioError.value("cannot delete the last provider") }
         let ids = provider == "claude" ? ["claude-desktop", "claude-code"] : provider == "codex" ? ["codex"] : provider == "gemini" ? ["gemini"] : []

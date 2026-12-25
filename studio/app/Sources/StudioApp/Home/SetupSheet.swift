@@ -29,7 +29,7 @@ struct SetupBanner: View {
 struct SetupSheet: View {
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) private var dismiss
-    @State private var providers = false
+    @Environment(\.openPage) private var openPage
     @State private var checking = false
     static let groups = [("required", "Required", "The studio cannot run work without these."),
                          ("recommended", "Recommended", "The studio runs without them, but everyday features will fail."),
@@ -69,7 +69,6 @@ struct SetupSheet: View {
             }
         }
         .padding(20).frame(width: 700, height: 660)
-        .sheet(isPresented: $providers, onDismiss: { recheck() }) { ProviderManager().environmentObject(store) }
     }
 
     func row(_ i: JSON) -> some View {
@@ -97,8 +96,8 @@ struct SetupSheet: View {
                     }
                 }
                 HStack(spacing: 12) {
-                    if i["action"].s == "providers" { Button { providers = true } label: { Label(ok ? "Manage providers" : "Install and sign in…", systemImage: "cpu") }.buttonStyle(.borderless) }
-                    if i["action"].s == "vscode", ok { Button { dismiss(); store.vscodeSheet = true } label: { Label("VS Code extension…", systemImage: "puzzlepiece.extension") }.buttonStyle(.borderless) }
+                    if i["action"].s == "providers" { Button { dismiss(); openPage(.connections) } label: { Label(ok ? "Connections" : "Install and sign in…", systemImage: "cpu") }.buttonStyle(.borderless) }
+                    if i["action"].s == "vscode", ok { Button { dismiss(); openPage(.connections); store.vscodeSheet = true } label: { Label("VS Code extension…", systemImage: "puzzlepiece.extension") }.buttonStyle(.borderless) }
                     if !ok, let u = URL(string: i["link"].s), !i["link"].s.isEmpty {
                         Button { NSWorkspace.shared.open(u) } label: { Label(u.scheme == "macappstore" ? "Open in App Store" : "Website", systemImage: "arrow.up.right.square") }.buttonStyle(.borderless)
                     }

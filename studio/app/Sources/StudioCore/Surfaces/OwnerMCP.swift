@@ -13,11 +13,14 @@ public final class OwnerMCP {
     private(set) var own: [MCPServer.Tool] = []
     private var bridged: [MCPServer.Tool]?
     private let listing = NSLock()
+    /// What the app that is connected calls itself.
+    private var app = ""
     /// Those of Xcode, GitHub and VS Code, as their servers list them. To start these takes a second or more, so that waits until the list of
     /// tools or one of theirs is asked for.
     private var connected: [MCPServer.Tool] {
         listing.withLock {
             if let bridged { return bridged }
+            if env("STUDIO_CHECK") != nil { return [] }                 // a check of the connection wakes neither Xcode nor GitHub
             let all = XcodeBridge.tools(role: "owner", project: nil) + GitHubBridge.tools(role: "owner", project: nil) + VSCodeBridge.tools(role: "owner", project: nil)
             bridged = all
             return all
@@ -245,6 +248,10 @@ public final class OwnerMCP {
             .init(name: "add_model", desc: "Add a model name to a provider.", params: [s("provider"), s("model")]) { a in
                 try Models.add(a["provider"].s, a["model"].s); return fmt(true, "model added")
             },
+            .init(name: "connections", desc: "The agents, apps and tool servers the studio is connected to, and what is wrong with any. action: list (default) | check (id, or all in use: starts "
+                  + "them and counts their tools) | repair | on | off (id). API keys are set only by the owner on the Mac.", params: [s("action", required: false), s("id", required: false)]) { a in
+                let r = try Connections.act(a["action"].s, a["id"].s); return fmt(r.ok, r.head, J(r.rows))
+            },
             .init(name: "onboard_provider", desc: "Safely enable a supported model provider using its locally authenticated desktop app or CLI; no credential is stored by Studio.",
                   params: [s("provider")]) { a in
                 let st = try Models.onboardAndConnect(a["provider"].s); return fmt(true, "provider onboarded with Studio MCP", st)
@@ -431,7 +438,7 @@ public final class OwnerMCP {
         } catch {
             out = MCPServer.fmt(false, "\(name): \("\(error)".cut(300))")
         }
-        _ = try? DB.audit("mcp.call", actor: actor, ref: name, MCPServer.auditRow("owner", args, out))
+        _ = try? DB.audit("mcp.call", actor: actor, ref: name, Connections.merged(MCPServer.auditRow("owner", args, out), app.isEmpty ? [:] : ["client": J(app.cut(60))]))
         return out
     }
 
@@ -441,7 +448,8 @@ public final class OwnerMCP {
             + "Release approvals are the owner's; studio_overview offers them only to a caller that may answer them.",
         tools: { [unowned self] in tools }, hints: { MCPServer.hints($0.name) }, onInitialize: { [unowned self] in
             // Home shows which chat apps are connected now. Remote access counts its own sign-ins; the Studio agent is no app.
-            if !isRemote, !actor.hasPrefix("agent:") { Presence.mark($0["clientInfo"]["name"].s) }
+            app = $0["clientInfo"]["name"].s
+            if !isRemote, !actor.hasPrefix("agent:"), app != ConnectionCheck.client { Presence.mark(app) }
         }, onImage: { Privacy.used($0) }
     ) { [unowned self] name, args in
         lastImage = ""
@@ -460,31 +468,27 @@ public final class OwnerMCP {
 
     /// Register (or with remove, unregister) the owner server with Claude desktop, Claude Code, Codex, Xcode agents and VS Code. Each config file is
     /// backed up (`.bak-studio`) before the first change. Returns one line per client.
-    public static func connect(_ which: String, remove: Bool = false, studio: String, home: String = NSHomeDirectory()) -> [String] {
-        let all = ["claude-desktop", "claude-code", "codex", "xcode", "vscode"]
-        let want = which == "all" ? all : [which]
-        return want.map { c in
+    public static func connect(_ which: String, remove: Bool = false, studio: String, home: String = Connections.home) -> [String] {
+        let all = ["claude-desktop", "claude-code", "codex", "xcode", "vscode"], fm = FileManager.default
+        let labels = ["claude-desktop": "Claude desktop (restart it)", "claude-code": "Claude Code (new sessions)", "codex": "Codex / ChatGPT Codex (new sessions)",
+                      "xcode": "Xcode agents (Claude Agent, Codex; new conversations)", "vscode": "VS Code (Copilot agent mode and MCP extensions; reload window)"]
+        return (which == "all" ? all : [which]).map { id in
+            guard let h = Harness.named(id) else { return "FAIL \(id): unknown client (\(Harness.all.map(\.id).joined(separator: ", ")), all)" }
+            let c = Connections.merged(h.record, ["label": J(labels[id] ?? "\(h.name) (\(h.again.lowercased()))")]), file = Connections.expand(h.files[0], home)
+            // Without these, the app has never run here, and an entry of ours alone would be its whole configuration
+            let there = id == "vscode" ? (file as NSString).deletingLastPathComponent : ["claude-code", "xcode"].contains(id) ? file : home
+            if !fm.fileExists(atPath: there), there != home { return "skip \(labels[id] ?? h.name): not installed" }
             do {
-                switch c {
-                case "claude-desktop": return try jsonServers("\(home)/Library/Application Support/Claude/claude_desktop_config.json", remove, studio,
-                                                              label: "Claude desktop (restart it)")
-                case "claude-code": return try jsonServers("\(home)/.claude.json", remove, studio, label: "Claude Code (new sessions)", mustExist: true)
-                case "codex": return try codexToml("\(home)/.codex/config.toml", remove, studio)
-                case "xcode": return try jsonServers("\(home)/Library/Developer/Xcode/CodingAssistant/mcp-servers.json", remove, studio,
-                                                     label: "Xcode agents (Claude Agent, Codex; new conversations)", mustExist: true)
-                case "vscode":                                   // VS Code's user-level mcp.json uses "servers", not "mcpServers"
-                    let dir = "\(home)/Library/Application Support/Code/User"
-                    if !FileManager.default.fileExists(atPath: dir) { return "skip VS Code: not installed" }
-                    return try jsonServers("\(dir)/mcp.json", remove, studio, label: "VS Code (Copilot agent mode and MCP extensions; reload window)", key: "servers")
-                default: return "FAIL \(c): unknown client (claude-desktop, claude-code, codex, xcode, vscode, all)"
-                }
-            } catch { return "FAIL \(c): \(error)" }
+                let said = try Connections.writeClient(c, remove: remove, studio: studio, home: home)
+                if !remove, Connections.get(id) == nil { try Connections.store(h.record) }          // the page lists it from now on
+                return said
+            } catch { return "FAIL \(id): \(error)" }
         }
     }
 
     /// MCP link status per outside app for the Home hub diagram: on (a live MCP session right now), off (installed or configured, not live), none (not installed).
     /// Reads config files and Presence (live studio MCP processes); never launches tools.
-    public static func links(home: String = NSHomeDirectory(), remote: JSON, github: String? = nil) -> JSON {
+    public static func links(home: String = Connections.home, remote: JSON, github: String? = nil) -> JSON {
         let sessions = Presence.sessions()
         let signed = remote["clients"].arr.filter { $0["signed_in"].truthy }.count
         let chatgpt: JSON = ["id": "remote", "name": "ChatGPT remote", "kind": "remote", "builtin": true, "active": remote["running"],
@@ -492,51 +496,5 @@ public final class OwnerMCP {
                              "state": J(remote["running"].truthy ? (signed > 0 ? "on" : "off") : "none"),
                              "detail": J(remote["running"].truthy ? (signed > 0 ? "live (\(signed) signed in)" : "running, nobody signed in") : "off · start it under Remote access")]
         return .array(Connections.links(sessions, home: home, github: github) + [chatgpt])
-    }
-
-    static func backup(_ path: String) {
-        let b = path + ".bak-studio"
-        if FileManager.default.fileExists(atPath: path), !FileManager.default.fileExists(atPath: b) { try? FileManager.default.copyItem(atPath: path, toPath: b) }
-    }
-
-    static func jsonServers(_ path: String, _ remove: Bool, _ studio: String, label: String, mustExist: Bool = false, key: String = "mcpServers") throws -> String {
-        let exists = FileManager.default.fileExists(atPath: path)
-        if !exists && (mustExist || remove) { return "skip \(label): not installed" }
-        var cfg: JSON = [:]
-        if exists {
-            guard let c = JSON.parse(Files.read(path) ?? ""), case .object = c else { throw StudioError.value("\(path) is not valid JSON; not touched") }
-            cfg = c
-        }
-        var servers = cfg[key].obj
-        if remove { servers.removeValue(forKey: "game-studio") }
-        else { servers["game-studio"] = ["type": "stdio", "command": J(studio), "args": ["mcp", "--role", "owner"], "env": [:]] }
-        cfg[key] = .object(servers)
-        backup(path)
-        try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-        try (cfg.dump(indent: 2) + "\n").write(toFile: path, atomically: true, encoding: .utf8)
-        return "OK \(label): game-studio \(remove ? "removed" : "connected")"
-    }
-
-    static func codexToml(_ path: String, _ remove: Bool, _ studio: String) throws -> String {
-        let label = "Codex / ChatGPT Codex (new sessions)"
-        let exists = FileManager.default.fileExists(atPath: path)
-        if !exists && remove { return "skip \(label): no config" }
-        guard let text = exists ? Files.read(path) : "" else { throw StudioError.value("\(path) cannot be read; not touched") }
-        var lines = text.components(separatedBy: "\n")
-        if let start = lines.firstIndex(of: "[mcp_servers.game-studio]") {      // drop the old block up to the next table
-            var end = start + 1
-            while end < lines.count, !lines[end].hasPrefix("[") { end += 1 }
-            lines.removeSubrange(start..<end)
-        }
-        while lines.last == "" { lines.removeLast() }
-        if !remove {
-            let esc = studio.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-            lines += ["", "[mcp_servers.game-studio]", "command = \"\(esc)\"", "args = [\"mcp\", \"--role\", \"owner\"]",
-                      "startup_timeout_sec = 60", "tool_timeout_sec = 1800"]                     // Xcode builds and tests run long
-        }
-        backup(path)
-        try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-        try (lines.joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8)
-        return "OK \(label): game-studio \(remove ? "removed" : "connected")"
     }
 }

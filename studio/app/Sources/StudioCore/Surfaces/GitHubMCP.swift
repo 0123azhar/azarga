@@ -67,7 +67,7 @@ public enum GitHubBridge {
     /// Whether the studio may use a GitHub server on this Mac. It starts none and asks for no token.
     static var offered: Bool { Connections.isActive("github") && (isLive || binary != nil) }
 
-    /// "none" also when the owner deactivated GitHub on Home.
+    /// "none" also when the owner switched GitHub off.
     public static func status() -> String {
         if !Connections.isActive("github") { return "none" }
         return probe()

@@ -50,7 +50,7 @@ public enum VSCodeBridge {
 
     public static var isLive: Bool { !windows().isEmpty }
 
-    /// "on" (a window is serving), "off" (extension installed, no window), "none" (not installed or deactivated on Home).
+    /// "on" (a window is serving), "off" (extension installed, no window), "none" (not installed or switched off).
     public static func status() -> String {
         if !Connections.isActive("vscode-tools") { return "none" }
         if isLive { return "on" }

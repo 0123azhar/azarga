@@ -11,10 +11,10 @@ import Foundation
 public enum Guide {
     public static let scope = "studio"
     /// Screens of the Mac app a capability can open.
-    public static let pages = ["home": "Home", "app": "an app's page", "agent": "Studio agent", "specialists": "Specialists", "restore": "Restore points",
+    public static let pages = ["home": "Home", "connections": "Connections", "app": "an app's page", "agent": "Studio agent", "specialists": "Specialists", "restore": "Restore points",
                                "chat": "Phone chat", "remote": "Remote access", "usage": "Usage", "security": "Privacy & Security", "knowledge": "Knowledge", "diagnostics": "Diagnostics", "guide": "Guide",
                                "components": "Components"]
-    /// Owner tools of other servers, by prefix: the server, its switch on Home and the tools that the studio lets through. The guide names
+    /// Owner tools of other servers, by prefix: the server, its switch on the Connections page and the tools that the studio lets through. The guide names
     /// them as a group. Which of them a server has only the server can say, and to ask it takes as long as to start it.
     static let bridges: [String: (name: String, connection: String, tools: [String])] = [
         "github_": ("GitHub", "github", GitHubBridge.roleTools["owner"] ?? []), "vscode_": ("VS Code", "vscode-tools", VSCodeBridge.roleTools["owner"] ?? []),
@@ -112,9 +112,9 @@ public enum Guide {
         .init(id: "remote", area: "Talking to the studio", title: "Remote access", page: "remote",
               what: "Let approved remote clients (for example ChatGPT or Claude) use the owner tools over an authenticated connection, and other agents delegate to the Studio agent over A2A (Agent2Agent).",
               commands: ["remote"]),
-        .init(id: "connections", area: "Talking to the studio", title: "Editor and tool connections", page: "home",
-              what: "Connections to VS Code, Xcode, GitHub and other MCP servers, and driving a running app's UI.",
-              commands: ["connect", "mcp", "vscode-ext"], tools: ["vscode_extension", "app_ui"], bridges: ["github_", "vscode_", "xcode_"]),
+        .init(id: "connections", area: "Talking to the studio", title: "Connections: agents, apps and tools", page: "connections",
+              what: "Which agents the studio runs and who pays for them (the plan of Claude Code, Codex or Gemini CLI, or an API key with a monthly limit), which apps use the studio (VS Code, Claude, Codex, Xcode, Cursor, Copilot CLI, Zed and more), and which servers give the agents tools. Each connection can be checked, repaired, switched on and off.",
+              commands: ["connections", "connect", "mcp", "vscode-ext"], tools: ["connections", "vscode_extension", "app_ui"], bridges: ["github_", "vscode_", "xcode_"]),
         .init(id: "devtools", area: "Talking to the studio", title: "Studio's own files, terminal and web tools", page: "specialists",
               what: "Agents develop inside the studio: they read, search and edit files, run commands in a sandboxed terminal and search the web with Studio tools instead of each provider's built-in ones. A work item's window shows the commands live and has a Files tab to browse and edit the app's files. app_files lets you or the Studio agent read an app's code.",
               tools: ["app_files"]),

@@ -51,7 +51,7 @@ struct VSCodeExtensionSheet: View {
             Card(title: "Settings") {
                 Toggle("Let the studio and its agents use VS Code tools", isOn: Binding(get: { r["active"].truthy }, set: { on in
                     r["active"] = .bool(on)
-                    connectionAction(store) { Connections.setActive("vscode-tools", on) }
+                    Links.act(store) { Connections.setActive("vscode-tools", on) }
                     check()
                 }))
                 Toggle("Update the extension automatically when Studio ships a newer one", isOn: Binding(get: { autoUpdate }, set: { on in

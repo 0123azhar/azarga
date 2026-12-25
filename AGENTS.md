@@ -23,6 +23,7 @@ Read this first. It holds what earlier sessions had to find out, so that you nee
 | test a sequence of tool calls | `studio call --steps FILE`: a JSON list of `{tool, args, expect}`; examples in `studio/app/Tests/Live` |
 | understand a work item | `studio show 29`: criteria, review findings, checks, commits, end of the log on one page |
 | know what keeps going wrong | `studio diag patterns`, then `studio diag brief ID`; after the fix `studio diag handled ID "what was changed"`. `studio diag time`: where the hours go |
+| know what the studio is connected to, and whether it works | `studio connections`, `studio connections check [ID]` starts them, `repair ID` writes an app's entry again. An API key is only for the owner to set |
 | see a page of the window | `studio page diagnostics/patterns --save FILE.png`: drawn in the background, nothing comes to the front. A build draws its own: `swift build --product StudioApp` |
 | know what is on an iPhone or iPad | `studio device`: is it ready, does a Mac show its screen (then its microphone is silent). `studio device files APP`, `studio device fetch APP FILE --device NAME`: how long and loud a recording is, what a `.plist` holds. `studio device crashes APP`. All read only |
 | look for faults in an app's code that tests do not show | `studio audit APP`, and `--commit C` to see it before and after a fix |

@@ -131,10 +131,8 @@ struct FlowChips: View {
 struct HomePage: View {
     @EnvironmentObject var store: Store
     @Binding var page: Page
-    @State private var addConnection = false
     @State private var setupSheet = false
     @State private var setupOffered = false
-    @AppStorage("connView") private var connView = "overview"
     var body: some View {
         let apps = store.state["apps"].arr, setup = store.state["setup"]
         VStack(alignment: .leading, spacing: 22) {
@@ -151,29 +149,13 @@ struct HomePage: View {
             }
             if setup["required_missing"].int + setup["recommended_missing"].int > 0 { SetupBanner(setup: setup) { setupSheet = true } }
             section(store.decisions.isEmpty ? "Decisions" : "Needs your decision (\(store.decisions.count))") { DecisionsView() }
-            section("Connections") {
-                let links = store.state["links"].arr, running = store.state["running"].truthy
-                let apps = links.filter { !MCPHub.isServer($0) }, servers = links.filter(MCPHub.isServer)
-                HStack(spacing: 12) {
-                    Text("\(apps.filter { $0["active"].truthy }.count) of \(apps.count) apps connected · \(apps.filter { $0["state"].s == "on" }.count) live now · \(servers.filter { $0["active"].truthy }.count) servers in use")
-                        .font(.callout.weight(.medium)).foregroundStyle(Theme.text)
-                    Spacer()
-                    Picker("Connections as", selection: $connView) { Text("Overview").tag("overview"); Text("Flow").tag("flow") }
-                        .pickerStyle(.segmented).labelsHidden().frame(width: 170)
-                    Button { store.vscodeSheet = true } label: { Label("VS Code extension", systemImage: "chevron.left.forwardslash.chevron.right") }.buttonStyle(Pill())
-                        .help("Install, update, remove or reload the studio's VS Code extension")
-                    Button { addConnection = true } label: { Label("Manage connections", systemImage: "slider.horizontal.3") }.buttonStyle(Pill())
-                }
-                if connView == "flow" { MCPHub(links: links, running: running) } else { ConnectionOverview(links: links, running: running) }
-            }
-            .sheet(isPresented: $addConnection) { ManageConnections() }
+            section("Connections") { ConnectionsSummary() }
             .sheet(isPresented: $setupSheet) { SetupSheet().environmentObject(store) }
             .onReceive(store.$state) { s in         // a new Mac: open the checklist once per launch while something required is missing
                 guard !setupOffered, !s["setup"].isNull else { return }
                 setupOffered = true
                 if s["setup"]["required_missing"].int > 0 { setupSheet = true }
             }
-            .sheet(isPresented: $store.vscodeSheet) { VSCodeExtensionSheet() }
             section("Apps") {
                 HStack {
                     if apps.isEmpty { Text(store.known ? "No apps yet. Create one or add an existing repository." : Store.unknown).foregroundStyle(Theme.muted) }

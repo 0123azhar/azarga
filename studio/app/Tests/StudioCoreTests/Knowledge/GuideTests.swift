@@ -58,7 +58,7 @@ final class GuideTests: Base {
         VSCodeBridge.transport = nil
         for s in [XcodeBridge.shared, GitHubBridge.shared] { s.reset() }
         XCTAssertFalse(try Guide.sync()["changed"].truthy)
-        // The names are those that the studio lets through. One that the owner switched off on Home has none.
+        // The names are those that the studio lets through. One that the owner switched off has none.
         func offered() throws -> [String: [String]] {
             let c = try XCTUnwrap(Guide.capabilities().first { $0["id"].s == "connections" })
             return Dictionary(uniqueKeysWithValues: c["bridges"].arr.map { ($0["name"].s, $0["tools"].strings) })
