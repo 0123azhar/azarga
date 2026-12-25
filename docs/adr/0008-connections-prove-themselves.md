@@ -31,6 +31,9 @@ They showed what was configured, not whether it worked:
 7. **Each run of Gemini CLI has a home of its own** with the run's servers. Its sign-in is a link to the owner's, and conversations stay with the studio's data.
 8. **The command, the tool and the page use one function** (`Connections.act`), so an agent that is asked "is everything connected" says what the page says.
 9. **An agent and the app of the same product are two connections.** Switching the agent off, or signing it out, leaves the app's entry as it is.
+10. **A tool server's secret is a name in the studio's data and a value in the Keychain.** A variable for a command, a header for an address. Arguments and settings files hold only
+    the name; the run that starts the server gets the value in its environment. A name that would change the agent itself (who pays, which programs it finds) is refused, and a secret
+    goes only to an https address or to this Mac. A server whose secret is gone is left out of the runs, and the page says so.
 
 ## What others allow
 
@@ -45,6 +48,8 @@ They showed what was configured, not whether it worked:
   is cancelled or runs out of time reports nothing: after 20 seconds it counts like the month's average run.
 - The key is in the environment of the agent's process, as each of these tools expects. The studio's terminal hides it and its sandbox hides the Keychain, but a program that an agent writes
   could read its own process. Who has to exclude that gives a gateway's token that is worth little elsewhere.
+- A tool server's secret is in the environment of the whole agent, so the agent and its other servers could read it. Two servers that start as commands cannot use one variable with
+  different values.
 - A key can have about 3,800 characters: `security` cuts a longer line without a word, so the studio refuses it.
 - opencode's entry follows its documentation (versions 1 and 2 have it in different places) and was not tried with the app. The others with a command line were:
   Claude Code, Codex, Gemini CLI, Qwen Code.

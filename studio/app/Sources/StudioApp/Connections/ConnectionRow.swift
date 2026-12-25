@@ -74,6 +74,7 @@ struct ConnectionRow: View {
             } else if kind == "server" {
                 LinkFact(r["builtin"].truthy ? "How" : r["target"].s.hasPrefix("http") ? "Address" : "Starts", r["builtin"].truthy ? r["how"].s : r["target"].s)
                 if !r["assumes"].s.isEmpty { LinkFact("Needs", r["assumes"].s.replacingOccurrences(of: "`", with: "")) }
+                if !r["secrets"].arr.isEmpty { LinkFact("Secrets", r["secrets"].strings.joined(separator: ", ") + ", in the Keychain") }
                 LinkFact("Now", r["detail"].s)
             } else { LinkFact("How", r["how"].s); LinkFact("Now", r["detail"].s) }
             if !r["check"].isNull { LinkFact("Last check", "\(r["check"]["say"].s) · \(AppState.when(r["check"]["at"].dbl)) · \(r["check"]["ms"].int) ms") }

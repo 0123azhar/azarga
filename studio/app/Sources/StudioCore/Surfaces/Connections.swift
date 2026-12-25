@@ -206,15 +206,15 @@ public enum Connections {
         } catch { return "FAIL \(c["name"].s): \(error)" }
     }
 
-    /// Add an MCP server for the studio's agents: a command line (stdio) or an http(s) URL.
-    public static func addServer(name: String, target: String, env: [String: String] = [:], id: String? = nil) -> String {
+    /// Add an MCP server for the studio's agents: a command line (stdio) or an http(s) URL. `secrets`: variables or headers for the Keychain (`keep`).
+    public static func addServer(name: String, target: String, env: [String: String] = [:], id: String? = nil, secrets: [String: String]? = nil) -> String {
         let n = id ?? slug(name), t = target.trimmed
         guard !n.isEmpty, !t.isEmpty else { return "FAIL give the server a name and a command or URL" }
         guard !["studio", "game-studio"].contains(n), id != nil || get(n)?["builtin"].truthy != true else { return "FAIL \(n) is reserved" }
         var s: JSON = ["kind": "server", "id": J(n), "name": J(name.trimmed), "env": J(env), "active": .bool(get(n)?["active"].optBool ?? true)]
         if t.hasPrefix("http://") || t.hasPrefix("https://") { s["url"] = J(t) }
         else { let parts = words(t); s["command"] = J(parts.first ?? t); s["args"] = J(Array(parts.dropFirst())) }
-        return store(s, ": agents get its tools from their next run")
+        do { return store(try keep(secrets, of: s), ": agents get its tools from their next run") } catch { return "FAIL \(name.trimmed): \(error)" }
     }
 
     /// Deactivate or reactivate without deleting: a client loses/regains its config entry, a server is skipped/used.
@@ -228,11 +228,11 @@ public enum Connections {
     }
 
     /// Change a connection's settings. Client: name, path, key, match (moves the entry when active). Server: name, target.
-    public static func update(_ id: String, _ f: [String: String], studio: String = Config.studioBin(), home: String = Connections.home) -> String {
+    public static func update(_ id: String, _ f: [String: String], secrets: [String: String]? = nil, studio: String = Config.studioBin(), home: String = Connections.home) -> String {
         guard let old = get(id) else { return "FAIL unknown connection \(id)" }
         if old["kind"].s == "server" {
             if old["builtin"].truthy { return "FAIL \(old["name"].s) is built in: it can be deactivated, not reconfigured" }
-            return addServer(name: f["name"] ?? old["name"].s, target: f["target"] ?? target(old), env: old["env"].obj.mapValues { $0.s }, id: id)
+            return addServer(name: f["name"] ?? old["name"].s, target: f["target"] ?? target(old), env: old["env"].obj.mapValues { $0.s }, id: id, secrets: secrets)
         }
         var c = old
         for k in ["name", "path", "key", "match"] { if let v = f[k]?.trimmed, !v.isEmpty { c[k] = J(k == "match" ? v.lowercased() : v) } }
@@ -251,6 +251,7 @@ public enum Connections {
         guard let c = get(id) else { return "FAIL unknown connection \(id)" }
         do {
             if c["kind"].s == "client" { _ = try writeClient(c, remove: true, studio: studio, home: home) }    // forgotten here, it would still start the studio
+            for name in secretNames(c) { try Secrets.write(account(id, name), nil) }
             try save(saved().filter { $0["id"].s != id })
             if c["builtin"].truthy { try Config.set("connections_hidden", J(hidden().union([id]).sorted())) }
             return "OK \(c["name"].s) deleted"
@@ -277,9 +278,9 @@ public enum Connections {
         return out + (word.map { [$0] } ?? [])
     }
 
-    /// Added, active MCP servers for agent runs.
+    /// Added, active MCP servers for agent runs. One whose secret is gone is left out: a command line may refuse the whole run for it.
     public static func servers() -> [JSON] {
-        all().filter { $0["kind"].s == "server" && !$0["builtin"].truthy && $0["active"].optBool != false }
+        all().filter { $0["kind"].s == "server" && !$0["builtin"].truthy && $0["active"].optBool != false && missing($0).isEmpty }.map(named)
     }
 
     /// What the studio assumes about the tools behind its built-in servers. These are fixed per studio version (not editable).
@@ -344,7 +345,7 @@ public enum Connections {
             }
             let active = c["active"].optBool ?? true
             j["active"] = .bool(active)
-            j["target"] = J(target(c))
+            j["target"] = J(target(c)); j["secrets"] = J(secretNames(c))
             if let a = serverAssumptions[c["id"].s] { j["assumes"] = J(a) }
             if !active { j["state"] = "none"; j["detail"] = "deactivated"; return j }
             switch c["id"].s {
@@ -366,6 +367,8 @@ public enum Connections {
                 j["state"] = J(found ? "on" : "none")
                 j["detail"] = J(found ? "agents use it · \(target(c))" : "\(c["command"].s) not found on PATH")
                 if !found { j["trouble"] = ["say": J("\(c["command"].s) was not found on this Mac."), "fix": "configure"] }
+                let gone = missing(c)
+                if !gone.isEmpty { j["trouble"] = ["say": J("\(gone.joined(separator: ", ")) is not in the Keychain, so agents run without this server. Enter it again."), "fix": "configure"] }
             }
             let open = ["xcode-tools", "vscode-tools"].contains(c["id"].s) && j["state"].s == "on"       // Xcode or a window answers now; GitHub's "on" is only a sign-in
             return seen(j, c, nil, used: open ? now() : 0)

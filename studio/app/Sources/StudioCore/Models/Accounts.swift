@@ -197,6 +197,13 @@ public enum Accounts {
         "gemini": ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_GENAI_USE_GCA", "GOOGLE_GEMINI_BASE_URL"],
     ]
 
+    /// Whether a variable of this name changes an agent's command line itself: who pays, which programs it finds, where its files are.
+    static func steers(_ name: String) -> Bool {
+        let n = name.uppercased()
+        return payers.values.contains { $0.contains(n) } || ["PATH", "HOME", "SHELL", "TMPDIR", "USER", "NODE_OPTIONS", "CODEX_HOME", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"].contains(n)
+            || ["ANTHROPIC_", "CLAUDE", "GEMINI_", "GAME_STUDIO_", "DYLD_"].contains { n.hasPrefix($0) }
+    }
+
     /// Arguments and environment of a run, so that it is paid as the owner chose. Without its key it fails: it never goes on the plan instead.
     static func prepare(_ provider: String, _ args: [String], _ env: [String: String]) throws -> (args: [String], env: [String: String]) {
         guard !provider.isEmpty else { return (args, env) }

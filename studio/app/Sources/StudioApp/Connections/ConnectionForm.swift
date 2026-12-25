@@ -20,12 +20,16 @@ struct ConnectionForm: View {
     @State private var key = "mcpServers"
     @State private var match = ""
     @State private var target = ""
+    @State private var secrets: [Secret] = []
     @State private var adapter = "claude"
     @State private var cheap = ""
     @State private var standard = ""
     @State private var deep = ""
     @State private var failed = ""
     @State private var busy = false
+
+    /// A row for a secret. `kept`: its value is in the Keychain already, and is never shown.
+    private struct Secret: Identifiable { let id = UUID(); var name = "", value = "", kept = false }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -47,13 +51,14 @@ struct ConnectionForm: View {
         .onAppear {
             guard let e = edit.existing else { return }
             name = e["name"].s; path = e["path"].s; key = e["key"].s; match = e["match"].s; target = e["target"].s
+            secrets = e["secrets"].strings.map { Secret(name: $0, kept: true) }
             if let t = Connections.template(e["id"].s), path.isEmpty { path = t.path; key = t.key; match = t.match }
         }
     }
 
     private var ready: Bool {
         switch edit.kind {
-        case "server": return !name.isEmpty && !target.isEmpty
+        case "server": return !name.isEmpty && !target.isEmpty && secrets.allSatisfy { !$0.name.isEmpty && ($0.kept || !$0.value.isEmpty) }
         case "agent": return ![name, path, cheap, standard, deep].contains("")
         default: return !name.isEmpty && !path.isEmpty
         }
@@ -74,7 +79,21 @@ struct ConnectionForm: View {
         field("Name", "Sentry", $name)
         field("Command or address", "npx -y @scope/server, or https://example.com/mcp", $target)
         about("A command is started for each run. Put a part with spaces in quotes.")
+        ForEach($secrets) { $s in
+            HStack(alignment: .bottom, spacing: 8) {
+                field(remote ? "Header" : "Variable", remote ? "Authorization" : "SENTRY_TOKEN", $s.name).disabled(s.kept).frame(width: 170)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Secret").font(.caption).foregroundStyle(Theme.muted)
+                    SecureField("", text: $s.value, prompt: Text(verbatim: s.kept ? "in the Keychain; type to replace it" : remote ? "the whole value, such as Bearer abc123" : "its value"))
+                        .textFieldStyle(.roundedBorder).labelsHidden().accessibilityLabel("Secret for \(s.name)")
+                }
+                Button { secrets.removeAll { $0.id == s.id } } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless).help("Remove this secret").accessibilityLabel("Remove \(s.name)")
+            }
+        }
+        Button(remote ? "Add a header with a secret" : "Add a variable with a secret") { secrets.append(Secret()) }.buttonStyle(.borderless)
+        if !secrets.isEmpty { about("Secrets are kept in the Keychain. The agent that runs gets them for this server, and could read them.") }
     }
+    private var remote: Bool { target.trimmingCharacters(in: .whitespaces).hasPrefix("http") }
     @ViewBuilder private var agent: some View {
         about("A second installation or a compatible command line, for instance with another account. The studio gives it its tools and work like the agents it knows.")
         field("Short name, in small letters", "work-claude", $name)
@@ -105,12 +124,13 @@ struct ConnectionForm: View {
         guard ready, !busy else { return }
         busy = true; failed = ""
         let e = edit, n = name, p = path, k = key, m = match, t = target, a = adapter, models = [cheap, standard, deep]
+        let hidden = Dictionary(secrets.map { ($0.name, $0.value) }) { $1 }
         store.act({
             var r = ""
             switch (e.kind, e.existing?["id"].s) {
             case ("agent", _): _ = try Models.addProvider(n, adapter: a, bin: p, models: models); r = "OK \(n) added. Switch it on when it should get work"
-            case ("server", let id?): r = Connections.update(id, ["name": n, "target": t])
-            case ("server", nil): r = Connections.addServer(name: n, target: t)
+            case ("server", let id?): r = Connections.update(id, ["name": n, "target": t], secrets: hidden)
+            case ("server", nil): r = Connections.addServer(name: n, target: t, secrets: hidden)
             case (_, let id?): r = Connections.update(id, ["name": n, "path": p, "key": k, "match": m])
             default: r = Connections.addClient(name: n, path: p, key: k, match: m)
             }
