@@ -52,6 +52,18 @@ final class DeviceLookTests: WorkflowBase {
         XCTAssertTrue(r.contains("not ready: Unlock Old"), r)
     }
 
+    // A feature was planned around Apple's language model, and none of the owner's devices has it.
+    func testItSaysWhichDevicesHaveNoLanguageModel() throws {
+        for (product, has) in [("iPhone14,2", false), ("iPhone15,4", false), ("iPhone16,1", true), ("iPhone17,3", true), ("iPad13,18", false), ("iPad13,16", true),
+                               ("iPad14,1", false), ("iPad14,3", true), ("iPad15,7", false), ("iPad16,1", true)] {
+            XCTAssertEqual(DeviceLook.languageModel(product), has, product)
+        }
+        for unknown in ["", "iPad", "Watch7,1", "iPhone99999999999999999999,1"] { XCTAssertNil(DeviceLook.languageModel(unknown), unknown) }
+        let old = try DB.kvGet("sim_devices").arr[1].merging(["product": "iPad13,18"])
+        try DB.kvSet("sim_devices", .array([old]))
+        XCTAssertTrue(run().out.contains("Pad: iPad, OS 27.2, wired, ready\n  cannot run Apple's on-device language model"), run().out)
+    }
+
     func testFilesOfAnAppNewestFirst() {
         let r = run("files", "com.example.app")
         XCTAssertEqual(r.code, 0)

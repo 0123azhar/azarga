@@ -213,6 +213,21 @@ final class SchedulerTests: Base {
         XCTAssertEqual(try s.tick(wait: true), [next])
     }
 
+    // Work was queued with every plan in its reserve, and the answer was "The studio has started working" for a start 40 hours away.
+    func testAStartThatHasToWaitForAPlanSaysUntilWhen() throws {
+        let starter = Decide.starter
+        Decide.starter = {}
+        defer { Decide.starter = starter }
+        _ = try Projects.enqueue("a", "feature", "x")
+        XCTAssertEqual(try Decide.maybeStart(), " The studio has started working.")
+        for (provider, hours) in [("claude", 40.0), ("codex", 90.0)] { try Quota.markThrottled(provider, now() + hours * 3600, "test") }
+        for name in Providers.names() where !["claude", "codex"].contains(name) { try Config.set("providers.\(name).enabled", false) }
+        let said = try Decide.maybeStart()
+        XCTAssertTrue(said.hasPrefix(" The studio is on, but no agent can start before \(AppState.when(now() + 40 * 3600).prefix(3))"), said)
+        XCTAssertTrue(said.contains("claude: throttled"), said)
+        XCTAssertFalse(said.contains("has started working"), said)
+    }
+
     // With damaged settings every setting has its default, so a provider that the owner had switched off worked again.
     func testNoWorkStartsWhileTheSettingsAreDamaged() throws {
         let w = try Projects.enqueue("a", "feature", "x"), f = Files.join(Config.home(), "config.json"), good = try XCTUnwrap(Files.read(f)), starter = Decide.starter

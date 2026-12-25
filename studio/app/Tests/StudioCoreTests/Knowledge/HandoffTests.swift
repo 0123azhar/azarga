@@ -17,6 +17,7 @@ final class HandoffTests: Base {
         XCTAssertTrue(next.call("studio_overview").contains("): Release 2 is out. Next: the icons."))
         XCTAssertTrue(next.call("handoff", ["app": "other"]).hasPrefix("FAIL"), "an app that does not exist")
         XCTAssertTrue(CLI.main(["handoff", "--project", "demo"]).out.contains("Paused by the owner."))
+        XCTAssertTrue(CLI.main(["handoff", "demo"]).out.contains("Paused by the owner."), "the app by itself, as other commands take it")
         XCTAssertEqual(try DB.q("SELECT 1 FROM audit WHERE event='handoff'").count, 2)
     }
 

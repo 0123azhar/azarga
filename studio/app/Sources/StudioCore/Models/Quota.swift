@@ -458,6 +458,13 @@ public enum Quota {
         return (all, all.filter { ["claude", "codex"].contains($0) || !before.contains($0) })
     }
 
+    /// When no provider can start a run now: the first time one can, and why each waits. nil while one can.
+    static func allWait() throws -> String? {
+        let states = try Providers.names().map { ($0, try providerState($0)) }
+        guard !states.contains(where: { $0.1["eligible"].truthy }), let first = states.map({ $0.1["until"].dbl }).filter({ $0 > now() }).min() else { return nil }
+        return "\(AppState.when(first)) (" + states.filter { $0.1["until"].dbl > now() }.map { "\($0.0): \($0.1["reason"].s)" }.joined(separator: "; ") + ")"
+    }
+
     /// After a usage refresh: when a provider has room again, lift the waits early ("or sooner if usage frees up").
     @discardableResult
     static func releaseIfFree() throws -> Int {

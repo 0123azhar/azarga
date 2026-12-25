@@ -41,9 +41,9 @@ enum Workbench {
         .init(name: "watch", usage: "[<work>] [--minutes 9]",
               help: "wait until a work item (or all work) needs no more waiting, printing each step; OK: it stopped, FAIL: it still runs or nothing runs it",
               pos: 0...1) { a, o in try watch(a.pos.first.map(number), minutes: Double(try a.int("minutes") ?? 9), &o) },
-        .init(name: "handoff", usage: "[--project P] [--write TEXT|-]",
+        .init(name: "handoff", usage: "[APP | --project P] [--write TEXT|-]",
               help: "what the next assistant must know (state, next steps, traps), for the studio or an app: read it first, write it last; an empty TEXT removes it",
-              pos: 0...0) { a, o in try handoff(a, &o) },
+              pos: 0...1) { a, o in try handoff(a, &o) },
         .init(name: "scratch", usage: "[new [APP] | remove NAME | list] [--name N] [--simulator iphone|ipad]",
               help: "a throwaway studio to try things in: a copy of the data with a clone of APP, or without APP a sample app; simulated models, no messages, and with --simulator a simulator of its own",
               pos: 0...2) { a, o in try Scratch.command(a, &o) },
@@ -357,7 +357,7 @@ enum Workbench {
     // MARK: Notes for the next one
 
     private static func handoff(_ a: CLI.Args, _ o: inout CLI.Out) throws {
-        let app = a["project"] ?? ""
+        let app = a.pos.first ?? a["project"] ?? ""
         guard let text = a["write"] else { return raw(try Handoff.text(app), &o) }
         o.set(true, try Handoff.write(app, text == "-" ? stdin() : text, by: env("STUDIO_ACTOR") ?? "cli"))
     }
