@@ -55,6 +55,7 @@ public enum Proof {
     static func requirements(_ w: JSON, _ criteria: [String], _ report: JSON, extraOwner: Set<String> = []) -> [JSON] {
         let ml = Config.get("learn.needs"), tDev = ml["device"].optDbl ?? 0.75, tOwn = ml["owner"].optDbl ?? 0.8
         var out: [JSON] = [], anyDevice = false, anyOwner = false, unseen: [JSON] = []
+        let game = ((try? DB.project(w["project"].s)) ?? nil)?["kind"].s == "game"
         for (i, c) in criteria.enumerated() {
             var why: [String: String] = [:]
             let discipline = isDiscipline(c)
@@ -83,12 +84,13 @@ public enum Proof {
             anyDevice = anyDevice || why["real-device"] != nil
             anyOwner = anyOwner || why["owner"] != nil
             out.append(["id": J(id(i)), "criterion": J(c), "needs": J(["automated"] + ["real-device", "owner"].filter { why[$0] != nil }),
-                        "why": J(why), "qa": q ?? .null, "capture": .bool(Verification.needsCapture(c))])
+                        "why": J(why), "qa": q ?? .null, "capture": .bool(Verification.needsCapture(c, game: game))])
         }
         // The report itself needs hardware or a person (rules on the title and instructions) but no criterion carries it.
         let work = Verification.inferredMethods(Verification.report(w))      // the criteria have been asked one by one
-        let audited = extraOwner.contains(reportedId)
-        let dev = !unseen.isEmpty || (work.contains("real-device") && !anyDevice), own = audited || (work.contains("owner") && !anyOwner)
+        let audited = extraOwner.contains(reportedId), capture = Verification.needsCapture(Verification.report(w), game: game)      // of the full text
+        let heard = out.contains { $0["capture"].truthy && $0["needs"].strings.contains("real-device") }
+        let dev = !unseen.isEmpty || (work.contains("real-device") && !anyDevice) || (capture && !heard), own = audited || (work.contains("owner") && !anyOwner)
         if dev || own {
             let reported = Verification.brief(w)
             let device = unseen.isEmpty ? "rule (reported)" : "QA", why: JSON = own ? ["real-device": J(device), "owner": audited ? "audit" : "rule (reported)"] : ["real-device": J(device)]
@@ -96,7 +98,7 @@ public enum Proof {
             var qa = open.first ?? unseen.first ?? .null
             if open.count > 1 { qa["evidence"] = J(open.map { $0["evidence"].s.trimmed }.filter { !$0.isEmpty }.joined(separator: " ")) }
             out.insert(["id": J(reportedId), "criterion": J(sentences(reported)), "needs": J(own ? ["real-device", "owner"] : ["real-device"]),
-                        "why": why, "qa": qa, "capture": .bool(Verification.needsCapture(Verification.report(w)))], at: 0)      // the full text
+                        "why": why, "qa": qa, "capture": .bool(capture)], at: 0)
         }
         return out
     }

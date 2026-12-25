@@ -213,9 +213,13 @@ public enum Verification {
 
     /// Only the microphone or the camera of a real device can show it. An app that merely stays up there has shown nothing of it, and one
     /// kind of device says nothing about the other: a pilot app recorded on the iPad and saved silence on the iPhone.
-    static func needsCapture(_ text: String) -> Bool {
-        capture.test(prose(text).replacingOccurrences(of: gameCamera, with: " ", options: .regularExpression))
+    /// The camera of a `game` is a point of view, unless the words say that it is the device's.
+    static func needsCapture(_ text: String, game: Bool = false) -> Bool {
+        let words = prose(text)
+        if game, realCamera.test(words) { return true }
+        return capture.test(words.replacingOccurrences(of: game ? "\\bcameras?\\b" : gameCamera, with: " ", options: .regularExpression))
     }
+    static let realCamera = Rx("\\b(front|back|rear|selfie|phone|device)(-facing|'s)? cameras?\\b|\\bcameras? (access|permission|roll|feed)\\b", ci: true)
     /// "Record" is a noun, too ("a sound when a new record is set"), and a history records what is no sound.
     static let capture: Rx = {
         let sound = "(voice|audio|sounds?|speech|videos?)", verb = "((?<!\\b(a|the|new|best|high|last|personal|world|every|each) )\\brecords?|\\brecord(ed|ing|ings))"

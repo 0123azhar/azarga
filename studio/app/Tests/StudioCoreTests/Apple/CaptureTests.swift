@@ -13,7 +13,10 @@ final class CaptureTests: WorkflowBase {
         XCTAssertTrue(blind[0].contains("App/Store.swift:4") && blind[0].contains("record()"), blind[0])
         XCTAssertTrue(blind[1].contains("averagePower") && blind[1].contains("iPhone Mirroring"), blind[1])
         for line in ["recorder?.record()", "_ = r.record(forDuration: 29)", "self.recorder!.record() // go", "r.prepareToRecord(); r.record()", "if granted { self.recorder?.record() }",
-                     "if let take = recorder {\n    take.record()\n}", "func go() {\n    r.record()\n}", "queue.async { r.record() }", "let x = 1\nr.record()"] {
+                     "if let take = recorder {\n    take.record()\n}", "func go() {\n    r.record()\n}", "queue.async { r.record() }", "let x = 1\nr.record()",
+                     "ask { granted in\n    r.record()\n    self.isRecording = true\n}", "queue.async { [weak self] in\n    self?.recorder?.record()\n}", "ask { granted in r.record() }",
+                     "switch step {\ncase .start:\n    r.record()\ndefault: break\n}", "switch step {\ncase .stop: r.stop()\ndefault: r.record()\n}",
+                     "let task = Task { r.record() }", "func go(limit: Int = 3) {\n    r.record()\n}"] {
             XCTAssertEqual(CaptureAudit.problems([("A.swift", Self.start + line + Self.level)]).count, 1, line)
         }
         let apart = [("Store.swift", Self.start + Self.level), ("Store+Go.swift", "extension Store { func go() {\n recorder?.record()\n } }")]
@@ -26,10 +29,13 @@ final class CaptureTests: WorkflowBase {
         let level = Self.level
         for line in ["guard r.record() else { throw Failure.noMicrophone }", "let began = r.record()", "if !r.record(forDuration: 29) { tell() }", "return r.record()",
                      "func begin() -> Bool {\n    r.record()\n}", "var began: Bool { r.record() }", "let began =\n    r.record()", "guard granted,\n      r.record() else { return }",
-                     "let ok = granted &&\n    r.record()", "let ok = await MainActor.run { r.record() }", "history.record()", "// r.record()"] {
+                     "let ok = granted &&\n    r.record()", "let ok = await MainActor.run { r.record() }", "let ok = with(r) { take in take.record() }", "func begin(limit: Int = 3) -> Bool { r.record() }", "history.record()", "// r.record()"] {
             XCTAssertEqual(CaptureAudit.problems([("A.swift", Self.start + line + level)]), [], line)
         }
         XCTAssertEqual(CaptureAudit.problems([("A.swift", Self.start + "guard r.record() else { return }"), ("Level.swift", level)]), [], "the level is read in another file")
+        let own = [("Voice.swift", Self.start + "func record() { if !r.record() { tell() } }" + level), ("View.swift", "let recorder = VoiceRecorder()\nButton(\"Go\") { recorder.record() }"),
+                   ("Other.swift", "private var recorder: VoiceRecorder?\nfunc go() {\n recorder?.record()\n }")]
+        XCTAssertEqual(CaptureAudit.problems(own), [], "the app's own recorder has the same name, and nothing to answer")
         XCTAssertEqual(CaptureAudit.problems([("A.swift", "history.record()\n// AVAudioRecorder is not used\nstore.recorder.record()")]), [], "no sound is recorded here")
     }
 
@@ -65,6 +71,25 @@ final class CaptureTests: WorkflowBase {
                   "The history records each wake time and the sound it rang with"] {
             XCTAssertFalse(Verification.needsCapture(c), c)
         }
+    }
+
+    func testTheCameraOfAGameIsNoHardware() {
+        for c in ["The camera zooms out when the boss appears", "Pinching zooms the camera", "The camera is centred on the player"] {
+            XCTAssertFalse(Verification.needsCapture(c, game: true), c)
+        }
+        for c in ["The front camera shows the player's face", "It says so when camera access is denied", "The player can record a voice line"] {
+            XCTAssertTrue(Verification.needsCapture(c, game: true), c)
+        }
+        XCTAssertTrue(Verification.needsCapture("Pinching zooms the camera"), "in an app it is the real one")
+    }
+
+    /// A fix that comes back gets the criterion "… on a real device", which stood in for the report itself.
+    func testARepeatedFixIsStillAboutTheMicrophone() throws {
+        let w: JSON = ["id": 1, "kind": "fix", "title": "I cannot record voice notes on my iPhone", "payload": [:]]
+        let rows = Proof.requirements(w, ["Every earlier delivery path is cleaned up on upgrade on a real device."], .null)
+        XCTAssertEqual(rows.map { $0["id"].s }, ["AC0", "AC1"])
+        XCTAssertTrue(rows[0]["capture"].truthy && rows[0]["needs"].strings.contains("real-device"), rows[0].dump())
+        XCTAssertEqual(Proof.requirements(w, ["The person can record a voice note on an iPhone."], .null).map { $0["id"].s }, ["AC1"], "a criterion says it already")
     }
 
     /// The studio ran the pilot app for 20 seconds, nobody tapped "Record", and that was the proof.
