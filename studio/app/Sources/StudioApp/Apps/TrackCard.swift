@@ -77,7 +77,7 @@ struct TrackCard: View {
 }
 
 /// Who works, at what, for how long: the one line to read from across the room.
-private struct CrewLine: View {
+struct CrewLine: View {
     let p: Track.Picture, plan: Track.Plan, past: Bool, moves: Bool
     var body: some View {
         let busy = p.live || past
@@ -92,6 +92,11 @@ private struct CrewLine: View {
             Spacer(minLength: 0)
         }
         .accessibilityElement(children: .combine)
+    }
+    /// The same in one line, for an item in a list.
+    static func told(_ p: Track.Picture, _ plan: Track.Plan) -> String {
+        let c = CrewLine(p: p, plan: plan, past: false, moves: false)
+        return p.rounds.isEmpty ? "Not started yet" : [c.headline, c.numbers].filter { !$0.isEmpty }.joined(separator: "  ·  ")
     }
     private var headline: String {
         if p.live || past { return "\(p.crew) \(p.doing)" }

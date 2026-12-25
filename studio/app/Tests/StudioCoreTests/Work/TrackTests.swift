@@ -280,4 +280,34 @@ final class TrackTests: WorkflowBase {
         XCTAssertNotEqual(before, Track.mark(id), "there is something new to see")
         XCTAssertThrowsError(try Track.plan(999_999))
     }
+
+    /// The rows of the Platforms panel: what ran, with its count, and a failure in words without the folders of this Mac.
+    func testAPlatformSaysWhatEachCheckFound() throws {
+        _ = try project("tide")
+        try DB.x("UPDATE projects SET platforms=? WHERE slug='tide'", J(["ios", "macos"]).dump())
+        func ran(_ kind: String, _ check: String, _ target: String, _ result: String, _ summary: String) throws {
+            try DB.x("INSERT INTO evidence(ts,project,kind,check_name,target,device,result,summary) VALUES(?,'tide',?,?,?,'Sample',?,?)", now(), kind, check, target, result, summary)
+        }
+        try ran("mac", "test", "macOS", "fail", "95 passed, 2 failed, 0 skipped; TideTests.testTheClockRings()")
+        try ran("real-device", "build", "iPhone", "fail", "build failed | /Users/someone/work/Tide.xcodeproj: error: the device is not registered")
+        let p = try DB.project("tide")!, rows = try AppState.platforms(p), ios = rows.first { $0["family"].s == "ios" }!["steps"].arr
+        XCTAssertEqual(ios.map { $0["short"].s }, ["Tests", "Compile", "Build for iPhone", "Run on iPhone"])
+        XCTAssertEqual([ios[0]["passed"], ios[0]["failed"]], [95, 2])
+        XCTAssertEqual(ios[0]["why"].s, "2 tests fail, first: “the clock rings”")
+        XCTAssertEqual(ios[2]["why"].s, "build failed: Tide.xcodeproj: error: the device is not registered")
+        XCTAssertEqual(ios[3]["result"], "none")
+        XCTAssertTrue(ios.allSatisfy { !$0["icon"].s.isEmpty })
+        try ran("mac", "test", "macOS", "pass", "97 passed, 0 failed, 0 skipped")
+        let mac = try AppState.platforms(p).first { $0["family"].s == "macos" }!["steps"].arr
+        XCTAssertEqual(mac.map { $0["short"].s }, ["Build", "Tests", "Launch"])
+        XCTAssertTrue(mac[0]["passed"].isNull, "a passed test run built it, but a build has no tests")
+        XCTAssertEqual(mac[1]["passed"], 97)
+    }
+
+    func testAReasonThatWasCutEndsWithAWord() {
+        XCTAssertEqual(Track.failure("it failed"), "it failed")
+        let long = Track.failure(String(repeating: "the device must be registered ", count: 12))
+        XCTAssertTrue(long.hasSuffix("…"), long); XCTAssertFalse(long.hasSuffix(" …"), long); XCTAssertLessThan(long.count, 222)
+        XCTAssertEqual(Track.failure("a ------------ b\n   c"), "a b c")
+    }
 }

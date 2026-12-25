@@ -1,39 +1,9 @@
-// One platform of an app: its tile, and its window with the interactive flow chart.
+// The window of one platform of an app, with the interactive flow chart.
 @_spi(Internal) import SwilChainCore
 import StudioCore
 import SwiftUI
 
 struct PlatformRef: Codable, Hashable { var slug: String, family: String }
-
-/// A platform on the app page: icon, progress, summary. Click opens that OS's window.
-struct PlatformTile: View {
-    let p: JSON
-    let open: () -> Void
-    @State private var hover = false
-    var body: some View {
-        Button(action: open) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Image(systemName: osIcon(p["family"].s)).font(.title2).foregroundStyle(Theme.accent)
-                    Text(p["name"].s).font(.headline).foregroundStyle(Theme.text)
-                    Spacer()
-                    Image(systemName: "arrow.up.forward.app").foregroundStyle(hover ? Theme.accent : Theme.muted)
-                }
-                ProgressView(value: Double(p["pct"].int), total: 100).tint(Color.result(p["state"].s))
-                    .accessibilityHidden(true)                       // VoiceOver would announce the whole button as a progress bar
-                Text("Checks: " + p["summary"].s).font(.caption).foregroundStyle(Theme.muted).lineLimit(2).multilineTextAlignment(.leading)
-                Text("Work: " + p["work"].s).font(.caption).foregroundStyle(p["open"].int > 0 ? Theme.text : Theme.muted).lineLimit(2).multilineTextAlignment(.leading)
-            }
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 14).fill(hover ? Theme.raised : Theme.bg))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(hover ? Theme.accent.opacity(0.5) : Theme.line))
-            .contentShape(RoundedRectangle(cornerRadius: 14))
-        }
-        .buttonStyle(.plain)
-        .onHover { hover = $0 }
-        .help("Open the \(p["name"].s) window")
-    }
-}
 
 /// One node in the flow chart.
 struct FlowNode: Identifiable, Equatable {

@@ -402,30 +402,33 @@ public enum AppState {
             latest[key == "real-device|runtime|macOS" ? "ui|launch|this" : key] = e        // the proof gate's run on this Mac launches the app too
             if e["kind"].s == "command", !commandChecks.contains(e["check_name"].s) { commandChecks.append(e["check_name"].s) }
         }
-        func step(_ label: String, _ kind: String, _ check: String, _ target: String?) -> JSON {
+        /// `short`, `icon`: the station as the app's page draws it. `why`: what failed, in words and without the folders of this Mac.
+        func step(_ label: String, _ short: String, _ icon: String, _ kind: String, _ check: String, _ target: String?) -> JSON {
             let e = target.map { latest["\(kind)|\(check)|\($0)"] } ?? latest.first { $0.key.hasPrefix("\(kind)|\(check)|") }?.value
-            guard let e = e else { return ["label": J(label), "result": "none", "when": "", "note": "not done yet"] }
+            guard let e = e else { return ["label": J(label), "short": J(short), "icon": J(icon), "result": "none", "when": "", "note": "not done yet"] }
+            func n(_ of: String) -> JSON { Rx("(\\d+) \(of)").first(e["summary"].s).flatMap { Int($0[1]) }.map { .int($0) } ?? .null }
             let res = ["pass", "done"].contains(e["result"].s) ? "pass" : "fail"
-            return ["label": J(label), "result": J(res), "when": J(when(e["ts"].dbl)), "note": J(res == "pass" ? e["device"].s : e["summary"].s.cut(220)),
+            return ["label": J(label), "short": J(short), "icon": J(icon), "passed": n("passed"), "failed": n("failed"), "place": e["device"],
+                    "why": J(res == "pass" ? "" : Track.failure(e["summary"].s)), "result": J(res), "when": J(when(e["ts"].dbl)), "note": J(res == "pass" ? e["device"].s : e["summary"].s.cut(220)),
                     "code": ["kind": "check", "evidence": e["id"]]]
         }
         return p["platforms"].strings.map { raw in
             let fam = Projects.family(raw)
             var steps: [JSON]
             if fam == "macos" {
-                let tests = step("Unit tests pass", "mac", "test", "macOS")
-                var build = step("Builds", "mac", "build", "macOS")
-                if build["result"].s == "none", tests["result"].s == "pass" { build = tests; build["label"] = "Builds" }   // a passed test run built it
+                let tests = step("Unit tests pass", "Tests", "checklist", "mac", "test", "macOS")
+                var build = step("Builds", "Build", "hammer", "mac", "build", "macOS")
+                if build["result"].s == "none", tests["result"].s == "pass" { build = tests; build["label"] = "Builds"; build["short"] = "Build"; build["icon"] = "hammer"; build["passed"] = .null; build["failed"] = .null }   // a passed test run built it
                 steps = [build, tests,
-                         step("Launches and keeps running on this Mac", "ui", "launch", "this")]      // `ui_launch` records it for "this Mac"
+                         step("Launches and keeps running on this Mac", "Launch", "play.rectangle", "ui", "launch", "this")]      // `ui_launch` records it for "this Mac"
             } else if fam == "ios" || fam == "ipados" {
                 let dev = fam == "ios" ? "iPhone" : "iPad"
-                steps = [step("Unit tests pass (run on this Mac)", "mac", "test", "macOS"),   // shared code: the tests every work item runs
-                         step("Compiles for iOS and iPadOS", "build-only", "build", "iOS"), step("Builds for a real \(dev)", "real-device", "build", dev),
-                         step("Installs and launches on a real \(dev)", "real-device", "install+launch", dev)]
+                steps = [step("Unit tests pass (run on this Mac)", "Tests", "checklist", "mac", "test", "macOS"),   // shared code: the tests every work item runs
+                         step("Compiles for iOS and iPadOS", "Compile", "chevron.left.forwardslash.chevron.right", "build-only", "build", "iOS"), step("Builds for a real \(dev)", "Build for \(dev)", "hammer", "real-device", "build", dev),
+                         step("Installs and launches on a real \(dev)", "Run on \(dev)", dev == "iPad" ? "ipad" : "iphone", "real-device", "install+launch", dev)]
             } else {
-                steps = commandChecks.map { step("Check: \($0)", "command", $0, nil) }
-                if steps.isEmpty { steps = [["label": "Checks", "result": "none", "when": "", "note": "not done yet"]] }
+                steps = commandChecks.map { step("Check: \($0)", $0, "checklist", "command", $0, nil) }
+                if steps.isEmpty { steps = [["label": "Checks", "short": "Checks", "icon": "checklist", "result": "none", "when": "", "note": "not done yet"]] }
             }
             let res = steps.map { $0["result"].s }, passes = res.filter { $0 == "pass" }.count, fails = res.filter { $0 == "fail" }.count
             let state = fails > 0 ? "fail" : passes == res.count ? "pass" : passes > 0 ? "partial" : "none"
