@@ -93,8 +93,13 @@ public final class Scheduler {
     /// Runnable work, least recently served project first: nothing while everything is paused or the stored settings do not apply.
     func candidates() throws -> [Job] {
         if try DB.kvGet("paused_all").truthy || Config.damage() != nil { return [] }
-        return try DB.q("SELECT w.id, w.project FROM work w JOIN projects p ON p.slug=w.project WHERE w.state IN ('queued','waiting_quota') "
-            + "AND w.not_before<=? AND p.state='active' ORDER BY p.served ASC, w.priority DESC, w.id ASC", clock()).map { Job(id: $0["id"].int, group: $0["project"].s) }
+        return try Self.line(clock()).map { Job(id: $0["id"].int, group: $0["project"].s) }
+    }
+
+    /// The items that could start at `t`, in the order in which they do.
+    static func line(_ t: Double) throws -> [JSON] {
+        try DB.q("SELECT w.id, w.project, w.title FROM work w JOIN projects p ON p.slug=w.project WHERE w.state IN ('queued','waiting_quota') "
+            + "AND w.not_before<=? AND p.state='active' ORDER BY p.served ASC, w.priority DESC, w.id ASC", t)
     }
 
     /// The repo lease: one writer per project repository.

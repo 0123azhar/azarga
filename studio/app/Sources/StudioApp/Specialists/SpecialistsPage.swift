@@ -1,4 +1,4 @@
-// Specialists: provider, model, effort and tools for each, everywhere or for one app or system.
+// Specialists: who does the work, where their next run goes and why, how their runs held up; everywhere or for one app or system.
 @_spi(Internal) import SwilChainCore
 import StudioCore
 import SwiftUI
@@ -9,22 +9,21 @@ struct Scope: Equatable {
     var key: String { Models.scope(app: app, os: os) }
 }
 
-/// Specialists page: pick where the settings apply (app, OS), then set provider, model and effort per specialist.
-/// Every field left on "inherit" falls through to the next, broader level, and the page says what that resolves to.
+/// Specialists page: pick where the settings apply (app, OS), then see and set each specialist. What the page says about the next run is the
+/// router's own answer (Roster), not a guess from the settings.
 struct SpecialistsPage: View {
     @EnvironmentObject var store: Store
     @Binding var scope: Scope
+    @State private var building = false
     var body: some View {
-        let m = store.state["models"], apps = store.state["apps"].arr
+        let m = store.state["models"], apps = store.state["apps"].arr, crew = store.crew["crew"].arr
         let appName = apps.first { $0["slug"].s == scope.app }?["name"].s ?? scope.app
         let osList = scope.app.isEmpty ? m["oses"].strings
             : (apps.first { $0["slug"].s == scope.app }?["choices"].arr.filter { $0["on"].truthy }.map { $0["family"].s } ?? m["oses"].strings)
         VStack(alignment: .leading, spacing: 16) {
             Text("Specialists").font(.system(size: 26, weight: .medium))
-            Text("Choose where your settings apply, then pin a provider, model or effort per specialist. The most specific setting wins: work item › app on an OS › app › OS › everywhere › token profile. A model or effort pinned everywhere makes the profile Custom.")
+            Text("Who does the work, where their next run goes and why, and how their runs have held up. Open one to change it.")
                 .foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
-
-            Card { ProfilePicker(m: m) }
 
             Card {
                 HStack(spacing: 14) {
@@ -51,11 +50,24 @@ struct SpecialistsPage: View {
                         }
                     }
                 }
+                Text("The most specific setting wins: work item › app on an OS › app › OS › everywhere › token profile.").font(.caption).foregroundStyle(Theme.muted)
+                Divider().overlay(Theme.line)
+                ProfilePicker(m: m)
             }
 
-            SpecialistTuner(m: m, scope: scope)
-            CustomAgentBuilder(tools: m["tools"])
-            ToolAssignments(tools: m["tools"])
+            if !store.crew["error"].s.isEmpty { Text("The specialists could not be read: \(store.crew["error"].s)").foregroundStyle(Theme.bad) }
+            else if crew.isEmpty { ProgressView().frame(maxWidth: .infinity) }
+            let serving = crew.filter { $0["serves"].truthy || $0["custom"].truthy }, others = crew.filter { !$0["serves"].truthy && !$0["custom"].truthy }
+            VStack(spacing: 8) { ForEach(serving, id: \.["name"].s) { CrewRow(s: $0, m: m, scope: scope) } }
+            if !others.isEmpty {
+                Text(scope.app.isEmpty ? "None of your apps needs these now" : "\(appName) does not need these").font(.caption.weight(.semibold)).foregroundStyle(Theme.muted)
+                VStack(spacing: 8) { ForEach(others, id: \.["name"].s) { CrewRow(s: $0, m: m, scope: scope) } }
+            }
+            if !crew.isEmpty { SpecialistTuner(m: m, scope: scope, crew: serving) }
+            Card {
+                DisclosureGroup("Create a role or an agent of your own", isExpanded: $building) { CustomAgentBuilder(tools: m["tools"]).padding(.top, 10) }
+                    .font(.headline).foregroundStyle(Theme.text)
+            }
         }
     }
 
@@ -78,162 +90,53 @@ struct SpecialistsPage: View {
     }
 }
 
-/// Role-scoped Studio tool permissions.  Drag a tool onto a specialist to make
-/// it available in that specialist's next MCP session; drop it on the pool to
-/// remove it.  The server still caps every role to its built-in safe toolset.
-struct ToolAssignments: View {
-    @EnvironmentObject var store: Store
-    let tools: JSON
-    @State private var poolTarget = false
-
-    var body: some View {
-        let catalog = tools["catalog"].strings, roles = tools["roles"].arr
-        Card(title: "Agent tools", component: "roles") {
-            Text("Drag a Studio tool to a specialist to enable it. Drag an enabled tool back here to remove it. Changes apply to future agent runs.")
-                .font(.caption).foregroundStyle(Theme.muted)
-            FlowLayout(spacing: 6) {
-                ForEach(catalog, id: \.self) { tool in
-                    ToolChip(tool: tool, enabled: false, description: tools["descriptions"][tool].s)
-                }
-            }
-            .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 10).fill(poolTarget ? Theme.accent.opacity(0.18) : Theme.bg))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.line))
-            .dropDestination(for: String.self) { values, _ in
-                for value in values { disable(value) }
-                return !values.isEmpty
-            } isTargeted: { poolTarget = $0 }
-
-            ForEach(Array(roles.enumerated()), id: \.offset) { _, role in
-                let available = Set(role["available"].strings), enabled = role["tools"].strings
-                VStack(alignment: .leading, spacing: 7) {
-                    HStack {
-                        Text(label(role["specialist"].s)).font(.callout.weight(.semibold)).foregroundStyle(Theme.text)
-                        Text(role["role"].s).font(.caption).foregroundStyle(Theme.muted)
-                    }
-                    FlowLayout(spacing: 6) {
-                        ForEach(enabled, id: \.self) { ToolChip(tool: $0, enabled: true, sourceRole: role["role"].s,
-                                                               description: tools["descriptions"][$0].s) }
-                    }
-                    .padding(9).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(Theme.raised.opacity(0.55)))
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.line))
-                    .dropDestination(for: String.self) { values, _ in
-                        let accepted = values.map(toolName).filter { available.contains($0) }
-                        accepted.forEach { set(role["role"].s, $0, true) }
-                        return !accepted.isEmpty
-                    }
-                }
-            }
-        }
-    }
-
-    func set(_ role: String, _ tool: String, _ enabled: Bool) {
-        store.act { AppState.change("\(enabled ? "Enabled" : "Removed") \(tool) for \(role)") { try MCPServer.setTool(role, tool, enabled: enabled) } }
-    }
-    func toolName(_ value: String) -> String { value.split(separator: "|", maxSplits: 1).last.map(String.init) ?? value }
-    func disable(_ value: String) {
-        let parts = value.split(separator: "|", maxSplits: 1).map(String.init)
-        if parts.count == 2 { set(parts[0], parts[1], false) }
-    }
-    func label(_ value: String) -> String { value.replacingOccurrences(of: "_", with: " ").capitalized }
-}
-
-struct ToolChip: View {
-    let tool: String, enabled: Bool
-    var sourceRole: String? = nil
-    var description = ""
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(tool).font(.caption.monospaced().weight(.semibold)).foregroundStyle(enabled ? Theme.text : Theme.muted)
-            Text(description.isEmpty ? "No description available." : description)
-                .font(.caption2).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
-        }
-            .padding(8).frame(width: 220, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 9).fill(enabled ? Theme.accent.opacity(0.20) : Theme.surface))
-            .overlay(RoundedRectangle(cornerRadius: 9).stroke(enabled ? Theme.accent.opacity(0.7) : Theme.line))
-            .draggable(sourceRole.map { "\($0)|\(tool)" } ?? tool)
-            .help(description.isEmpty ? tool : description)
-    }
-}
-
-/// One provider at a time (dropdown): x = model (weakest → strongest), y = effort. Drag a specialist's name onto a cell to pin it there;
-/// solid chip = pinned here, outlined = inherited. Right-click a chip to reset it.
+/// All of them at once, one provider at a time: right = stronger model, up = more effort. A chip stands where the router would send the next run;
+/// drag it onto a cell to pin it there. Solid = pinned for this place, outlined = inherited; right-click resets it.
 struct SpecialistTuner: View {
     @EnvironmentObject var store: Store
-    let m: JSON, scope: Scope
+    let m: JSON, scope: Scope, crew: [JSON]
     @State private var prov = ""
+    @State private var every = false
     @State private var newModel = ""
-    struct Spot { let name: String, provider: String, model: String, effort: String, pinned: Bool }
 
     var body: some View {
-        let specs = m["specialists"].arr.map { $0["name"].s }, spots = specs.map(spot)
-        let providers = m["providers"].arr, cur = prov.isEmpty ? (providers.first?["name"].s ?? "") : prov
+        let providers = m["providers"].arr, cur = prov.isEmpty ? (crew.map { at($0)["provider"].s }.first { !$0.isEmpty } ?? providers.first?["name"].s ?? "") : prov
         let p = providers.first { $0["name"].s == cur } ?? [:]
-        let chip = { (i: Int) -> GraphChip in let sp = spots[i]
-            return GraphChip(name: sp.name, label: label(sp.name), pinned: sp.pinned, color: dotColor(i), tier: m["specialists"].arr[i]["tier"].s) }
-        Card {
+        let here = crew.filter { at($0)["provider"].s == cur }, others = crew.filter { at($0)["provider"].s != cur }
+        let all = ModelVersions.ordered(p["models"].strings), wanted = Set(p["tiers"].obj.values.map(\.s) + here.map { at($0)["model"].s }), shown = every ? all : all.filter(wanted.contains)
+        Card(title: "Models and effort") {
             HStack {
                 Picker("Provider", selection: Binding(get: { cur }, set: { prov = $0 })) {
                     ForEach(providers.map { $0["name"].s }, id: \.self) { Text($0.capitalized).tag($0) }
-                }.fixedSize()
+                }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 Spacer()
-                Text("Drag a name onto a cell: right = stronger model, up = more effort. Solid = pinned here; right-click to reset.")
-                    .font(.caption).foregroundStyle(Theme.muted)
+                if all.count > shown.count || every { Toggle("Every version (\(all.count))", isOn: $every).toggleStyle(.checkbox).font(.caption) }
             }
-            ProviderGraph(models: ModelVersions.ordered(p["models"].strings), efforts: p["efforts"].strings,
-                          chips: spots.indices.filter { spots[$0].provider == cur }.map { (spots[$0].model, spots[$0].effort, chip($0)) },
+            Text("Drag a name: right is a stronger model, up is more effort. Solid is pinned here; right-click to reset.").font(.caption).foregroundStyle(Theme.muted)
+            ProviderGraph(models: shown, efforts: p["efforts"].strings, chips: here.map { (at($0)["model"].s, at($0)["effort"].s, chip($0)) },
                           drop: { n, mo, e in set(n, cur, mo, e) }, reset: { set($0, "", "", "") })
-            HStack {
-                TextField("Add a model version for \(cur.capitalized), e.g. a newer release", text: $newModel).textFieldStyle(.roundedBorder).frame(maxWidth: 360)
-                Button("Add") { let mo = newModel.trimmingCharacters(in: .whitespaces); guard !mo.isEmpty else { return }; newModel = ""
-                    store.act { AppState.change("\(cur) model \(mo) added") { try Models.add(cur, mo) } } }.disabled(newModel.isEmpty)
-            }
-            let others = spots.indices.filter { spots[$0].provider != cur }
             if !others.isEmpty {
                 Text("On other providers (drag in to move)").font(.caption.weight(.semibold)).foregroundStyle(Theme.muted)
-                FlowRow(others.map { i in AnyView(chip(i).contextMenu { if spots[i].pinned { Button("Reset: inherit here") { set(spots[i].name, "", "", "") } } }
-                    .help("\(spots[i].provider) · \(short(spots[i].model, spots[i].provider)) · \(spots[i].effort)")) })
+                FlowRow(others.map { o in AnyView(chip(o).contextMenu { if pinned(o) { Button("Reset: inherit here") { set(o["name"].s, "", "", "") } } }) })
+            }
+            if every {
+                HStack {
+                    TextField("Add a model version for \(cur.capitalized), e.g. a newer release", text: $newModel).textFieldStyle(.roundedBorder).frame(maxWidth: 360)
+                    Button("Add") { let mo = newModel.trimmingCharacters(in: .whitespaces); guard !mo.isEmpty else { return }; newModel = ""
+                        store.act { AppState.change("\(cur) model \(mo) added") { try Models.add(cur, mo) } } }.disabled(newModel.isEmpty)
+                }
             }
         }
     }
 
-    func dotColor(_ i: Int) -> Color { Color(hue: (Double(i) * 0.618033).truncatingRemainder(dividingBy: 1), saturation: 0.6, brightness: 0.85) }
-
-    /// Where a specialist effectively runs at this scope, and whether that is pinned here.
-    func spot(_ name: String) -> Spot {
-        let s = m["specialists"].arr.first { $0["name"].s == name } ?? [:], tier = s["tier"].s
-        let here = scope.key.isEmpty ? s : m["scoped"][scope.key][name]
-        func pick(_ k: String) -> String { let v = here[k].s; return v.isEmpty ? (inherited(name, k) ?? "") : v }
-        let providers = m["providers"].arr
-        var prov = pick("provider")
-        if prov.isEmpty { prov = providers.first?["name"].s ?? "" }
-        let info = providers.first { $0["name"].s == prov }
-        var model = pick("model")
-        if model.isEmpty || !(info?["models"].strings.contains(model) ?? false) { model = info?["tiers"][tier].s ?? "" }
-        var effort = pick("effort")
-        if effort.isEmpty { effort = m["effort"][tier].s }
-        let pinned = !(here["provider"].s.isEmpty && here["model"].s.isEmpty && here["effort"].s.isEmpty)
-        return Spot(name: name, provider: prov, model: model, effort: effort, pinned: pinned)
+    private func at(_ s: JSON) -> JSON { Crew.target(s["next"]) }
+    private func pinned(_ s: JSON) -> Bool {
+        let here = scope.key.isEmpty ? m["specialists"].arr.first { $0["name"].s == s["name"].s } ?? [:] : m["scoped"][scope.key][s["name"].s]
+        return !(here["provider"].s.isEmpty && here["model"].s.isEmpty && here["effort"].s.isEmpty)
     }
-
-    func set(_ name: String, _ p: String, _ mo: String, _ e: String) {
-        let sc = scope, what = p.isEmpty ? "reset" : "set to \(p) \(mo) at \(e) effort"
-        store.act { AppState.change("\(label(name)) \(what)") { try Models.setSpecialist(name, provider: p, model: mo, effort: e, app: sc.app, os: sc.os) } }
+    private func chip(_ s: JSON) -> GraphChip {
+        let i = crew.firstIndex { $0["name"].s == s["name"].s } ?? 0
+        return GraphChip(name: s["name"].s, label: Crew.name(s["name"].s, m), pinned: pinned(s), color: Color(hue: (Double(i) * 0.618033).truncatingRemainder(dividingBy: 1), saturation: 0.6, brightness: 0.85), tier: s["next"]["tier"].s)
     }
-
-    func inherited(_ name: String, _ k: String) -> String? {
-        let sc = m["scoped"], global = m["specialists"].arr.first { $0["name"].s == name } ?? [:]
-        var levels: [JSON] = []
-        if !scope.app.isEmpty && !scope.os.isEmpty {
-            levels += [sc[Models.scope(app: scope.app, os: nil)][name], sc[Models.scope(app: nil, os: scope.os)][name]]
-        }
-        if !scope.key.isEmpty { levels.append(global) }
-        return levels.lazy.compactMap { $0[k].str }.first { !$0.isEmpty }
-    }
-
-    func label(_ n: String) -> String { n.replacingOccurrences(of: "_", with: " ").capitalized }
-    func short(_ model: String, _ prov: String) -> String {
-        shortModel(model, m["providers"].arr.first { $0["name"].s == prov }?["models"].strings ?? [])
-    }
+    private func set(_ name: String, _ p: String, _ mo: String, _ e: String) { store.pin(name, Crew.name(name, m), p, mo, e, scope) }
 }

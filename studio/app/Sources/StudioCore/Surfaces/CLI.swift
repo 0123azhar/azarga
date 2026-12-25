@@ -186,6 +186,11 @@ public enum CLI {
                 rows.append("\(s["name"].s): tier \(s["tier"].s)" + (c.isEmpty ? "" : "; chosen: \(c)"))
             }
             o.set(true, "providers, models and effort (change: studio models profile|tier|effort|limit|specialist|work|add|onboard|remove|logout)", rows)
+        case "crew":
+            guard p.count < 3 else { throw StudioError.value("usage: studio models crew [<specialist>] [--app A] [--os O]") }
+            if let app = a["app"], try DB.project(app) == nil { throw StudioError.value("unknown app \(app)") }
+            o.set(true, p.count > 1 ? "\(p[1]): where its next run goes, how its runs held up, what it uses" : "who takes the next run of each step, and how their runs held up",
+                  try Roster.lines(p.count > 1 ? p[1] : nil, app: a["app"] ?? "", os: a["os"] ?? ""))
         case "tier":
             guard p.count == 4 else { throw StudioError.value("usage: studio models tier <provider> <cheap|standard|deep> <model>") }
             try Models.setTier(p[1], p[2], p[3])
@@ -230,7 +235,7 @@ public enum CLI {
             } else { try Models.setSpecialist(p[1], provider: pr, model: m, effort: e, app: a["app"], os: a["os"]) }
             let said = [pr.map { "provider \($0)" }, m.map { "model \($0)" }, e.map { "effort \($0)" }].compactMap { $0 }.joined(separator: ", ")
             o.set(true, "\(p[0]) \(p[1]): " + (said.isEmpty ? "choice cleared (tier defaults apply)" : said))
-        default: throw StudioError.value("unknown models command \(p[0]) (tier, effort, specialist, work, add, add-provider, onboard, remove, logout)")
+        default: throw StudioError.value("unknown models command \(p[0]) (crew, tier, effort, specialist, work, add, add-provider, onboard, remove, logout)")
         }
     }
 
@@ -419,7 +424,7 @@ public enum CLI {
             if let set = a["set"] { cur = try Projects.setPlatforms(a.pos[0], Set(set.split(separator: ",").map { String($0).trimmed })) }
             o.set(true, "\(a.pos[0]) builds for: \(cur.joined(separator: ", "))")
         },
-        Command(name: "models", usage: "[tier … | specialist … | limit … | add-provider <name> <adapter> <path> <cheap> <standard> <deep> | onboard <provider> | remove|logout <provider>] [--provider P] [--model M] [--effort E] [--clear] [--app SLUG] [--os ios|ipados|macos]",
+        Command(name: "models", usage: "[crew [<specialist>] | tier … | specialist … | limit … | add-provider <name> <adapter> <path> <cheap> <standard> <deep> | onboard <provider> | remove|logout <provider>] [--provider P] [--model M] [--effort E] [--clear] [--app SLUG] [--os ios|ipados|macos]",
                 help: "show or choose providers, models and effort (per tier, specialist or work item)", pos: 0...7) { a, o in try models(a, &o) },
         Command(name: "ui", usage: "", help: "open the Studio app: status, what waits for you and why, a button per choice", pos: 0...0) { _, o in
             guard let app = Decide.appBundle() else { return o.set(false, "the Studio app is not built yet: run studio/app/build_app.sh") }

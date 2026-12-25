@@ -169,7 +169,7 @@ final class Store: ObservableObject {
             if !quiet { try? AppState.resumeFolders() }                  // a disk that was connected again
             do {
                 let s = try AppState.state()
-                DispatchQueue.main.async { self?.state = s; self?.loaded = true; shown?() }
+                DispatchQueue.main.async { self?.state = s; self?.loaded = true; self?.refreshCrew(); shown?() }
             } catch {
                 self?.watch.failed()                  // the last known state stays: an empty one would say that nothing needs the owner
                 DispatchQueue.main.async {
@@ -259,6 +259,28 @@ final class Store: ObservableObject {
                 c.resume(returning: new.map { (plan: $0.0, mark: $0.1) })
             }
         }
+    }
+
+    /// The crew, what runs and what the limits meant, for the place that the page is about (Roster.report).
+    @Published private(set) var crew: JSON = [:]
+    var crewScope = Scope() { didSet { if crewScope != oldValue { refreshCrew() } } }
+    /// The specialist whose details are open.
+    @Published var specialist = ""
+    /// The place that the Specialists page is to show next, asked for by the panel.
+    @Published var openSpecialists: Scope?
+    /// The specialist to scroll to, once its page is there.
+    @Published var reveal: String?
+    func refreshCrew() {
+        let at = crewScope
+        fetch({ try Roster.report(app: at.app, os: at.os) }) { [weak self] r in
+            guard let self, at == self.crewScope else { return }                    // an answer for the page before this one is dropped
+            if r["error"].isNull { self.crew = r } else { self.crew["error"] = r["error"] }
+        }
+    }
+    /// Sets a specialist's provider, model and effort for one place; all empty: it inherits again.
+    func pin(_ name: String, _ label: String, _ p: String, _ mo: String, _ e: String, _ sc: Scope) {
+        let what = p.isEmpty && mo.isEmpty && e.isEmpty ? "reset" : "set to " + [p, mo, e.isEmpty ? "" : "\(e) effort"].filter { !$0.isEmpty }.joined(separator: " ")
+        act { AppState.change("\(label) \(what)") { try Models.setSpecialist(name, provider: p, model: mo, effort: e, app: sc.app, os: sc.os) } }
     }
 
     /// Compute something off the main thread and hand the result back on it.

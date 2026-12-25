@@ -19,6 +19,9 @@ struct ContentView: View {
     @State private var focus: String?
     @AppStorage(Origins.key) private var originsShown = true
 
+    /// What the page is about, which the panel beside it follows.
+    private var place: Scope { if case .app(let slug) = page { return Scope(app: slug) }; return page == .specialists ? scope : Scope() }
+
     init(page: Page = .home) { _page = State(initialValue: page) }
 
     var body: some View {
@@ -32,7 +35,7 @@ struct ContentView: View {
             detail(s, app)
                 .navigationTitle(app?["name"].s ?? page.title)
                 .inspector(isPresented: Binding(get: { settings && settingsFit }, set: { if settingsFit { settings = $0 } })) {
-                    RunSettings(page: $page).inspectorColumnWidth(min: 220, ideal: 270, max: 480)
+                    RunSettings(page: $page, place: place).inspectorColumnWidth(min: 220, ideal: 270, max: 480)
                 }
                 .toolbar { toolbar(s) }
         }
@@ -44,8 +47,16 @@ struct ContentView: View {
         .onChange(of: s["apps"].arr.count) {          // the selected app was removed: fall back to Home
             if case .app = page, app == nil { page = .home }
         }
+        .modifier(CrewPlace(place: place, scope: $scope))
         .modifier(UsageFallbackAsk())
         .environment(\.openComponent) { id in focus = id; page = .components }
+    }
+
+    /// The page of the specialist has to be built before it can be scrolled.
+    private func reveal(_ reader: ScrollViewProxy) {
+        guard let name = store.reveal else { return }
+        store.reveal = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { withAnimation { reader.scrollTo(name, anchor: .top) } }
     }
 
     func detail(_ s: JSON, _ app: JSON?) -> some View {
@@ -74,6 +85,7 @@ struct ContentView: View {
                 .padding(.horizontal, 20).padding(.vertical, 12)
             }
             .onChange(of: store.watched) { withAnimation { reader.scrollTo("track", anchor: .top) } }
+            .onChange(of: store.reveal) { reveal(reader) }
             .id(page) }                                  // each page opens at its beginning, and one app's half-done choices never show on another's
             if let app {
                 Composer(slug: app["slug"].s, oses: app["choices"].arr.filter { $0["on"].truthy }.map { $0["family"].s }).id(app["slug"].s)
@@ -118,6 +130,17 @@ struct ContentView: View {
                 .disabled(!settingsFit)
                 .help(!settingsFit ? "Make the window wider to see Run settings beside the page" : settings ? "Hide Run settings" : "Show Run settings")
         }
+    }
+}
+
+/// Keeps the crew that the store reads at the place the page is about, and takes the Specialists page where the panel asked for it.
+private struct CrewPlace: ViewModifier {
+    @EnvironmentObject var store: Store
+    let place: Scope
+    @Binding var scope: Scope
+    func body(content: Content) -> some View {
+        content.onChange(of: place, initial: true) { store.crewScope = place }
+            .onChange(of: store.openSpecialists) { if let at = store.openSpecialists { scope = at; store.openSpecialists = nil } }
     }
 }
 
