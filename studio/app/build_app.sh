@@ -24,10 +24,11 @@ if [ "$INSTALL" = 1 ]; then
   if [ -n "$SWILCHAIN_PATH" ]; then GATE=(local "$SWILCHAIN_PATH"); else GATE=(pinned --if-new); fi
   STUDIO_STRICT= ./check.sh "${GATE[@]}" || { echo "FAIL: the tests did not pass; the installed app was left as it is"; exit 1; }
 fi
+BUILD=(); [ -z "${STUDIO_BUILD:-}" ] || BUILD=(--scratch-path "$STUDIO_BUILD")          # the folder whose SwilChain resolve.sh has just proven
 # shellcheck disable=SC2086
-swift build -c release $ARCH $RESOLVE 2>&1 | tail -3
+swift build -c release $ARCH $RESOLVE ${BUILD[@]+"${BUILD[@]}"} 2>&1 | tail -3
 # shellcheck disable=SC2086
-BIN="$(swift build -c release $ARCH $RESOLVE --show-bin-path)"
+BIN="$(swift build -c release $ARCH $RESOLVE ${BUILD[@]+"${BUILD[@]}"} --show-bin-path)"
 APP="dist/Game Studio.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"

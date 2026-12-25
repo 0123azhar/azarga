@@ -40,7 +40,7 @@ struct TrackCard: View {
     private func head(_ plan: Track.Plan, _ p: Track.Picture) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             if p.live { Chip(text: "● Live", color: Theme.good, filled: true) }
-            else { Chip(text: place != nil || store.watched[slug] != nil ? "Looking back" : plan.live ? "Live" : plan.needsOwner ? "Waits for you" : "Last work", color: place != nil || store.watched[slug] != nil ? Theme.accent : plan.needsOwner ? Theme.warn : Theme.muted) }
+            else { Chip(text: place != nil || store.watched[slug] != nil ? "Looking back" : plan.live ? "Live" : plan.needsOwner || plan.needsApproval ? "Waits for you" : "Last work", color: place != nil || store.watched[slug] != nil ? Theme.accent : plan.needsOwner || plan.needsApproval ? Theme.warn : Theme.muted) }
             Text("#\(plan.work)").foregroundStyle(Theme.muted).monospacedDigit()
             Text(plan.title).font(.headline).foregroundStyle(Theme.text).lineLimit(2).textSelection(.enabled).help(plan.title)
             Spacer(minLength: 8)
@@ -82,7 +82,7 @@ private struct CrewLine: View {
     var body: some View {
         let busy = p.live || past
         HStack(spacing: 12) {
-            Image(systemName: busy ? p.icon : plan.needsOwner ? "person.fill.checkmark" : "moon.zzz.fill").font(.title2).foregroundStyle(busy ? Theme.warn : Theme.muted)
+            Image(systemName: busy ? p.icon : plan.needsOwner || plan.needsApproval ? "person.fill.checkmark" : "moon.zzz.fill").font(.title2).foregroundStyle(busy ? Theme.warn : Theme.muted)
                 .frame(width: 44, height: 44).background(Circle().fill((busy ? Theme.warn : Theme.muted).opacity(0.13)))
                 .symbolEffect(.pulse, isActive: moves).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
@@ -97,6 +97,7 @@ private struct CrewLine: View {
         if p.live || past { return "\(p.crew) \(p.doing)" }
         let all = p.goals.count, open = p.goals.filter { $0.state == .yours }.count
         if plan.needsOwner { return open > 0 ? "Built. \(open == 1 ? "One check is" : "\(open) checks are") left for you" : "Built, and ready for you to try" }
+        if plan.needsApproval { return "Ready. It goes on when you approve" }
         if plan.done { return all > 0 && p.proven == all ? "Finished: everything you asked for is proven" : "Finished. Nobody is at work now" }
         return plan.stopped ? "Stopped before it was finished" : "Nobody is at work now"
     }

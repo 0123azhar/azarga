@@ -6,7 +6,7 @@ Usage: parallel_tests.py LOG [--scratch-path DIR] [--filter TEXT] [--jobs N]    
 `swift build --build-tests` comes first. Classes are spread by how long they took the last time, the longest first; the tests of a class that would
 hold up its part are spread one by one. Every part gets a home of its own below $GAME_STUDIO_HOME. LOG holds the output of all parts, one after the other. Prints the failed tests and one line at the end.
 """
-import json, os, re, subprocess, sys, time
+import json, os, re, subprocess, sys, tempfile, time
 
 def main():
     args = sys.argv[1:]
@@ -37,18 +37,19 @@ def main():
     parts = [[0.0, []] for _ in range(min(jobs, len(units)))]
     for seconds, unit in sorted(units, reverse=True):
         p = min(parts, key=lambda p: p[0]); p[0] += seconds; p[1].append(unit)
+    pieces = tempfile.mkdtemp()                             # each run has its own: two of them can go on at the same time
     home, began, running = os.environ.get("GAME_STUDIO_HOME"), time.time(), []
     for i, (_, units) in enumerate(parts):
         env = dict(os.environ)
         if home: env["GAME_STUDIO_HOME"] = os.path.join(home, f"part{i}"); os.makedirs(env["GAME_STUDIO_HOME"], exist_ok=True)
-        out = open(f"{log}.{i}", "w")
+        out = open(f"{pieces}/{i}", "w")
         running.append((subprocess.Popen(["xcrun", "xctest", "-XCTest", ",".join(units), os.path.join(products, bundles[0])], stdout=out, stderr=subprocess.STDOUT, env=env), out))
     codes = [p.wait() for p, _ in running]
     passed = failed = skipped = 0; bad = []; unfinished = []
     missing = {f"{c}/{t}" for c, ts in tests.items() for t in ts}
     with open(log, "a") as all_parts:
         for i, (_, out) in enumerate(running):
-            out.close(); text = open(f"{log}.{i}", errors="replace").read(); os.remove(f"{log}.{i}"); all_parts.write(text)
+            out.close(); text = open(f"{pieces}/{i}", errors="replace").read(); os.remove(f"{pieces}/{i}"); all_parts.write(text)
             done = dict((m[1] + "/" + m[2], (m[3], float(m[4]))) for m in re.finditer(r"^Test Case '-\[(\S+) (\w+)\]' (passed|failed|skipped) \(([\d.]+) seconds", text, re.M))
             took.update({t: seconds for t, (_, seconds) in done.items()})
             missing -= set(done)
@@ -57,6 +58,7 @@ def main():
             bad += re.findall(r"^.*?(\S+\.swift:\d+: (?:Fatal error|Assertion failed|Precondition failed).*)$", text, re.M)
             begun = re.findall(r"^Test Case '-\[(\S+) (\w+)\]' started", text, re.M)
             unfinished += [f"{c}/{t}" for c, t in begun if f"{c}/{t}" not in done]
+    os.rmdir(pieces)
     json.dump(took, open(times, "w"))
     for b in (bad + [f"{u} did not end" for u in unfinished] + [f"{m} did not run" for m in sorted(missing - set(unfinished))])[:18]: print("  " + b[:300])
     ok = not any(codes) and not failed and not missing and passed

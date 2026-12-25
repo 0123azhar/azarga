@@ -58,6 +58,9 @@ final class WorkbenchTests: WorkflowBase {
         let good = run("edit", stdin: "<<<<<<< \(a)\none\n=======\n1\n>>>>>>>\n<<<<<<<\ntwo\n=======\n2\n>>>>>>>\n<<<<<<< \(b)\nthree\n=======\n3\n>>>>>>>\n")
         XCTAssertEqual(good.out, "OK: edited \(a) at line 1, 2\nOK: edited \(b) at line 1\n")
         XCTAssertEqual((Files.read(a) ?? "") + (Files.read(b) ?? ""), "1\n2\n3\n")
+        let twice = run("edit", stdin: "<<<<<<< \(a)\n1\n=======\none\n>>>>>>>\n<<<<<<< \(tmp)/./a.txt\n2\n=======\ntwo\n>>>>>>>\n")
+        XCTAssertEqual(twice.code, 0, twice.out)
+        XCTAssertEqual(Files.read(a), "one\ntwo\n", "two spellings of one path are one file, and no edit undoes the other")
         for (text, says) in [("", "no blocks"), ("<<<<<<<\none\n=======\n1\n>>>>>>>\n", "names no file"), ("hello\n", "outside a block"), ("<<<<<<< \(a)\n1\n=======\n", "not closed")] {
             let r = run("edit", stdin: text)
             XCTAssertEqual(r.code, 1, text)
@@ -76,6 +79,9 @@ final class WorkbenchTests: WorkflowBase {
         XCTAssertEqual(run("audit", dir).code, 0)
         XCTAssertEqual(run("audit", dir, "--commit", "HEAD").code, 1, "as it was then")
         XCTAssertEqual(run("audit", dir, "--commit", "--upload-pack=x").code, 1)
+        XCTAssertEqual(run("audit", dir, "--commit", "nowhere").code, 1)
+        XCTAssertTrue(Sh.run(["git", "-C", dir, "branch", "side"]).ok)
+        XCTAssertTrue(run("audit", dir, "--commit", "side").out.contains("found in"), "a branch that is not checked out")
         XCTAssertEqual(run("audit", "nowhere").code, 1)
     }
 

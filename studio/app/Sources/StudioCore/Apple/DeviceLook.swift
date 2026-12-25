@@ -48,10 +48,14 @@ enum DeviceLook {
             o.set(true, to, describe(to))
         case "crashes":
             let since = Date().timeIntervalSince1970 - 14 * 86400, app = a.pos[1]
-            o.set(true, "crash reports of \(app), the last 14 days", mine.map { d in
-                let c = DeviceRun.crashOnDevice(d["udid"].s, exe: executable(app), since: since, art: NSTemporaryDirectory())
-                return "\(d["name"].s): " + (c.map { "\($0["signature"].s)  \($0["path"].s)" } ?? "none")
-            })
+            var ok = true
+            let id = try bundle(app), rows = mine.map { d -> String in
+                let udid = d["udid"].s, exe = executable(app) ?? DeviceData.program(udid, id)
+                guard let exe else { ok = false; return "\(d["name"].s): nobody can tell: \(id) is not installed there, or the device is locked" }
+                guard let all = DeviceRun.crashes(udid, exe: exe, since: since) else { ok = false; return "\(d["name"].s): nobody can tell: its crash reports cannot be read. Is it unlocked and connected?" }
+                return "\(d["name"].s): " + (all.first.map { DeviceRun.fetch($0, udid, NSTemporaryDirectory()) }.map { "\($0["signature"].s)  \($0["path"].s)" } ?? "none")
+            }
+            o.set(ok, "crash reports of \(app), the last 14 days", rows)
         default: throw StudioError.value("device takes files, fetch or crashes; alone it says how the devices stand")
         }
     }
@@ -76,12 +80,13 @@ enum DeviceLook {
         guard app.contains(".") else { throw StudioError.value("no app \(app) in the studio; a bundle identifier works, too") }
         return app
     }
-    private static func executable(_ app: String) -> String {
+    /// Crash reports are named after the program, which the last build of an app of the studio knows.
+    private static func executable(_ app: String) -> String? {
         for platform in ["ios-device", "ios-sim"] {
             let name = DeviceRun.plistValue(Files.join(Apple.appPath(app, platform), "Info.plist"), "CFBundleExecutable")
             if !name.isEmpty { return name }
         }
-        return app
+        return nil
     }
 
     // MARK: What is in a file
@@ -93,12 +98,27 @@ enum DeviceLook {
         if ["m4a", "caf", "wav", "aiff", "aif", "mp3", "aac"].contains(type) { return [sound(path)] }
         if type == "plist", let all = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] {
             return all.sorted { $0.key < $1.key }.map { k, v in
-                "\(k) = " + DB.redact((v as? Data).map { String(data: $0, encoding: .utf8) ?? "\($0.count) bytes" } ?? "\(v)").split(whereSeparator: \.isWhitespace).joined(separator: " ").cut(400)
+                let safe = DB.redact(json(v), key: k)                        // by the names, too: a password looks like any other word
+                return "\(k) = " + (safe.str ?? safe.dump()).split(whereSeparator: \.isWhitespace).joined(separator: " ").cut(400)
             }
         }
         if let rep = NSBitmapImageRep(data: data) { return ["picture, \(rep.pixelsWide)x\(rep.pixelsHigh)"] }
-        guard let text = String(data: data.prefix(4000), encoding: .utf8), !text.contains("\0") else { return ["\(data.count) bytes, no text"] }
+        if data.count < 1_000_000, let all = String(data: data, encoding: .utf8).flatMap({ JSON.parse($0) }), !all.obj.isEmpty || !all.arr.isEmpty {
+            return ["\(data.count) bytes of JSON", DB.redact(all).dump().cut(2000)]
+        }
+        // The cut can fall into a character of several bytes.
+        guard let text = (0...3).lazy.compactMap({ String(data: data.prefix(4000).dropLast(data.count > 4000 ? $0 : 0), encoding: .utf8) }).first, !text.contains("\0") else { return ["\(data.count) bytes, no text"] }
         return ["\(data.count) bytes"] + DB.redact(text).lines.prefix(12).map { $0.cut(300) }
+    }
+
+    private static func json(_ v: Any) -> JSON {
+        switch v {
+        case let d as Data: return String(data: d, encoding: .utf8).map { JSON.parse($0) ?? .string($0) } ?? .string("\(d.count) bytes")
+        case let d as [String: Any]: return .object(d.mapValues(json))
+        case let a as [Any]: return .array(a.map(json))
+        case let n as NSNumber: return CFGetTypeID(n) == CFBooleanGetTypeID() ? .bool(n.boolValue) : CFNumberIsFloatType(n) ? .double(n.doubleValue) : .int(n.intValue)
+        default: return .string("\(v)")
+        }
     }
 
     /// "7.0 s, loudest -12 dB": a take that nobody hears has a length, too.

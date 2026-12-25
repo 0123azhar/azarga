@@ -22,6 +22,15 @@ final class DeviceLookTests: WorkflowBase {
             asked.append(args)
             func after(_ k: String) -> String { args.firstIndex(of: k).map { args[$0 + 1] } ?? "" }
             guard after("--device") == "id-Phone" else { return (1, "ERROR: locked") }
+            if args.starts(with: ["info", "apps"]) {
+                try? Files.write(after("--json-output"), (["result": ["apps": [["bundleIdentifier": "com.example.shop", "url": "file:///private/var/containers/Bundle/Application/1/Shop.app/"]]]] as JSON).dump())
+                return (0, "")
+            }
+            if args.contains("systemCrashLogs"), args.starts(with: ["info", "files"]) {
+                let files: [JSON] = ["Shop-2026-01-01-000000.ips", "Other-2026-01-01-000000.ips"].map { ["name": J($0), "relativePath": J($0), "metadata": ["lastModDate": J(ISO8601DateFormatter().string(from: Date()))]] }
+                try? Files.write(after("--json-output"), (["result": ["files": .array(files)]] as JSON).dump())
+                return (0, "")
+            }
             if args.starts(with: ["info", "files"]) {
                 let files: [JSON] = [("Library/Sounds/old.m4a", 10, "01"), ("Library/Sounds/new.m4a", 28, "02"), ("Library/Caches/x", 5, "03")].map {
                     ["relativePath": J($0.0), "metadata": ["size": .int($0.1), "lastModDate": J("2026-01-\($0.2)T00:00:00.000Z")], "resources": [:]]
@@ -73,10 +82,31 @@ final class DeviceLookTests: WorkflowBase {
         XCTAssertEqual(run("fetch", "com.example.app", "Library/gone", "--device", "Phone", "--save", tmp).code, 1)
     }
 
+    /// A crash report has the name of the program, not of the bundle; and "none" is only for who could look.
+    func testCrashReports() {
+        let phone = run("crashes", "com.example.shop", "--device", "Phone"), all = run("crashes", "com.example.shop")
+        XCTAssertEqual(phone.code, 0, phone.out)
+        XCTAssertTrue(phone.out.contains("Phone: crash report Shop-2026"), phone.out)
+        XCTAssertEqual(all.code, 1, all.out)
+        XCTAssertTrue(all.out.contains("Pad: nobody can tell"), all.out)
+    }
+
+    func testASecretIsHiddenByItsName() throws {
+        let plist = Files.join(tmp, "s.plist"), text = Files.join(tmp, "s.json"), cut = Files.join(tmp, "s.txt")
+        (["password": "hunter2", "account": ["refreshToken": "8f3c11", "name": "Ann"], "box": Data("{\"apiKey\": \"zz9\"}".utf8), "on": true, "volume": 0.5] as NSDictionary).write(toFile: plist, atomically: true)
+        let said = DeviceLook.describe(plist).joined(separator: "\n")
+        for secret in ["hunter2", "8f3c11", "zz9"] { XCTAssertFalse(said.contains(secret), said) }
+        for kept in ["Ann", "on = true", "volume = 0.5"] { XCTAssertTrue(said.contains(kept), said) }
+        try Files.write(text, "{\"password\": \"hunter2\", \"n\": 1}")
+        XCTAssertFalse(DeviceLook.describe(text).joined().contains("hunter2"))
+        try Files.write(cut, String(repeating: "a", count: 3999) + "ü and more")
+        XCTAssertEqual(DeviceLook.describe(cut).first, "4010 bytes", "the cut falls into a letter")
+    }
+
     func testOtherFiles() throws {
         let plist = Files.join(tmp, "a.plist"), text = Files.join(tmp, "a.json")
         (["alarms": Data("[{\"on\": true}]".utf8), "count": 2] as NSDictionary).write(toFile: plist, atomically: true)
-        XCTAssertEqual(DeviceLook.describe(plist), ["alarms = [{\"on\": true}]", "count = 2"])
+        XCTAssertEqual(DeviceLook.describe(plist), ["alarms = [{\"on\":true}]", "count = 2"])
         try Files.write(text, "{\n}")
         XCTAssertEqual(DeviceLook.describe(text), ["3 bytes", "{", "}"])
     }

@@ -111,19 +111,19 @@ enum Workbench {
 
     /// Blocks for several files: all of them fit, or none is changed.
     static func edits(_ text: String, from cwd: String = FileManager.default.currentDirectoryPath) throws -> String {
-        var order: [String] = [], per: [String: String] = [:], now = "", inside = false
+        var order: [(name: String, full: String)] = [], per: [String: String] = [:], now = "", inside = false       // by the full path: one file can be named in two ways
         for l in text.components(separatedBy: "\n") {
             if !inside, l.hasPrefix("<<<<<<<") {
                 let named = String(l.dropFirst(7)).trimmed
-                if !named.isEmpty { now = named }
+                if !named.isEmpty { now = Files.resolve(named.hasPrefix("/") ? named : Files.join(cwd, named)) }
                 guard !now.isEmpty else { throw StudioError.value("the first block names no file: <<<<<<< path/to/file, or studio edit FILE") }
-                if per[now] == nil { order.append(now) }
+                if per[now] == nil { order.append((named, now)) }
                 inside = true
             } else if inside, l.hasPrefix(">>>>>>>") { inside = false; per[now, default: ""] += l + "\n"; continue }
             if inside { per[now, default: ""] += l + "\n" } else if !l.trimmed.isEmpty { throw StudioError.value("text outside a block: \(l.cut(80))") }
         }
         guard !order.isEmpty else { _ = try blocks(text); return "" }
-        let kept = try order.map { f in (f, try changed(f, per[f]!, from: cwd)) }          // every file is judged before the first is written
+        let kept = try order.map { f in (f.name, try changed(f.full, per[f.full]!, from: cwd)) }          // every file is judged before the first is written
         for (_, c) in kept { try Files.write(c.full, c.text) }
         return kept.map { "OK: edited \($0.0) at line \($0.1.places)" }.joined(separator: "\n")
     }
@@ -168,7 +168,10 @@ enum Workbench {
         defer { try? FileManager.default.removeItem(atPath: copy) }
         if let commit {
             guard Rx(#"^[\w./~^-]+$"#).test(commit), !commit.hasPrefix("-") else { throw StudioError.value("\(commit) is not a commit") }
-            let r = Sh.run(["git", "clone", "-q", "--shared", "--no-checkout", dir, copy], timeout: 120), c = r.ok ? Sh.run(["git", "-C", copy, "checkout", "-q", "--detach", commit], timeout: 120) : r
+            // Asked where the names of branches mean what the caller means: a clone has others.
+            let sha = Sh.run(["git", "-C", dir, "rev-parse", "--verify", "-q", "\(commit)^{commit}"], timeout: 30).out.trimmed
+            guard !sha.isEmpty else { throw StudioError.value("\(what) has no commit \(commit)") }
+            let r = Sh.run(["git", "clone", "-q", "--shared", "--no-checkout", dir, copy], timeout: 120), c = r.ok ? Sh.run(["git", "-C", copy, "checkout", "-q", "--detach", sha], timeout: 120) : r
             guard c.ok else { throw StudioError.value("cannot look at \(commit): \(c.text.trimmed.tail(200))") }
             dir = copy
         }

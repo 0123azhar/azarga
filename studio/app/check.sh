@@ -5,7 +5,7 @@ FILE="${2:-}"; case "$FILE" in ""|/*) ;; *) FILE="$PWD/$FILE" ;; esac      # wha
 cd "$(dirname "$0")"
 REPO="$(cd ../.. && pwd)"
 MODE="${1:-}"
-LOG="${TMPDIR:-/tmp}/gs-check-$MODE.log"; : > "$LOG"   # one log per mode, overwritten each run
+LOG="${TMPDIR:-/tmp}/gs-check-$MODE$([ -f "$REPO/.git" ] && echo "-$(basename "$REPO")").log"; : > "$LOG"   # one log per mode and worktree, overwritten each run
 HOME_DIR="$(mktemp -d)"; trap 'rm -rf "$HOME_DIR"' EXIT
 fail() { [ -s "$LOG" ] && { grep -E "error:|failed|Fatal|FAIL" "$LOG" | tail -15 || true; }; echo "FAIL: $1 (log: $LOG)"; exit 1; }
 tests() { grep -E "Executed [0-9]+ tests" "$LOG" | tail -1 | sed 's/^[[:space:]]*//'; }
@@ -54,7 +54,7 @@ case "$MODE" in
     [ -n "$SW" ] && [ -f "$SW/Package.swift" ] || fail "no SwilChain checkout at ${SW:-../swilchain-public or ../swilchain} (clone github.com/0123azhar/swilchain-public beside the repo)"
     SW="$(cd "$SW" && pwd)"
     # The flags of SwilChain's own check, so that neither compiles the other's build again.
-    (cd "$SW" && swift test -Xswiftc -warnings-as-errors) > "$LOG" 2>&1 || fail "SwilChain tests in $SW"
+    (cd "$SW" && swift test ${STUDIO_STRICT:+-Xswiftc -warnings-as-errors}) > "$LOG" 2>&1 || fail "SwilChain tests in $SW"
     echo "$(basename "$SW") ($(git -C "$SW" rev-parse --short HEAD)$([ -n "$(git -C "$SW" status --porcelain)" ] && echo ' + uncommitted changes')): $(tests)"
     SWILCHAIN_PATH="$SW" GAME_STUDIO_HOME="$HOME_DIR/gshome" suite || { resolved_unchanged "local test"; fail "Studio tests against $SW"; }
     resolved_unchanged "local test"

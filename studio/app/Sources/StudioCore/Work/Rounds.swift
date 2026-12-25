@@ -145,6 +145,7 @@ extension Track.Plan {
                     c.total = max(most[c.station] ?? 0, (c.passed ?? 0) + c.failed)
                     most[c.station] = c.total
                     if let bad = all.last(where: { !$0.ok }) ?? probes.last { c.why = Track.why(bad.told) }
+                    if c.state == .good, i == out[r].cells.count - 1, !probes.isEmpty || places.values.contains(where: { !$0.ok }) { c.state = .bad }       // red also before a repair begins
                 case .you:
                     if let say = mine.last(where: { $0.station == .you }) { c.told = say.told; if !say.ok { (c.state, c.why) = (.bad, say.told) } }
                 case .proof:
@@ -195,7 +196,8 @@ extension Track.Plan {
         if needsOwner {
             if last.station == .proof { r.cells.removeLast() }
             if r.cells.last?.station != .you { r.cells.append(Track.Cell(station: .you, from: to, to: nil, state: .waits, seconds: 0)) } else { r.cells[r.cells.count - 1].state = .waits }
-        } else if stopped { r.cells[r.cells.count - 1].state = .bad }
+        } else if needsApproval { r.cells[r.cells.count - 1].state = .waits }
+        else if stopped { r.cells[r.cells.count - 1].state = .bad }
         else if !done, last.station == .proof { r.cells[r.cells.count - 1].state = .waits }
         out[out.count - 1] = r
         return out

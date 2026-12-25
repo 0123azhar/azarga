@@ -46,7 +46,7 @@ enum DeviceData {
     }
 
     // -------------------------------------------------- what is on the device
-    private static func json(_ args: [String]) -> JSON? {
+    static func json(_ args: [String]) -> JSON? {
         let out = Files.join(NSTemporaryDirectory(), "devicectl-\(randomHex(6)).json")
         defer { try? FileManager.default.removeItem(atPath: out) }
         guard ctl(args + ["--json-output", out]).0 == 0 else { return nil }
@@ -58,6 +58,11 @@ enum DeviceData {
     private static func find(_ udid: String, _ bundle: String) -> (there: Bool, readable: Bool, url: String)? {
         guard let apps = json(["info", "apps", "--device", udid, "--bundle-id", bundle, "--include-all-apps"])?["apps"].arr else { return nil }
         return (!apps.isEmpty, apps.first?["containerAccessible"] != .bool(false), apps.first?["url"].s ?? "")
+    }
+
+    /// The name of an installed app's program: "Shop" of ".../Shop.app". nil: it is not there, or nobody can tell.
+    static func program(_ udid: String, _ bundle: String) -> String? {
+        find(udid, bundle).flatMap { a in URL(string: a.url).map { $0.deletingPathExtension().lastPathComponent } }.flatMap { $0.isEmpty ? nil : $0 }
     }
 
     /// End the app, so that nothing changes its files and all it knows is in them. Whether it has ended.

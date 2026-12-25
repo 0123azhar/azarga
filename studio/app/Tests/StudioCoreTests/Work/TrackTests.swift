@@ -91,7 +91,31 @@ final class TrackTests: WorkflowBase {
         XCTAssertEqual(Track.events("", written: written).count, 0)
     }
 
+    /// Built on Monday, answered on Thursday at a later hour: the clock alone knows nothing of the days between.
+    func testTheDaysAreThoseOfTheSteps() {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC")!
+        let monday = utc.startOfDay(for: Date(timeIntervalSince1970: 1_800_000_000)).timeIntervalSince1970, thursday = monday + 3 * 86_400
+        let steps = [monday + 9 * 3600...monday + 9.5 * 3600, thursday + 10 * 3600...thursday + 10.2 * 3600]
+        let ts = Track.events("[09:00:10] 💬 a\n[09:20:00] 💬 b\n[10:05:00] 💬 c\n[10:40:00] 💬 the owner says yes", written: thursday + 10 * 3600 + 2400, steps: steps, calendar: utc).map(\.ts)
+        XCTAssertEqual(ts, [monday + 32_410, monday + 33_600, thursday + 36_300, thursday + 38_400])
+    }
+    func testWhatOtherAgentsWrite() {
+        let all = Track.events("""
+        [09:00:01] 💭 I think that the door is stuck
+        [09:00:02] ✏️ App/Shop.swift, App/Door.swift
+        [09:00:03] 🔧 $ /bin/zsh -lc "ls App"
+        [09:00:04] 🔎 door hinges
+        [09:00:05] 🔎 audit: AC3 can only be confirmed by a person
+        """, written: 1_800_000_000)
+        XCTAssertEqual(all.map(\.text), ["changes Shop.swift", "changes Door.swift", "runs ls App", "looks something up door hinges", "criterion 3 can only be confirmed by a person"])
+        XCTAssertEqual(all.map(\.kind), [.change, .change, .look, .read, .review])
+        XCTAssertEqual(all.map(\.file).prefix(2), ["App/Shop.swift", "App/Door.swift"])
+        XCTAssertEqual(Set(all.map(\.id)).count, all.count, "two files of one line are two rows of the list")
+    }
+
     func testThePiecesOfADiff() {
+        XCTAssertEqual(Track.hunks("diff --git a/My App/A.swift b/My App/A.swift\n--- a/My App/A.swift\t\n+++ b/My App/A.swift\t\n@@ -1 +1 @@\n+x\n").keys.sorted(), ["My App/A.swift"], "git ends such a path with a tab")
         let h = Track.hunks("diff --git a/A.swift b/A.swift\n--- a/A.swift\n+++ b/A.swift\n@@ -1,2 +1,2 @@\n x\n-old\n+new\n@@ -9 +9 @@\n+++ b/no file\ndiff --git a/B b/B\nBinary files differ\n")
         XCTAssertEqual(h.keys.sorted(), ["A.swift"])
         XCTAssertEqual(h["A.swift"]!.map { $0.map { "\($0.mark)\($0.text)" } }, [[" x", "-old", "+new"], ["+++ b/no file"]], "a line that begins with ++ is code")
@@ -188,6 +212,12 @@ final class TrackTests: WorkflowBase {
         XCTAssertEqual(all[2][.proof]?.goals, [false])
         XCTAssertEqual(plan.stations, [.build, .test, .review, .device, .proof])
     }
+    func testRedBeforeAnybodyRepairs() throws {
+        let id = try Projects.enqueue(slug, "feature", "Stuck"), t = Double(Int(Date().timeIntervalSince1970) - 1000)
+        for (node, from, to) in [("build", 0.0, 100.0), ("verify", 100, 120)] { Spans.close(Spans.open("step", node, work: id, project: slug, started: t + from), ok: true, ended: t + to) }
+        _ = try DB.x("INSERT INTO evidence(ts, project, work_id, kind, check_name, target, result, summary) VALUES(?,?,?,'mac','test','macOS','fail','8 passed, 1 failed, 0 skipped; testTheDoorOpens(): stuck')", t + 110, slug, id)
+        XCTAssertEqual(try Track.plan(id).at(.infinity).rounds.map { $0.cells.map(\.state) }, [[.good, .bad]])
+    }
     /// The app ran on the device and found by itself that something is wrong.
     func testAProbeThatFailsOnTheDevice() throws {
         let (plan, t) = try rounds()
@@ -206,6 +236,38 @@ final class TrackTests: WorkflowBase {
         XCTAssertEqual(mid[1].cause, "1 test fails: “the door opens”")
         XCTAssertEqual(plan.at(t - 5).rounds, [])
         XCTAssertEqual(plan.at(t + 105).goals.map(\.state), [.open])
+    }
+
+    /// A long step that writes nothing is work, and a night in which a cut-off step stood open is not.
+    func testASilentStepIsWork() throws {
+        let id = try Projects.enqueue(slug, "feature", "Quiet"), t = Double(Int(Date().timeIntervalSince1970)) - 90_000
+        for (node, from, to) in [("build", 0.0, 2400.0), ("verify", 2400, 2460), ("qa", 2460, 60_000)] { Spans.close(Spans.open("step", node, work: id, project: slug, started: t + from), ok: true, ended: t + to) }
+        let plan = try Track.plan(id)
+        XCTAssertEqual(plan.shifts.first, t...t + 2460)
+        XCTAssertEqual(plan.shifts.count, 2)
+        XCTAssertEqual(plan.pieces.first?.node, "build")
+    }
+
+    /// Without a scheduler nobody works, whatever the row says. With one, new files count before they are committed.
+    func testOnlyARunningStudioIsLive() throws {
+        let (id, _) = try item()
+        _ = try DB.x("UPDATE work SET state='running' WHERE id=?", id)
+        XCTAssertFalse(try Track.plan(id).live)
+        let before = Track.mark(id), fd = open(Scheduler.lockPath(), O_RDWR | O_CREAT, 0o600)
+        defer { close(fd) }
+        XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+        XCTAssertNotEqual(Track.mark(id), before, "the page notices it")
+        try Files.write(Files.join(p["workdir"].s, "New.swift"), "let a = 1\nlet b = 2\n")
+        let now = try Track.plan(id).at(.infinity)
+        XCTAssertTrue(now.live)
+        XCTAssertEqual(now.files.first { $0.name == "New.swift" }?.added, 2)
+    }
+    func testAnApprovalWaitsForTheOwner() throws {
+        let (plan, _) = try rounds()
+        _ = try DB.x("UPDATE work SET state='waiting_approval' WHERE id=?", plan.work)
+        let waits = try Track.plan(plan.work)
+        XCTAssertTrue(waits.needsApproval)
+        XCTAssertEqual(waits.at(.infinity).rounds.last?.cells.last?.state, .waits)
     }
 
     func testTheItemToWatch() throws {

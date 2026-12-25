@@ -148,7 +148,7 @@ private struct StationCell: View {
         case .review: return works ? "reading" : bad ? "sent back" : "passes"
         case .you: return cell.state == .waits ? "your turn" : bad ? "still fails" : "you said yes"
         case .proof: return cell.goals.isEmpty ? (bad ? "not yet" : "proven") : "\(cell.goals.filter { $0 }.count) of \(cell.goals.count)"
-        case .release: return works ? "publishing" : bad ? "not out" : "ready"
+        case .release: return cell.state == .waits ? "your approval" : works ? "publishing" : bad ? "not out" : "ready"
         }
     }
     static func time(_ s: Double) -> String { s < 1 ? " " : s < 60 ? "\(Int(s)) s" : s < 3600 ? "\(Int(s / 60)) min \(Int(s) % 60) s" : "\(Int(s / 3600)) h \(Int(s / 60) % 60) min" }

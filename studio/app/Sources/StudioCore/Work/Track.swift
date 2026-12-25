@@ -81,12 +81,17 @@ public enum Track {
             case "ui_launch": return e(.look, "opens the app \(places[arg] ?? "")".trimmed)
             case "ui_tap", "ui_type", "ui_key", "ui_scroll", "ui_steps", "ui_swipe": return e(.look, "tries the app by hand")
             case "ui_view", "ui_screenshot", "app_ui": return e(.look, "looks at the screen")
-            case "term_run", "Bash", "shell", "exec_command": return e(.look, arg.isEmpty ? "runs a command" : "runs \(arg.cut(80))")
+            case "term_run", "Bash", "shell", "exec_command", "$":
+                let command = Rx(#"^/bin/\w+ -l?c ["']?(.*?)["']?$"#).first(arg)?[1] ?? arg                   // Codex names the shell, too
+                return e(.look, command.isEmpty ? "runs a command" : "runs \(command.cut(80))")
             case "WebSearch", "WebFetch", "web_search", "web_fetch": return e(.read, "looks something up \(arg.cut(60))".trimmed)
             case "StructuredOutput", "ui_quit", "apple_test", "apple_build", "TodoWrite", "": return nil                      // the bench reports its runs itself
             default: return e(.look, "uses \(tool.replacingOccurrences(of: "_", with: " "))\(arg.isEmpty ? "" : " " + arg.cut(60))")
             }
         }
+        if let r = rest("✏️") { return e(.change, "changes \((r as NSString).lastPathComponent)", r) }              // Codex, for each file: `events` splits them
+        if line.hasPrefix("💭") { return nil }                                                                   // what an agent thinks is not what it does
+        if let r = rest("🔎") { return r.hasPrefix("audit:") ? e(.review, plain(String(r.dropFirst(6)))) : e(.read, "looks something up \(r.cut(60))") }
         if let r = rest("💬") { return r.isEmpty ? nil : e(.say, r) }
         if let r = rest("🛠") {
             if r.hasPrefix("⚠︎") {                                           // the compiler's words, without the folders; its drawing of the place says nothing here
@@ -134,19 +139,49 @@ public enum Track {
         return line.trimmed.isEmpty ? nil : e(.note, line)
     }
 
-    /// The log's lines carry the time of day only. The file was last written with its last line, so the days are counted back from there.
-    static func events(_ log: String, written: Double, calendar: Calendar = .current) -> [Event] {
-        let rx = Rx(#"^\[(\d\d):(\d\d):(\d\d)\] (.*)$"#)
-        var day = calendar.startOfDay(for: Date(timeIntervalSince1970: written)), later = 86_400, out: [Event] = []
-        let lines = log.lines
-        for (i, l) in lines.enumerated().reversed() {
-            guard let m = rx.first(l), let h = Int(m[1]), let min = Int(m[2]), let s = Int(m[3]) else { continue }
-            let clock = h * 3600 + min * 60 + s
-            if clock > later + 5 { day = calendar.date(byAdding: .day, value: -1, to: day) ?? day }             // a few seconds back is two writers, not a night
-            later = clock
-            if let e = event(m[4], i, (calendar.date(bySettingHour: h, minute: min, second: s, of: day) ?? day).timeIntervalSince1970) { out.append(e) }
+    /// The log's lines carry the time of day only. Their days are those of the recorded steps, so that as many lines as possible stand in one. Without
+    /// steps they are counted back from the last line, with which the file was `written`.
+    static func events(_ log: String, written: Double, steps: [ClosedRange<Double>] = [], calendar: Calendar = .current) -> [Event] {
+        let rx = Rx(#"^\[(\d\d):(\d\d):(\d\d)\] (.*)$"#), start = { (t: Double) in calendar.startOfDay(for: Date(timeIntervalSince1970: t)) }
+        let lines = log.lines.enumerated().compactMap { i, l -> (id: Int, clock: Int, text: String)? in
+            guard let m = rx.first(l), let h = Int(m[1]), let min = Int(m[2]), let s = Int(m[3]), h < 24, min < 60, s < 60 else { return nil }
+            return (i, h * 3600 + min * 60 + s, m[4])
         }
-        return out.reversed()
+        func at(_ day: Date, _ clock: Int) -> Double { (calendar.date(bySettingHour: clock / 3600, minute: clock / 60 % 60, second: clock % 60, of: day) ?? day).timeIntervalSince1970 }
+        let days = Set(steps.flatMap { [start($0.lowerBound), start($0.upperBound)] } + [start(written)]).sorted().suffix(30).map { $0 }
+        var place = [Date](repeating: start(written), count: lines.count)
+        if days.count < 2 {
+            var later = 86_400
+            for k in lines.indices.reversed() {
+                if k + 1 < lines.count { place[k] = place[k + 1] }
+                if lines[k].clock > later + 5 { place[k] = calendar.date(byAdding: .day, value: -1, to: place[k]) ?? place[k] }             // a few seconds back is two writers, not a night
+                later = lines[k].clock
+            }
+        } else {
+            // The cheapest way through the days, line by line: outside of every step costs 1, a clock that goes back within a day costs 10.
+            let busy = days.map { d -> [ClosedRange<Int>] in
+                let from = d.timeIntervalSince1970
+                return steps.compactMap { s in s.upperBound < from || s.lowerBound >= from + 86_400 ? nil : Int(max(0, s.lowerBound - from)) - 60...Int(min(86_400, s.upperBound - from)) + 60 }
+            }
+            var cost = [Int](repeating: 0, count: days.count), came: [[Int]] = []
+            for (k, l) in lines.enumerated() {
+                var next = cost, from = [Int](repeating: 0, count: days.count), least = Int.max, which = 0
+                for d in days.indices {
+                    let stay = cost[d] + (k > 0 && l.clock < lines[k - 1].clock - 5 ? 10 : 0)
+                    (next[d], from[d]) = least < stay ? (least, which) : (stay, d)
+                    if !busy[d].contains(where: { $0.contains(l.clock) }) { next[d] += 1 }
+                    if cost[d] <= least { (least, which) = (cost[d], d) }
+                }
+                cost = next; came.append(from)
+            }
+            var d = days.indices.last { cost[$0] == cost.min() } ?? days.count - 1
+            for k in lines.indices.reversed() { place[k] = days[d]; d = came[k][d] }
+        }
+        return lines.indices.flatMap { k -> [Event] in
+            let l = lines[k], ts = at(place[k], l.clock)
+            if l.text.hasPrefix("✏️") { return l.text.dropFirst("✏️".count).components(separatedBy: ", ").enumerated().compactMap { n, f in event("✏️ " + f.trimmed, l.id * 100 + min(n, 99), ts) } }
+            return event(l.text, l.id * 100, ts).map { [$0] } ?? []
+        }
     }
 
     /// What follows each other and says the same is one line: six files read, one file changed four times, a test run that counts up.
@@ -197,7 +232,7 @@ public enum Track {
         func close() { if now.contains(where: { $0.mark != " " }) { out[file, default: []].append(Array(now.prefix(60))) }; now = [] }
         for l in diff.lines {
             if l.hasPrefix("diff --git ") { close(); inside = false; file = "" }
-            else if !inside, l.hasPrefix("+++ b/") { file = String(l.dropFirst(6)) }
+            else if !inside, l.hasPrefix("+++ b/") { file = String(l.dropFirst(6)); if file.hasSuffix("\t") { file.removeLast() } }       // git ends a path with a space in it so
             else if l.hasPrefix("@@") { close(); inside = !file.isEmpty }
             else if inside, let m = l.first, "+- ".contains(m) { now.append(CodeLine(mark: m, text: String(l.dropFirst()).replacingOccurrences(of: "\t", with: "    ").cut(200))) }
         }
@@ -235,7 +270,7 @@ public enum Track {
     // MARK: A work item
 
     public struct Plan: Sendable {
-        public let work: Int, title: String, kind: String, live: Bool, needsOwner: Bool, done: Bool, stopped: Bool
+        public let work: Int, title: String, kind: String, live: Bool, needsOwner: Bool, needsApproval: Bool, done: Bool, stopped: Bool
         public let from: Double, to: Double
         let events: [Event], goals: [Goal], needs: Set<String>, stages: [Stage], checks: [Check], commits: [Commit], shots: [(ts: Double, path: String)]
         /// Work without a break of more than ten minutes: a time-lapse does not show a night.
@@ -248,19 +283,20 @@ public enum Track {
         return try DB.one("SELECT work_id FROM steps WHERE project=? AND work_id IS NOT NULL ORDER BY id DESC LIMIT 1", project)?["work_id"].int
     }
 
+    /// A studio that was ended in the middle leaves its item "running" until the next start.
+    private static func live(_ w: JSON) -> Bool { w["state"].s == "running" && Scheduler.isRunning() }
+
     /// Changes when there is something new to see, and costs no more than two looks at files and one at the database.
     public static func mark(_ id: Int) -> String {
         let log = (try? FileManager.default.attributesOfItem(atPath: Activity.path(id))) ?? [:]
         let row = ((try? DB.one("SELECT state, stage, updated, (SELECT MAX(id) FROM evidence WHERE work_id=work.id) AS e FROM work WHERE id=?", id)) ?? nil) ?? [:]
-        return "\(id) \(log[.size] ?? 0) \(row["state"].s) \(row["stage"].s) \(row["updated"].dbl) \(row["e"].int)"
+        return "\(id) \(log[.size] ?? 0) \(row["state"].s) \(live(row)) \(row["stage"].s) \(row["updated"].dbl) \(row["e"].int)"
     }
 
     public static func plan(_ id: Int) throws -> Plan {
         guard let w = try DB.work(id), let p = try DB.project(w["project"].s) else { throw StudioError.value("no work #\(id)") }
-        let live = w["state"].s == "running", done = w["state"].s == "done", now = Date().timeIntervalSince1970
+        let live = live(w), done = w["state"].s == "done", now = Date().timeIntervalSince1970
         let written = ((try? FileManager.default.attributesOfItem(atPath: Activity.path(id)))?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? now
-        let events = Track.events(Activity.tail(id, maxBytes: 400_000), written: written)
-
         var stages = try DB.q("SELECT name, started, ended FROM spans WHERE work_id=? AND kind='step' ORDER BY started", id).map {
             Stage(node: $0["name"].s, from: $0["started"].dbl, to: $0["ended"].optDbl)
         }
@@ -275,6 +311,12 @@ public enum Track {
             (out.model, out.told, out.why) = (step["model"].s, plain(told) + (whole ? "" : "…"), ["qa", "audit"].contains(s.node) ? why(s.node, report, step["summary"].s) : "")
             if s.node == "audit" { out.proven = report["items"].arr.map { $0["proven"].truthy } }
             return out
+        }
+        // Agents of a command line name files by their full path.
+        let dir = p["workdir"].s, events = Track.events(Activity.tail(id, maxBytes: 400_000), written: written, steps: stages.map { $0.from...max($0.from, $0.to ?? now) }).map { e -> Event in
+            var e = e
+            if e.file.hasPrefix(dir + "/") { e.file = String(e.file.dropFirst(dir.count + 1)) }
+            return e
         }
         let checks = try DB.q("SELECT ts, kind, check_name, target, result, summary FROM evidence WHERE work_id=? ORDER BY ts, id", id).compactMap { e -> Check? in
             let kind = e["kind"].s, name = e["check_name"].s, told = e["summary"].s
@@ -294,14 +336,21 @@ public enum Track {
             return Goal(id: i["id"].s, text: i["criterion"].s.trimmed, state: state, by: state == .proven ? by(i["needs"].strings, told) : state == .failed ? i["failed"].s.cut(200) : "", at: at)
         }
 
-        let s = JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", id)?["state"].s) ?? [:], dir = p["workdir"].s
+        let s = JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", id)?["state"].s) ?? [:]
         var commits: [Commit] = s["base"].s.isEmpty ? [] : Track.commits(dir, "\(s["base"].s)..\(live ? "HEAD" : firstNonEmpty(s["tip"].s, s["candidate_sha"].s, "HEAD"))")
         if live {
             let open = Sh.run(["git", "-C", dir, "-c", "core.quotepath=off", "diff", "HEAD", "-U1", "--no-color"], timeout: 20)
-            if open.ok, !open.out.isEmpty {
+            let new = Sh.run(["git", "-C", dir, "-c", "core.quotepath=off", "ls-files", "--others", "--exclude-standard"], timeout: 20)
+            let added = !new.ok ? [] : new.out.lines.filter { !$0.isEmpty }.prefix(40).compactMap { f -> (String, [CodeLine])? in
+                let full = Files.join(dir, f)
+                guard Files.size(full) < 200_000, let text = Files.read(full), !text.contains("\0") else { return nil }
+                return (f, (text.hasSuffix("\n") ? text.lines.dropLast() : text.lines[...]).map { CodeLine(mark: "+", text: $0.replacingOccurrences(of: "\t", with: "    ").cut(200)) })
+            }
+            if (open.ok && !open.out.isEmpty) || !added.isEmpty {
                 var c = Commit(ts: .infinity, sha: "", title: "being written")
                 c.files = counts(Sh.run(["git", "-C", dir, "-c", "core.quotepath=off", "diff", "HEAD", "--numstat"], timeout: 20).out)
                 c.hunks = hunks(open.out.cut(400_000))
+                for (f, code) in added { c.files[f] = (code.count, 0); c.hunks[f] = [Array(code.prefix(60))] }          // git shows no difference for a file it does not know yet
                 commits.append(c)
             }
         }
@@ -312,10 +361,12 @@ public enum Track {
         }.sorted { $0.ts < $1.ts }
 
         let times = (events.map(\.ts) + stages.map(\.from) + stages.compactMap(\.to) + (live ? [now] : [])).sorted(), from = times.first ?? w["created"].dbl
-        let shifts = times.reduce(into: [ClosedRange<Double>]()) { all, t in
-            if let last = all.last, t - last.upperBound < 600 { all[all.count - 1] = last.lowerBound...t } else { all.append(t...t) }
+        // A step can be silent for longer than that. One of many hours was cut off, and its end is the next start of the studio.
+        let whole = stages.map { $0.from...max($0.from, $0.to ?? now) }.filter { $0.upperBound - $0.lowerBound < 4 * 3600 }
+        let shifts = (times.map { $0...$0 } + whole).sorted { $0.lowerBound < $1.lowerBound }.reduce(into: [ClosedRange<Double>]()) { all, r in
+            if let last = all.last, r.lowerBound - last.upperBound < 600 { all[all.count - 1] = last.lowerBound...max(last.upperBound, r.upperBound) } else { all.append(r) }
         }
-        return Plan(work: id, title: w["title"].s, kind: w["kind"].s, live: live, needsOwner: Workflow.needsCheck(w), done: done, stopped: w["state"].s == "blocked", from: from, to: live ? now : times.last ?? from,
+        return Plan(work: id, title: w["title"].s, kind: w["kind"].s, live: live, needsOwner: Workflow.needsCheck(w), needsApproval: w["state"].s == "waiting_approval", done: done, stopped: w["state"].s == "blocked", from: from, to: live ? now : times.last ?? from,
                     events: events, goals: goals, needs: needs, stages: stages, checks: checks, commits: commits, shots: shots, shifts: shifts)
     }
 

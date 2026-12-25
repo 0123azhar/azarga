@@ -246,7 +246,7 @@ final class Store: ObservableObject {
     @Published var watched: [String: Int] = [:]
 
     /// The work to watch in an app, when there is news since `mark`; else nil.
-    func track(_ slug: String, since mark: String) async -> (plan: Track.Plan, mark: String)? {
+    @MainActor func track(_ slug: String, since mark: String) async -> (plan: Track.Plan, mark: String)? {
         fetching += 1
         defer { fetching -= 1 }
         let chosen = watched[slug]

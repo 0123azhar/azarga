@@ -103,11 +103,15 @@ struct AppPage: View {
                     .font(.caption).foregroundStyle(built["current"].truthy ? Theme.good : Theme.warn).textSelection(.enabled)
             }
             if !trouble.isNull { FolderTroubleCard(slug: slug, trouble: trouble) }
+            // Why it does not go on: while an item runs, the card below says what happens.
+            else if !app["work"].arr.contains(where: { $0["state"].s == "running" }), !app["now"].s.hasPrefix("Last: ") {
+                Text(app["now"].s).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
             let asked = Question.about(slug, in: store.state)
-            TrackCard(slug: slug).id("track")
+            TrackCard(slug: slug).id("track").onChange(of: asked.first?.key, initial: true) { if let k = asked.first?.key { opened.insert(k) } }
             if !asked.isEmpty {
                 Text("Needs your decision (\(asked.count))").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.muted)
-                ForEach(Array(asked.enumerated()), id: \.element.id) { i, q in
+                ForEach(Array(asked.enumerated()), id: \.element.id) { i, q in                    // what was open stays open when another question comes first
                     if i == 0 || opened.contains(q.key) || store.held.about(q.key) != nil { QuestionCard(q: q) }
                     else {
                         Button { opened.insert(q.key) } label: {
