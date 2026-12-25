@@ -88,6 +88,16 @@ final class BurnTests: Base {
         XCTAssertTrue(r["next"]["now"].truthy); XCTAssertEqual(r["next"]["room"].dbl, 40); XCTAssertEqual(r["plans"][0]["tight"].s, "five_hour")
     }
 
+    /// Another agent than those two can work while both are full. The page said that nothing could start.
+    func testAnotherProviderWithRoomCounts() throws {
+        for pool in ["claude_sub", "codex_sub"] { try Quota.record(pool, "seven_day", 99, now() + 50 * hour, "provider-reported", "test") }
+        try Config.set("providers.gemini.enabled", false)
+        XCTAssertFalse(try Burn.report()["next"]["now"].truthy)
+        try Config.set("providers.gemini.enabled", true)
+        let next = try Burn.report()["next"]
+        XCTAssertTrue(next["now"].truthy); XCTAssertEqual(next["provider"].s, "gemini"); XCTAssertEqual(next["name"].s, Connections.title("gemini").name)
+    }
+
     func testWithoutAReadingNothingIsClaimed() throws {
         let r = try Burn.report()
         XCTAssertTrue(r["plans"].arr.allSatisfy { $0["windows"].arr.isEmpty })

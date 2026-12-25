@@ -91,6 +91,11 @@ public enum Burn {
             return ["name": J(name), "provider": J(provider), "plan": J(plan), "key": .bool(key), "on": .bool(on.contains(provider)), "can_start": state["eligible"], "reason": state["reason"], "room": state["headroom"],
                     "until": until > t ? .double(until) : .null, "tight": tight?["win"] ?? "", "windows": .array(windows)]
         }
+        // The others have no curve here, but they can take work.
+        for provider in on.subtracting(Quota.groups.map(\.1)).sorted() {
+            let state = try Quota.providerState(provider)
+            if state["eligible"].truthy { open.append(["provider": J(provider), "name": J(Connections.title(provider).name), "room": state["headroom"], "unread": .bool(Accounts.mode(provider) != .key)]) }
+        }
         var next: JSON = ["now": false, "waiting": J(try DB.one("SELECT COUNT(*) n FROM work WHERE state='waiting_quota'")?["n"].int ?? 0)]
         if let best = open.max(by: { $0["room"].dbl < $1["room"].dbl }) {
             next = Config.merge(next, Config.merge(best, ["now": true, "open": .array(open.map { $0["name"] })]))

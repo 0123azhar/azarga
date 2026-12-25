@@ -132,7 +132,7 @@ private struct PlanDetails: View {
             try? await Task.sleep(for: .milliseconds(800))
             guard !Task.isCancelled else { return }
             let win = window["win"].s
-            store.act(key: "reserve", {
+            store.act({
                 let n = try Quota.setReserve(win, v)
                 if n > 0 { _ = try AppState.start() }
                 return ["ok": true, "message": J("\(Int(v))% is kept for you now." + (n > 0 ? " \(n) waiting item\(n == 1 ? " looks" : "s look") for room again." : ""))]
