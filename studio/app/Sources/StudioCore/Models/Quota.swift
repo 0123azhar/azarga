@@ -26,7 +26,7 @@ public enum Quota {
                         "check": "platform.openai.com > Usage"]),
     ]
     static let windows = [300: "five_hour", 10080: "seven_day"]
-    /// Older readings of a window go when a new one comes: the open app stores one every five minutes.
+    /// Older readings of a window go when a new one comes: the open app stores one every five minutes. Those of a longer window stay as long as it lasts.
     static let keepDays = 7.0
 
     public static var pools: [(String, JSON)] {
@@ -48,7 +48,7 @@ public enum Quota {
         let prev = try latest(pool)[win]
         try DB.x("INSERT INTO quota(ts,pool,win,used_pct,resets_at,label,source,plan,detail) VALUES(?,?,?,?,?,?,?,?,?)",
                  now(), pool, win, usedPct, resetsAt, label, source, plan, detail.dump())
-        try DB.x("DELETE FROM quota WHERE pool=? AND win=? AND ts<?", pool, win, now() - keepDays * 86400)
+        try DB.x("DELETE FROM quota WHERE pool=? AND win=? AND ts<?", pool, win, now() - max(keepDays * 86400, length(win) ?? 0))
         if label == "provider-reported", let prev = prev, prev["label"].s == "provider-reported", prev["resets_at"].dbl != 0,
            let ra = resetsAt, ra != 0, abs(prev["resets_at"].dbl - ra) < 120, usedPct > prev["used_pct"].dbl {
             let tokens = try localTokens(self.pool(pool)?["provider"].str, since: prev["ts"].dbl)
@@ -71,7 +71,7 @@ public enum Quota {
     }
 
     /// How long a window lasts, in seconds; nil when its name does not say. Codex's other windows are named by their minutes ("43200m").
-    static func length(_ win: String) -> Double? {
+    public static func length(_ win: String) -> Double? {
         let minutes = windows.first { win.hasPrefix($0.value) }?.key ?? (win.hasSuffix("m") ? Int(win.dropLast()) : nil)
         return minutes.map { Double($0) * 60 }
     }
@@ -89,8 +89,23 @@ public enum Quota {
     static func reserve(_ win: String) -> Double {
         let set = Config.get("reserve")
         if let own = set[win].optDbl { return own }
-        guard win.hasSuffix("m"), let seconds = length(win) else { return 0 }
-        return set[seconds < 86400 ? "five_hour" : "seven_day"].dbl
+        return reserveKey(win).map { set[$0].dbl } ?? 0
+    }
+
+    /// The setting that decides about a window; nil for one that has none, as the month of an API key, which has its own limit.
+    static func reserveKey(_ win: String) -> String? {
+        if ["five_hour", "seven_day"].contains(win) { return win }
+        guard win.hasSuffix("m"), let seconds = length(win) else { return nil }
+        return seconds < 86400 ? "five_hour" : "seven_day"
+    }
+
+    /// Keep another part for the owner, and let waiting work look again. Returns how many items did.
+    @discardableResult
+    public static func setReserve(_ win: String, _ pct: Double) throws -> Int {
+        guard let key = reserveKey(win), (0...50).contains(pct) else { throw StudioError.value("win must be five_hour or seven_day, pct 0-50") }
+        try Config.set("reserve.\(key)", .double(pct))
+        try DB.audit("quota.reserve", actor: "owner", ["win": J(key), "pct": .double(pct)])
+        return try releaseWaits()
     }
 
     public static func latest(_ pool: String) throws -> [String: JSON] {

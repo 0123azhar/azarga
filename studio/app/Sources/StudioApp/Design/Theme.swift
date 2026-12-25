@@ -20,6 +20,8 @@ enum Theme {
     static let good = rgb(0x81C995), bad = rgb(0xF28B82), warn = rgb(0xFDD663)
     /// Parts of a chart, in this order. Checked on `surface` for contrast and for colour-blind eyes; good, bad and warn stay for states.
     static let series = [rgb(0x338CED), rgb(0xE76624), rgb(0x00A888)]
+    /// An app keeps its colour wherever it is drawn: the first three have one, the others share a grey.
+    static func app(_ slug: String, _ apps: [JSON]) -> Color { apps.firstIndex { $0["slug"].s == slug }.flatMap { $0 < series.count ? series[$0] : nil } ?? muted }
 }
 
 extension Color {
@@ -121,6 +123,35 @@ struct Setting<Control: View>: View {
             Text(label).font(.callout).foregroundStyle(Theme.muted)
             Spacer(minLength: 8)
             control
+        }
+    }
+}
+
+/// A page's name with what it is for, and its buttons.
+struct PageHeader<Buttons: View>: View {
+    let title: String, about: String
+    @ViewBuilder var buttons: Buttons
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title).font(.system(size: 26, weight: .medium)).foregroundStyle(Theme.text).accessibilityAddTraits(.isHeader)
+                Text(about).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 12)
+            buttons
+        }
+    }
+}
+
+/// A part of a page: its name, a line on what it is, and its rows.
+struct PagePart<Rows: View>: View {
+    let title: String, about: String, rows: Rows
+    init(_ title: String, _ about: String, @ViewBuilder _ rows: () -> Rows) { self.title = title; self.about = about; self.rows = rows() }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.headline).foregroundStyle(Theme.text).accessibilityAddTraits(.isHeader)
+            if !about.isEmpty { Text(about).font(.callout).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true).padding(.bottom, 2) }
+            rows
         }
     }
 }

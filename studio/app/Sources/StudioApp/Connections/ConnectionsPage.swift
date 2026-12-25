@@ -76,11 +76,7 @@ struct ConnectionsPage: View {
     }
 
     private func part<C: View>(_ title: String, _ about: String, @ViewBuilder _ rows: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.headline).foregroundStyle(Theme.text)
-            Text(about).font(.callout).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true).padding(.bottom, 2)
-            rows()
-        }
+        PagePart(title, about, rows)
     }
     private func row(_ r: JSON, _ use: JSON) -> some View {
         ConnectionRow(r: r, use: use[r["id"].s], edit: { form = ConnectionEdit(kind: r["kind"].s, existing: r) }) { deleting = r }
