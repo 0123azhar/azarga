@@ -509,6 +509,28 @@
             "openWorldHint": false,
             "readOnlyHint": false
           },
+          "description": "The agents, apps and tool servers the studio is connected to, and what is wrong with any. action: list (default) | check (id, or all in use: starts them and counts their tools) | repair | on | off (id). API keys are set only by the owner on the Mac.",
+          "inputSchema": {
+            "properties": {
+              "action": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "name": "connections"
+        },
+        {
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
           "description": "Safely enable a supported model provider using its locally authenticated desktop app or CLI; no credential is stored by Studio.",
           "inputSchema": {
             "properties": {

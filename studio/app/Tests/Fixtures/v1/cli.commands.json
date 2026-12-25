@@ -306,13 +306,22 @@
     "usage": "--role R --project P [--work N]"
   },
   {
+    "help": "what the studio is connected to and whether it works; `key` pays a provider's runs with your API key (asked for, or from a pipe)",
+    "name": "connections",
+    "pos": [
+      0,
+      3
+    ],
+    "usage": "[check [ID] | repair ID | on ID | off ID | key PROVIDER | plan PROVIDER | forget PROVIDER | limit PROVIDER AMOUNT] [--url GATEWAY] [--limit AMOUNT]"
+  },
+  {
     "help": "attach the studio to Claude, Codex, Xcode and VS Code chats (owner MCP tools; release approvals stay with you on the Mac)",
     "name": "connect",
     "pos": [
       0,
       1
     ],
-    "usage": "[claude-desktop|claude-code|codex|xcode|vscode|all] [--remove]"
+    "usage": "[claude-desktop|claude-code|codex|xcode|vscode|gemini|cursor|copilot|opencode|\u2026|all] [--remove]"
   },
   {
     "help": "owner preferences added to every specialist prompt; --set saves one (no --project = every app, empty --value removes it)",

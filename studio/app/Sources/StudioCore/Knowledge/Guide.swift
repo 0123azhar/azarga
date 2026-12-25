@@ -114,7 +114,7 @@ public enum Guide {
               commands: ["remote"]),
         .init(id: "connections", area: "Talking to the studio", title: "Editor and tool connections", page: "home",
               what: "Connections to VS Code, Xcode, GitHub and other MCP servers, and driving a running app's UI.",
-              commands: ["connect", "mcp", "vscode-ext"], tools: ["vscode_extension", "app_ui"], bridges: ["github_", "vscode_", "xcode_"]),
+              commands: ["connections", "connect", "mcp", "vscode-ext"], tools: ["connections", "vscode_extension", "app_ui"], bridges: ["github_", "vscode_", "xcode_"]),
         .init(id: "devtools", area: "Talking to the studio", title: "Studio's own files, terminal and web tools", page: "specialists",
               what: "Agents develop inside the studio: they read, search and edit files, run commands in a sandboxed terminal and search the web with Studio tools instead of each provider's built-in ones. A work item's window shows the commands live and has a Files tab to browse and edit the app's files. app_files lets you or the Studio agent read an app's code.",
               tools: ["app_files"]),

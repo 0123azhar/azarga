@@ -374,6 +374,7 @@ public enum Quota {
         }
         let until = try throttledUntil(provider)
         if until > now() { return ["eligible": false, "reason": "throttled", "until": .double(until), "headroom": 0, "label": "provider-reported"] }
+        if Accounts.mode(provider) == .key { return Accounts.state(provider) }
         let rows = try latest(cfg["pool"].s)
         var head = 100.0, labels = Set<String>()
         for (win, r) in rows.sorted(by: { $0.key < $1.key }) {

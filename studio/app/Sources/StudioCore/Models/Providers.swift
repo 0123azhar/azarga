@@ -33,7 +33,8 @@ public enum Providers {
     /// Run a CLI, feed lines to onLine, enforce the timeout and honour cancellation. Returns (code, why, stderr tail).
     static func stream(_ args: [String], stdin: String, cwd: String, timeoutS: Double, workId: Int?,
                        onLine: (String) throws -> Void) throws -> (code: Int32, why: String, err: String) {
-        try CLIStream.run(args, stdin: stdin, cwd: cwd, timeoutS: timeoutS, env: childEnv(),
+        let paid = try Accounts.prepare(Accounts.running, args, childEnv())
+        return try CLIStream.run(paid.args, stdin: stdin, cwd: cwd, timeoutS: timeoutS, env: paid.env,
                           activity: workId.map { w in { Activity.append(w, $0) } }, isCancelled: { try cancelled(workId) }, onLine: onLine)
     }
 
@@ -78,6 +79,10 @@ public enum Providers {
 
     /// Provider-owned, zero-token login check. It launches a subprocess and must not run from a SwiftUI body.
     public static func authenticationStatus(_ name: String) -> JSON {
+        if Accounts.mode(name) == .key {
+            let there = Secrets.read(name) != nil
+            return ["authenticated": .bool(there), "message": J(there ? "Runs on your API key." : "Its API key is not in the Keychain.")]
+        }
         let status = localStatus(name)
         guard status["available"].truthy else { return ["authenticated": false, "message": status["message"]] }
         let adapter = adapter(name)
@@ -122,9 +127,9 @@ public enum Providers {
         guard names().contains(name) else { throw StudioError.value("provider \(name) is not onboarded") }
         if Config.get("providers.\(name).sim").truthy { return Retrying(Sim(name: name)) }
         switch adapter(name) {
-        case "claude": return Retrying(Claude(name: name))
-        case "codex": return Retrying(Codex(name: name))
-        case "gemini": return Retrying(Gemini(name: name))
+        case "claude": return Retrying(Metered(inner: Claude(name: name)))
+        case "codex": return Retrying(Metered(inner: Codex(name: name)))
+        case "gemini": return Retrying(Metered(inner: Gemini(name: name)))
         default: throw StudioError.value("unknown provider \(name)")
         }
     }
@@ -171,9 +176,9 @@ public typealias Gemini = GeminiBackend
 public typealias Retrying = RetryingBackend
 public typealias Sim = SimBackend
 
-extension ClaudeCodeBackend { public init(name: String = "claude") { self.init(name: name, host: Wiring.backendHost) } }
-extension CodexBackend { public init(name: String = "codex") { self.init(name: name, host: Wiring.backendHost) } }
-extension GeminiBackend { public init(name: String = "gemini") { self.init(name: name, host: Wiring.backendHost) } }
+extension ClaudeCodeBackend { public init(name: String = "claude") { self.init(name: name, host: StudioBackendHost(name)) } }
+extension CodexBackend { public init(name: String = "codex") { self.init(name: name, host: StudioBackendHost(name)) } }
+extension GeminiBackend { public init(name: String = "gemini") { self.init(name: name, host: StudioBackendHost(name)) } }
 extension RetryingBackend { init(_ inner: Provider) { self.init(inner, host: Wiring.backendHost) } }
 extension SimBackend {
     public init(name: String) { self.init(name: name, host: Wiring.backendHost, store: Wiring.store, shape: { Providers.simAsked?($0); Providers.simShape($0, &$1) }) }
@@ -181,6 +186,10 @@ extension SimBackend {
 
 /// What the backends read from the studio: Config, Connections, the work table, the activity log, Quota and the `Providers` test hooks.
 final class StudioBackendHost: BackendHost, RunObserver {
+    /// The provider whose runs this one starts, so that they are paid as the owner chose for it; "" for none in particular.
+    let provider: String
+    init(_ provider: String = "") { self.provider = provider }
+
     func binary(_ backend: String) -> String { Config.findBin(backend) }
 
     func settings(_ backend: String) -> BackendSettings {
@@ -206,7 +215,7 @@ final class StudioBackendHost: BackendHost, RunObserver {
 
     func stream(_ args: [String], stdin: String, cwd: String, timeoutS: Double, run: Int?,
                 onLine: (String) throws -> Void) throws -> (code: Int32, why: String, err: String) {
-        try Providers.streamer(args, stdin, cwd, timeoutS, run, onLine)
+        try Accounts.$running.withValue(provider) { try Providers.streamer(args, stdin, cwd, timeoutS, run, onLine) }
     }
 
     func sleep(_ seconds: Double) { Providers.retrySleep(seconds) }

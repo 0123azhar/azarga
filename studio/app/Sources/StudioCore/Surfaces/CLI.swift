@@ -570,6 +570,14 @@ public enum CLI {
             try MCPServer(role: role, project: proj, workId: try a.int("work"), actor: env("STUDIO_ACTOR") ?? "agent:\(role)").serve()
             o.head = ""                                          // stdout belongs to the protocol: print nothing
         },
+        Command(name: "connections", usage: "[check [ID] | repair ID | on ID | off ID | key PROVIDER | plan PROVIDER | forget PROVIDER | limit PROVIDER AMOUNT] [--url GATEWAY] [--limit AMOUNT]",
+                help: "what the studio is connected to and whether it works; `key` pays a provider's runs with your API key (asked for, or from a pipe)", pos: 0...3) { a, o in
+            let r = try Connections.command(a.pos, url: a["url"], limit: a["limit"]) {
+                if isatty(0) != 0 { return String(cString: getpass("API key (not shown): ")) }
+                return readLine() ?? ""
+            }
+            o.set(r.ok, r.head, r.rows)
+        },
         Command(name: "connect", usage: "[claude-desktop|claude-code|codex|xcode|vscode|gemini|cursor|copilot|opencode|…|all] [--remove]",
                 help: "attach the studio to Claude, Codex, Xcode and VS Code chats (owner MCP tools; release approvals stay with you on the Mac)", pos: 0...1) { a, o in
             let exe = env("STUDIO_BIN") ?? ((try? FileManager.default.destinationOfSymbolicLink(atPath: "/opt/homebrew/bin/studio")).map { _ in "/opt/homebrew/bin/studio" }

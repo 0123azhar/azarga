@@ -1,0 +1,178 @@
+// A provider that runs on the owner's API key: the key is checked, kept in the Keychain only, given to that provider's runs only, and stops at its limit.
+@_spi(Internal) import SwilChainCore
+@_spi(Internal) import SwilChainBackends
+import Foundation
+@testable import StudioCore
+import XCTest
+
+final class AccountsTests: Base {
+    private let secret = "sk-ant-api03-abcdefghij-WXYZ"
+    override func setUp() {
+        super.setUp()
+        Secrets.memory = [:]
+        Accounts.http = { url, _ in throw StudioError.transport("no network in tests: \(url)") }
+        Accounts.cli = { _, _ in ShResult(code: 1, out: "", err: "no command line in tests") }
+    }
+    private func answer(_ status: Int, _ body: String) { Accounts.http = { _, _ in (status, Data(body.utf8)) } }
+    private func useKey(_ provider: String = "claude", _ key: String? = nil, url: String = "", limit: Double = 0) throws {
+        answer(200, provider == "gemini" ? #"{"models": [{"name": "models/gemini-3.5-flash"}]}"# : #"{"data": [{"id": "claude-opus-5-5"}, {"id": "gpt-5.6-sol"}]}"#)
+        try Accounts.use(key: key ?? secret, for: provider, url: url, limit: limit)
+    }
+
+    func testAKeyIsCheckedBeforeItIsKept() throws {
+        var asked: [(String, [String: String])] = []
+        Accounts.http = { asked.append(($0, $1)); return (401, Data(#"{"error": "invalid x-api-key"}"#.utf8)) }
+        XCTAssertThrowsError(try Accounts.use(key: secret, for: "claude")) { XCTAssertTrue("\($0)".contains("refused"), "\($0)"); XCTAssertFalse("\($0)".contains(self.secret)) }
+        XCTAssertEqual(Accounts.mode("claude"), .plan)
+        XCTAssertEqual(Secrets.memory, [:])
+        XCTAssertEqual(asked.first?.0, "https://api.anthropic.com/v1/models?limit=1000")
+        XCTAssertEqual(asked.first?.1["x-api-key"], secret)
+        try useKey()
+        XCTAssertEqual(Accounts.mode("claude"), .key)
+        XCTAssertEqual(Accounts.info("claude")["models"].strings, ["claude-opus-5-5", "gpt-5.6-sol"])
+        XCTAssertEqual(Accounts.info("claude")["hint"].s, "…WXYZ")
+        XCTAssertFalse(Files.read(Files.join(Config.gsHome(), "studio", "config.json"))!.contains("abcdefghij"), "only the Keychain has the key")
+        XCTAssertFalse(try DB.q("SELECT data FROM audit").contains { $0["data"].s.contains("abcdefghij") })
+        for bad in ["", "short", "two words here", "line\nbreak-in-key", "ключ-ключ-ключ"] { XCTAssertThrowsError(try useKey("claude", bad), bad) }
+        for bad in ["http://gateway.example.com", "ftp://x", "https://user:pw@x.example", "https://x.example/v1?key=1", "nonsense"] { XCTAssertThrowsError(try useKey("claude", nil, url: bad), bad) }
+        XCTAssertNoThrow(try useKey("claude", nil, url: "http://localhost:4000"))
+    }
+
+    /// A gateway of a company may have no list of models. Its key is kept, and the page says that nobody could check it.
+    func testAGatewayWithoutAListIsKeptUnchecked() throws {
+        answer(404, "")
+        try Accounts.use(key: "company-token-1234", for: "claude", url: "https://llm.example.com/")
+        XCTAssertFalse(Accounts.info("claude")["checked"].truthy)
+        let (_, env) = try Accounts.prepare("claude", ["claude", "-p"], ["PATH": "/bin"])
+        XCTAssertEqual(env["ANTHROPIC_BASE_URL"], "https://llm.example.com")
+        XCTAssertEqual(env["ANTHROPIC_AUTH_TOKEN"], "company-token-1234", "a gateway's own token is a bearer token")
+        XCTAssertNil(env["ANTHROPIC_API_KEY"])
+        answer(500, "")
+        XCTAssertThrowsError(try Accounts.use(key: secret, for: "claude"), "the provider itself has a list, so this is no answer")
+    }
+
+    func testOnlyTheRunsOfThatProviderGetTheKey() throws {
+        let shell = ["PATH": "/bin", "ANTHROPIC_API_KEY": "from-the-shell", "CLAUDE_CODE_USE_BEDROCK": "1", "CLAUDE_CODE_OAUTH_TOKEN": "t"]
+        XCTAssertEqual(try Accounts.prepare("claude", ["claude"], shell).env, shell, "on the plan nothing changes")
+        try useKey()
+        let run = try Accounts.prepare("claude", ["claude", "-p"], shell)
+        XCTAssertEqual(run.env, ["PATH": "/bin", "ANTHROPIC_API_KEY": secret], "what would be billed otherwise is taken out")
+        XCTAssertEqual(run.args, ["claude", "-p"])
+        XCTAssertEqual(try Accounts.prepare("codex", ["codex", "exec"], ["PATH": "/bin"]).env, ["PATH": "/bin"])
+
+        try useKey("codex", "sk-proj-openai-1234", url: "https://eu.api.example.com/v1")
+        let codex = try Accounts.prepare("codex", ["codex", "exec", "--json"], ["OPENAI_API_KEY": "x"])
+        XCTAssertEqual(codex.env, ["CODEX_API_KEY": "sk-proj-openai-1234"])
+        XCTAssertEqual(codex.args, ["codex", "exec", "-c", "openai_base_url=\"https://eu.api.example.com/v1\"", "--json"])
+
+        try useKey("gemini", "AIzaSy-google-1234")
+        let gemini = try geminiRun(["GOOGLE_API_KEY": "x"])
+        XCTAssertEqual(gemini.env["GEMINI_API_KEY"], "AIzaSy-google-1234")
+        XCTAssertNil(gemini.env["GOOGLE_API_KEY"])
+        XCTAssertEqual(gemini.settings["security"]["auth"]["selectedType"].s, "gemini-api-key", "a Google sign-in of the owner would win otherwise")
+    }
+
+    private func geminiRun(_ env: [String: String] = [:]) throws -> (args: [String], env: [String: String], settings: JSON, dir: String) {
+        let file = Files.join(tmp, "run-\(randomHex(4))", "settings.json"), before = GeminiHome.own
+        defer { GeminiHome.own = before }
+        GeminiHome.own = { Files.join(self.tmp, "own") }
+        try Files.write(Files.join(tmp, "own", "settings.json"), "{\n  // mine\n  \"ui\": {\"theme\": \"x\"}, \"security\": {\"auth\": {\"selectedType\": \"oauth-personal\"}}, \"mcpServers\": {\"mine\": {}}\n}")
+        try Files.write(Files.join(tmp, "own", "oauth_creds.json"), "{}")
+        try Files.write(file, #"{"mcpServers": {"studio": {"command": "s"}}}"#)
+        let r = try Accounts.prepare("gemini", ["/usr/bin/env", "GEMINI_CLI_SYSTEM_SETTINGS_PATH=\(file)", "gemini", "-p", "x"], env)
+        let dir = Files.join(try XCTUnwrap(r.env["GEMINI_CLI_HOME"]), ".gemini")
+        return (r.args, r.env, try XCTUnwrap(JSON.parse(Files.read(Files.join(dir, "settings.json")))), dir)
+    }
+
+    /// Gemini CLI 0.68 skipped the settings that were passed to it, and with them all tools of the studio, and did not start in the studio's folders.
+    func testARunOfGeminiHasAHomeOfItsOwn() throws {
+        let r = try geminiRun(), again = try geminiRun()
+        XCTAssertEqual(r.args, ["/usr/bin/env", "gemini", "-p", "x"])
+        XCTAssertEqual(r.env["GEMINI_CLI_TRUST_WORKSPACE"], "true")
+        XCTAssertEqual(r.settings["mcpServers"].obj.keys.sorted(), ["studio"], "the run's servers and none of the owner's")
+        XCTAssertEqual([r.settings["security"]["auth"]["selectedType"].s, r.settings["ui"]["theme"].s], ["oauth-personal", "x"], "signed in as its owner is")
+        XCTAssertTrue(Files.exists(Files.join(r.dir, "oauth_creds.json")))
+        try Files.write(Files.join(r.dir, "tmp", "chat.json"), "1")
+        XCTAssertEqual(Files.read(Files.join(again.dir, "tmp", "chat.json")), "1", "a later run finds the conversation")
+        try FileManager.default.removeItem(atPath: (r.dir as NSString).deletingLastPathComponent)
+        XCTAssertTrue(Files.exists(Files.join(tmp, "own", "oauth_creds.json")), "a run that is tidied up takes nothing of its owner's with it")
+    }
+
+    /// The whole way: a command line that prints its environment is started as a run starts it.
+    func testARunIsStartedWithTheKey() throws {
+        try useKey()
+        let script = Files.join(tmp, "claude")
+        try Files.write(script, "#!/bin/sh\necho \"key=$ANTHROPIC_API_KEY\"\n")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script)
+        func lines(_ host: BackendHost) throws -> [String] {
+            var out: [String] = []
+            _ = try host.stream([script], stdin: "", cwd: tmp, timeoutS: 20, run: nil) { out.append($0) }
+            return out
+        }
+        XCTAssertEqual(try lines(StudioBackendHost("claude")), ["key=\(secret)"])
+        XCTAssertEqual(try lines(StudioBackendHost("codex")), ["key="])
+        Secrets.memory = [:]                                    // deleted in Keychain Access
+        XCTAssertThrowsError(try lines(StudioBackendHost("claude")), "never on the plan instead") { XCTAssertTrue("\($0)".contains("Keychain"), "\($0)") }
+        XCTAssertEqual(try Quota.providerState("claude")["eligible"], false)
+    }
+
+    func testTheMonthlyLimitStopsNewRuns() throws {
+        try Quota.record("claude_sub", "seven_day", 99, now() + 9999, "provider-reported", "t")
+        XCTAssertFalse(try Quota.providerState("claude")["eligible"].truthy)
+        try useKey(limit: 10)
+        XCTAssertTrue(try Quota.providerState("claude")["eligible"].truthy, "a key has no weekly window")
+        struct Paid: SyncAgentBackend {
+            var name = "claude"
+            func run(_ spec: RunSpec, onSession: (@Sendable (String) -> Void)?) throws -> RunResult {
+                var r = RunResult(ok: true, provider: name); r.costUsd = 6; r.usage = ["input": 1000, "output": 500]; return r
+            }
+        }
+        _ = try Metered(inner: Paid()).run(RunSpec(prompt: "x", cwd: tmp), onSession: nil)
+        XCTAssertEqual(Accounts.spent("claude")["usd"].dbl, 6)
+        XCTAssertEqual(try Quota.providerState("claude")["headroom"].dbl, 40)
+        _ = try Metered(inner: Paid()).run(RunSpec(prompt: "x", cwd: tmp), onSession: nil)
+        let full = try Quota.providerState("claude")
+        XCTAssertFalse(full["eligible"].truthy)
+        XCTAssertTrue(full["reason"].s.contains("$10"), full["reason"].s)
+        XCTAssertGreaterThan(full["until"].dbl, now(), "until next month")
+        try Accounts.usePlan("claude")
+        _ = try Metered(inner: Paid()).run(RunSpec(prompt: "x", cwd: tmp), onSession: nil)
+        XCTAssertEqual(Accounts.spent("claude")["usd"].dbl, 12, "the plan is not billed by the run")
+        XCTAssertTrue(try Quota.providerState("claude")["reason"].s.contains("used"), "the plan's own windows count again")
+    }
+
+    func testBackToThePlanAndForgetting() throws {
+        try useKey()
+        XCTAssertTrue(Providers.authenticationStatus("claude")["authenticated"].truthy, "a key needs no sign-in")
+        try Accounts.usePlan("claude")
+        XCTAssertEqual(Accounts.mode("claude"), .plan)
+        XCTAssertEqual(Secrets.memory?.count, 1, "kept, to switch back")
+        try Accounts.useKey("claude")
+        XCTAssertEqual(Accounts.mode("claude"), .key)
+        try Accounts.forget("claude")
+        XCTAssertEqual(Secrets.memory, [:])
+        XCTAssertEqual(Accounts.mode("claude"), .plan)
+        XCTAssertThrowsError(try Accounts.useKey("claude"), "there is none any more")
+        XCTAssertThrowsError(try Accounts.use(key: secret, for: "nobody"))
+    }
+
+    /// What each command line says about its login, without the parts that are private.
+    func testWhoIsSignedIn() throws {
+        Config.binOverride = { "/x/\($0)" }
+        defer { Config.binOverride = nil }
+        Accounts.cli = { _, args in
+            args.contains("--version") ? ShResult(code: 0, out: "2.1.353 (Claude Code)\n", err: "")
+                : ShResult(code: 0, out: #"{"loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty", "email": "a@b.example", "orgName": "Acme", "subscriptionType": "max"}"#, err: "")
+        }
+        let claude = Accounts.look("claude")
+        XCTAssertEqual([claude["version"].s, claude["login"].s, claude["organisation"].s], ["2.1.353", "Max plan", "Acme"])
+        XCTAssertFalse(claude.dump().contains("a@b.example"))
+        Accounts.cli = { _, args in args.contains("--version") ? ShResult(code: 0, out: "codex-cli 0.169.0", err: "") : ShResult(code: 0, out: "", err: "Logged in using an API key - sk-proj-***ABCDE") }
+        XCTAssertEqual([Accounts.look("codex")["version"].s, Accounts.look("codex")["login"].s], ["0.169.0", "API key of the command line"])
+        XCTAssertFalse(Accounts.look("codex").dump().contains("ABCDE"))
+        Accounts.cli = { _, _ in ShResult(code: 1, out: "", err: "Not logged in") }
+        XCTAssertFalse(Accounts.look("codex")["ok"].truthy)
+        Config.binOverride = { _ in "" }
+        XCTAssertFalse(Accounts.look("codex")["installed"].truthy)
+    }
+}

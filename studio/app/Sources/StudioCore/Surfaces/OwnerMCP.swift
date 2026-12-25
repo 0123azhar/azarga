@@ -248,6 +248,10 @@ public final class OwnerMCP {
             .init(name: "add_model", desc: "Add a model name to a provider.", params: [s("provider"), s("model")]) { a in
                 try Models.add(a["provider"].s, a["model"].s); return fmt(true, "model added")
             },
+            .init(name: "connections", desc: "The agents, apps and tool servers the studio is connected to, and what is wrong with any. action: list (default) | check (id, or all in use: starts "
+                  + "them and counts their tools) | repair | on | off (id). API keys are set only by the owner on the Mac.", params: [s("action", required: false), s("id", required: false)]) { a in
+                let r = try Connections.act(a["action"].s, a["id"].s); return fmt(r.ok, r.head, J(r.rows))
+            },
             .init(name: "onboard_provider", desc: "Safely enable a supported model provider using its locally authenticated desktop app or CLI; no credential is stored by Studio.",
                   params: [s("provider")]) { a in
                 let st = try Models.onboardAndConnect(a["provider"].s); return fmt(true, "provider onboarded with Studio MCP", st)

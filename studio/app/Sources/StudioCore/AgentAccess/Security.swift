@@ -53,7 +53,10 @@ public enum Security {
                         "A frame and a Stop button show on every display while an agent uses the screen. "
                         + (guarded == 0 ? "No protected apps are set, so nothing blocks screen access." : "\(guarded) protected apps block screen access while open.")
                         + " Desktop screenshots are " + (keep <= 0 ? "deleted after use." : "kept \(keep) \(keep == 1 ? "day" : "days").")))
-        rows.append(Config.get("paid_api.authorized").truthy
+        let keyed = Providers.names().filter { Accounts.mode($0) == .key }
+        rows.append(!keyed.isEmpty
+            ? row("paid_api", "Runs on your API key: \(keyed.map(\.capitalized).joined(separator: ", "))", "ok", "The key is in the macOS Keychain, and only the runs of that provider get it. Its limit is set under Connections.")
+            : Config.get("paid_api.authorized").truthy
             ? row("paid_api", "Paid API keys are allowed", "warn", "Agents may use separately billed API keys from your environment.")
             : row("paid_api", "Paid API keys are withheld", "ok", "API keys are removed from every agent's environment."))
         let custom = Config.get("security.provider_install") != Config.defaults().at("security.provider_install")
