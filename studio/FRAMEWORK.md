@@ -559,8 +559,8 @@ update the next-step pointer at the top and commit on its branch. Preserve the g
     `0.4.5` (2026-12-25): adds `file_outline`, no other API change. Studio's agents and `studio outline` find code without reading files. Built
     with Xcode 27.3 only.
     `0.4.6` (2026-12-25): Codex waits for a tool of the host as long as the run may take, no API change. Built with Xcode 27.3 only.
-    `0.4.7` (2026-12-25): an extra tool server takes its secrets from named variables (`envFrom`, `headersFrom`). Studio pins
-    `exact: "0.4.7"`.
+    `0.4.7` (2026-12-25): an extra tool server takes its secrets from named variables (`envFrom`, `headersFrom`).
+    `0.4.8` (2026-12-25): a stdio server ends with its `MCPClient`, and `close()` ends it at once. Studio pins `exact: "0.4.8"`.
 
 ### Historical implementation notes
 

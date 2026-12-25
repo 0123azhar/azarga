@@ -15,7 +15,7 @@ public enum ConnectionCheck {
             return try Blocking.wait { try await c.tools() }.map { $0["name"].s }
         }
         let server = StdioMCP(name, client: client) { (l.command, l.args, l.env) }
-        defer { server.reset() }
+        defer { server.close() }                                   // each check left one running, and those kept a new version from being installed
         return try server.tools().map { $0["name"].s }
     }
 
