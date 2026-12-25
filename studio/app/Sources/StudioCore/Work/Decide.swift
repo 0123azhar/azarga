@@ -204,6 +204,7 @@ public enum Decide {
         }
         if try DB.kvGet("paused_all").truthy, try left() > 0 { return " Everything is paused: work starts after Resume everything." }
         if let why = Config.damage(), try left() > 0 { return " No work starts: \(why)" }
+        if try left() > 0, let wait = try Quota.allWait() { return " The studio is on, but no agent can start before \(wait)." }
         return started ? " The studio has started working." : ""
     }
 

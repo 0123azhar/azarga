@@ -634,9 +634,9 @@
     "name": "handoff",
     "pos": [
       0,
-      0
+      1
     ],
-    "usage": "[--project P] [--write TEXT|-]"
+    "usage": "[APP | --project P] [--write TEXT|-]"
   },
   {
     "help": "a throwaway studio to try things in: a copy of the data with a clone of APP, or without APP a sample app; simulated models, no messages, and with --simulator a simulator of its own",

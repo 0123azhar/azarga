@@ -60,10 +60,23 @@ enum DeviceLook {
         }
     }
 
-    /// One device: whether work can run on it, and whether something takes its microphone and camera.
+    /// Whether a model ("iPhone16,1") can run Apple's on-device language model (FoundationModels): A17 Pro, M1 or later. nil for a name nobody knows.
+    static func languageModel(_ product: String) -> Bool? {
+        guard let m = Rx("^(iPhone|iPad)(\\d{1,4}),(\\d{1,4})$").first(product), let major = Int(m[2]), let minor = Int(m[3]) else { return nil }
+        if m[1] == "iPhone" || major >= 16 { return major >= 16 }
+        switch major {
+        case 13: return (4...11).contains(minor) || (16...17).contains(minor)     // iPad Pro and Air with M1
+        case 14: return minor >= 3                                                // 14,1 and 14,2 are the iPad mini with A15
+        case 15: return minor <= 6                                                // 15,7 and 15,8 are the iPad with A16
+        default: return false
+        }
+    }
+
+    /// One device: whether work can run on it, what its hardware cannot do, and whether something takes its microphone and camera.
     private static func state(_ d: JSON) -> [String] {
         let pick = DeviceRun.pick([d], types: [d["type"].s.lowercased()]), sim = !((try? DB.kvGet("sim_devices")) ?? .null).isNull
         var out = ["\(d["name"].s): \(d["model"].s), OS \(d["os"].s), \(d["transport"].s), \(pick.device == nil ? "not ready: \(pick.refusal["summary"].s)" : "ready")"]
+        if languageModel(d["product"].s) == false { out.append("  cannot run Apple's on-device language model (FoundationModels): an app needs another way there") }
         if DeviceRun.shown([d], types: [d["type"].s.lowercased()], sim ? { $0["displays"].arr } : DeviceRun.displays) != nil {
             let who = viewers()
             out.append("  its screen is shown on a Mac\(who.isEmpty ? "" : " (open on this one: \(who.joined(separator: ", ")))"): apps on it record silence and black pictures, without an error. End that view first")

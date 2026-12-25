@@ -115,7 +115,7 @@ public enum Apple {
             let udid = firstNonEmpty(hp["udid"].s, d["identifier"].s)
             let state = states[udid.uppercased()] ?? states[d["identifier"].s.uppercased()] ?? "unknown"
             out.append(["name": J(dp["name"].s), "udid": J(udid), "core_id": J(d["identifier"].s), "type": J(hp["deviceType"].s),
-                        "model": J(hp["marketingName"].s), "os": J(dp["osVersionNumber"].s), "platform": J(hp["platform"].s),
+                        "model": J(hp["marketingName"].s), "product": J(hp["productType"].s), "os": J(dp["osVersionNumber"].s), "platform": J(hp["platform"].s),
                         "paired": .bool(cp["pairingState"].s == "paired"), "dev_mode": .bool(dp["developerModeStatus"].s == "enabled"),
                         "transport": J(cp["transportType"].s), "state": J(state),
                         "available": .bool(state.hasPrefix("available") || state.hasPrefix("connected"))])
