@@ -307,13 +307,11 @@ public enum Connections {
     /// Also `trouble` (what is wrong and how it is put right), `check` (the last answer, while it is about this entry), `found` (the app is on this Mac).
     static func links(_ sessions: [JSON], home: String, github: String?, studio: String = Config.studioBin()) -> [JSON] {
         let checks = ConnectionCheck.last()
-        /// Row `j` with the last answer for it, which is a trouble when it was a no.
-        func seen(_ j: JSON, _ c: JSON, _ entry: Entry?) -> JSON {
+        /// Row `j` with the last answer for it, which is a trouble when it was a no. `used`: when something last connected; a no from before that is out of date.
+        func seen(_ j: JSON, _ c: JSON, _ entry: Entry?, used: Double) -> JSON {
             let last = checks[c["id"].s]
-            guard !last.isNull, last["mark"].s == ConnectionCheck.mark(c, entry) else { return j }
+            guard !last.isNull, last["mark"].s == ConnectionCheck.mark(c, entry), last["ok"].truthy || last["at"].dbl >= used else { return j }
             var j = j
-            let works = j["live"].int > 0 || (c["builtin"].truthy && c["kind"].s == "server" && j["state"].s == "on")      // it is in use, so an older no is out of date
-            if works, !last["ok"].truthy { return j }
             j["check"] = last
             if j["trouble"].isNull, !last["ok"].truthy { j["trouble"] = ["say": last["say"], "fix": "check"] }
             return j
@@ -342,7 +340,7 @@ public enum Connections {
                 if !on, let other = otherServersKey(c, home: home) {
                     j["hint"] = J("Its config file lists servers under `\(other)`, not `\(c["key"].s)`: the app may have changed its format. Press ⚙ and set Servers key to \(other).")
                 }
-                return on ? seen(j, c, entry) : j
+                return on ? seen(j, c, entry, used: live.map { $0["since"].dbl }.max() ?? 0) : j
             }
             let active = c["active"].optBool ?? true
             j["active"] = .bool(active)
@@ -369,7 +367,8 @@ public enum Connections {
                 j["detail"] = J(found ? "agents use it · \(target(c))" : "\(c["command"].s) not found on PATH")
                 if !found { j["trouble"] = ["say": J("\(c["command"].s) was not found on this Mac."), "fix": "configure"] }
             }
-            return seen(j, c, nil)
+            let open = ["xcode-tools", "vscode-tools"].contains(c["id"].s) && j["state"].s == "on"       // Xcode or a window answers now; GitHub's "on" is only a sign-in
+            return seen(j, c, nil, used: open ? now() : 0)
         }
     }
 }

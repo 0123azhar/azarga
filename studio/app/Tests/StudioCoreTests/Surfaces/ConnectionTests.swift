@@ -168,6 +168,12 @@ final class ConnectionTests: Base {
         XCTAssertFalse(ConnectionCheck.run("nothing", studio: me, home: home)["ok"].truthy)
         XCTAssertFalse(row("codex", me)["trouble"].isNull)
         XCTAssertTrue(Connections.links([["client": "codex", "since": .double(now())]], home: home, github: "off", studio: me).first { $0["id"].s == "codex" }!["trouble"].isNull, "it is connected now, so the old no is out of date")
+        XCTAssertFalse(Connections.links([["client": "codex", "since": .double(now() - 3600)]], home: home, github: "off", studio: me).first { $0["id"].s == "codex" }!["trouble"].isNull,
+                       "it connected before that check, which says nothing about its entry now")
+        GitHubBridge.shared.reset()
+        GitHubBridge.transport = { _ in throw StudioError.value("github-mcp-server closed the connection") }
+        XCTAssertFalse(ConnectionCheck.run("github", studio: me, home: home)["ok"].truthy)
+        XCTAssertFalse(Connections.links([], home: home, github: "on", studio: me).first { $0["id"].s == "github" }!["trouble"].isNull, "signed in is not the same as working")
         XCTAssertNil(ConnectionCheck.runAll()["vscode-tools"], "no window of VS Code is open, which is no fault")
         XCTAssertTrue(ConnectionCheck.refusal("Error: No MCP server named 'game-studio' found.", "Codex", "CODEX_HOME")!.contains("CODEX_HOME"))
         XCTAssertEqual(ConnectionCheck.refusal("\n  blocked by your organisation\nmore", "Codex", "CODEX_HOME"), "blocked by your organisation")
