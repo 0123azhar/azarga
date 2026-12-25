@@ -12,7 +12,7 @@ extension Connections {
     static func agentKey(_ provider: String) -> String { "agent:\(provider)" }
 
     /// {agents, rows, offers, use, attention}. It starts nothing: what had to be asked is the last answer.
-    public static func board(_ links: [JSON]? = nil, home: String = NSHomeDirectory()) -> JSON {
+    public static func board(_ links: [JSON]? = nil, home: String = Connections.home) -> JSON {
         let rows = links ?? Connections.links(Presence.sessions(), home: home, github: nil), agents = Connections.agents()
         let wrong = (agents + rows).filter { !$0["trouble"].isNull }.map { r -> JSON in
             ["id": r["id"], "name": r["name"], "kind": r["kind"], "say": r["trouble"]["say"], "fix": r["trouble"]["fix"]]
@@ -124,6 +124,11 @@ extension Connections {
             return ((look.isNull || look["ok"].truthy) && (r.isNull || r["ok"].truthy), said[0], Array(said.dropFirst()))
         case "repair", "on", "off":
             guard !id.isEmpty else { throw StudioError.value("\(action) needs the id of a connection; `list` shows them") }
+            if only == "agent" || (only.isEmpty && isAgent && app == nil && Harness.named(id) == nil) {
+                guard isAgent, action != "repair" else { throw StudioError.value(isAgent ? "an agent is not repaired; `check` says what it needs" : "no agent \(id); `list` shows them") }
+                if action == "on" { try Models.onboard(id) } else { try Models.removeProvider(id) }
+                return (true, action == "on" ? "\(title(id).name) gets work" : "\(title(id).name) gets no more work", [])
+            }
             let r = get(id) == nil && action != "off" ? addClient(preset: id) : setActive(id, action != "off"), said = r.replacingOccurrences(of: #"^(OK|FAIL) "#, with: "", options: .regularExpression)
             guard r.hasPrefix("OK"), action != "off" else { return (r.hasPrefix("OK"), said, []) }
             let c = ConnectionCheck.run(id), h = Harness.named(id)
@@ -147,8 +152,14 @@ extension Connections {
         }
         switch action {
         case "key":
-            let text = key()
-            if text.isEmpty, Accounts.info(id)["hint"].str != nil { try Accounts.useKey(id) } else { try Accounts.use(key: text, for: id, url: url ?? "", limit: try number(limit)) }
+            let text = key(), most = try number(limit)
+            if text.isEmpty, Accounts.info(id)["hint"].str != nil {
+                guard url == nil else { throw StudioError.value("another gateway needs its key; the one that is kept belongs to its address") }
+                if limit != nil { try Accounts.setLimit(id, most) }
+                try Accounts.useKey(id)
+            } else {                                                // a new key goes where the old one went, unless another address is given
+                try Accounts.use(key: text, for: id, url: url.map { $0 == "none" ? "" : $0 } ?? Accounts.info(id)["url"].s, limit: most)
+            }
         case "plan": try Accounts.usePlan(id)
         case "forget": try Accounts.forget(id)
         default: try Accounts.setLimit(id, try number(words.count > 2 ? words[2] : limit))

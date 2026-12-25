@@ -10,6 +10,7 @@ final class AccountsTests: Base {
     override func setUp() {
         super.setUp()
         Secrets.memory = [:]
+        for p in Config.get("providers").obj.keys { try! Config.set("providers.\(p).sim", false) }        // a simulated provider needs no key
         Accounts.http = { url, _ in throw StudioError.transport("no network in tests: \(url)") }
         Accounts.cli = { _, _ in ShResult(code: 1, out: "", err: "no command line in tests") }
     }
@@ -158,6 +159,86 @@ final class AccountsTests: Base {
         XCTAssertTrue(try rows()[0]["used_pct"].isNull)
         try Accounts.usePlan("claude")
         XCTAssertTrue(try rows().contains { $0["pool"].s == "claude_sub" })
+    }
+
+    /// The owner adds a key because the plan is used up, so the plan's limit must not stop the key, nor the key's the plan.
+    func testALimitStopsOnlyWhatItBelongsTo() throws {
+        try Quota.markThrottled("claude", now() + 5 * 86400, "weekly limit")
+        XCTAssertEqual(try Quota.providerState("claude")["reason"].s, "throttled")
+        try useKey()
+        XCTAssertTrue(try Quota.providerState("claude")["eligible"].truthy)
+        try Quota.markThrottled("claude", now() + 600, "429 on the key")
+        XCTAssertEqual(try Quota.providerState("claude")["reason"].s, "throttled")
+        try DB.kvChange("throttle") { $0["claude"] = nil }                                 // the plan's week is over
+        try Accounts.usePlan("claude")
+        XCTAssertNotEqual(try Quota.providerState("claude")["reason"].s, "throttled")
+    }
+
+    /// Whoever saves a key has not switched the provider on yet, and without models it could not work.
+    func testAKeyDoesNotSwitchAProviderOn() throws {
+        try Config.unset("providers.gemini")
+        try useKey("gemini", "AIzaSy-google-1234")
+        XCTAssertFalse(Providers.names().contains("gemini"))
+        XCTAssertEqual(Accounts.mode("gemini"), .key)
+        try useKey()
+        XCTAssertTrue(Providers.names().contains("claude"), "one that is on stays on")
+    }
+
+    /// A replay and a throwaway studio have the owner's settings and not the owner's Keychain.
+    func testASimulatedProviderNeedsNoKey() throws {
+        try useKey()
+        Secrets.memory = [:]; Secrets.seen = [:]
+        XCTAssertFalse(try Quota.providerState("claude")["eligible"].truthy)
+        try Config.set("providers.claude.sim", true)
+        XCTAssertTrue(try Quota.providerState("claude")["eligible"].truthy)
+    }
+
+    /// A run that ran out of time tells no cost. With nothing counted, a limit would never be reached.
+    func testARunWithoutAReportCountsLikeAnAverageOne() throws {
+        struct Ends: SyncAgentBackend {
+            let name = "claude", how: String
+            func run(_ spec: RunSpec, onSession: (@Sendable (String) -> Void)?) throws -> RunResult {
+                if how == "cancelled" { throw SwilError.cancelled }
+                var r = RunResult(ok: false, provider: "claude")
+                if how == "reported" { r.costUsd = 3 }
+                return r
+            }
+        }
+        try useKey(limit: 10)
+        var time = 0.0
+        Metered.clock = { time += 60; return time }
+        defer { Metered.clock = now }
+        func end(_ how: String) { _ = try? Metered(inner: Ends(how: how)).run(RunSpec(prompt: "x", cwd: tmp), onSession: nil) }
+        end("reported"); end("timeout"); end("cancelled")
+        XCTAssertEqual(Accounts.spent("claude")["usd"].dbl, 9)
+        XCTAssertEqual(Accounts.spent("claude")["runs"].int, 3)
+        Metered.clock = { time += 0.5; return time }
+        end("timeout")
+        XCTAssertEqual(Accounts.spent("claude")["usd"].dbl, 9, "what was refused at once cost nothing")
+    }
+
+    /// Apple's `security` cuts a long line and says nothing, and a key that is still there must not be called deleted.
+    func testTheKeychainDoesWhatIsSaid() throws {
+        let tool = Secrets.tool
+        defer { Secrets.tool = tool; Secrets.memory = [:]; Secrets.seen = [:] }
+        XCTAssertTrue(try Secrets.command("claude", String(repeating: "a", count: 3500)).contains(" -w aaa"), "a token of a gateway can be this long")
+        XCTAssertThrowsError(try Secrets.command("claude", String(repeating: "a", count: 4096)))
+        XCTAssertThrowsError(try Secrets.command("claude", String(repeating: "\"", count: 2100)))
+        XCTAssertTrue(try Secrets.command("claude", "a\"b;c$d'e").contains(" -X 6122623b63246427"), "nothing of a key is read as a command")
+        XCTAssertTrue(try Secrets.command("claude", "-starts-with-a-dash").contains(" -X "))
+        Secrets.memory = nil
+        var kept = "the-key-that-works", lines: [String] = []
+        Secrets.tool = { args, input in
+            if args[0] == "find-generic-password" { return ShResult(code: 0, out: kept, err: "") }
+            if args[0] == "delete-generic-password" { return ShResult(code: 36, out: "", err: "interaction is not allowed") }
+            lines.append(input ?? ""); kept = lines.count == 1 ? "cut" : "the-key-that-works"
+            return ShResult(code: 0, out: "", err: "")
+        }
+        XCTAssertThrowsError(try Secrets.write("claude", "a-new-key-1234"))
+        XCTAssertTrue(lines.last!.contains("-w the-key-that-works"), "the old one is put back")
+        XCTAssertThrowsError(try Secrets.write("claude", nil), "it is still there")
+        Secrets.tool = { _, _ in ShResult(code: 44, out: "", err: "not found") }
+        XCTAssertNoThrow(try Secrets.write("claude", nil))
     }
 
     func testBackToThePlanAndForgetting() throws {

@@ -6,6 +6,9 @@ import Foundation
 /// - server: an MCP server the studio's agents use. Active = flag; built-in `github` and `xcode-tools` gate the bridges.
 /// Config `connections` stores added records and edits of built-ins (same id wins); `connections_hidden` lists deleted built-ins.
 public enum Connections {
+    /// The folder with the settings of the other apps. The tests have one of their own, so that none of them reaches the owner's apps.
+    public static var home = NSHomeDirectory()
+
     static let builtins: [JSON] = ["vscode", "claude-desktop", "claude-code", "codex", "xcode"].compactMap(Harness.named).map { h in
         merged(h.record, h.id == "xcode" ? ["builtin": true, "pair": "xcode-tools"] : ["builtin": true])
     } + [
@@ -22,7 +25,7 @@ public enum Connections {
         .map { ($0.id, $0.name, $0.files[0], $0.key, $0.match) }
 
     /// The apps of the catalogue that are not in the list, and whether each is on this Mac.
-    static func offers(home: String = NSHomeDirectory()) -> [JSON] {
+    static func offers(home: String = Connections.home) -> [JSON] {
         let have = Set(all().map { $0["id"].s })
         return Harness.all.filter { !have.contains($0.id) }.map { ["id": J($0.id), "name": J($0.name), "maker": J($0.maker), "found": .bool(Harness.found($0, home))] }
     }
@@ -74,11 +77,16 @@ public enum Connections {
         return paths.first { FileManager.default.fileExists(atPath: $0) } ?? paths[0]
     }
     private static func form(_ c: JSON) -> Harness.Form { c["key"].s == "toml" ? .toml : Harness.named(c["id"].s)?.form ?? .typed }
-    /// The names that lead to the entry. opencode's first version listed its servers directly under `mcp`.
-    private static func place(_ c: JSON, _ text: String) -> [String] {
-        let names = c["key"].s.split(separator: ".").map(String.init)
-        if form(c) == .opencode, let old = ConfigFile.value(text, ["mcp"])?.obj, old["servers"] == nil, old.values.contains(where: { !$0["type"].s.isEmpty }) { return ["mcp", Harness.entryName] }
-        return names + [Harness.entryName]
+    /// The names that lead to the entry. A dot leads deeper into the file for an app that the catalogue describes so, or where the file is like that: else
+    /// it belongs to the name ("amp.mcpServers"). opencode's first version listed its servers directly under `mcp`; `old` says so for a file without any.
+    private static func place(_ c: JSON, _ text: String, old: () -> Bool = { false }) -> [String] {
+        let key = c["key"].s, names = key.split(separator: ".").map(String.init)
+        if form(c) == .opencode {
+            let mcp = ConfigFile.value(text, ["mcp"])?.obj ?? [:]
+            if mcp["servers"] == nil, mcp.isEmpty ? old() : mcp.values.contains(where: { !$0["type"].s.isEmpty }) { return ["mcp", Harness.entryName] }
+        }
+        let deeper = Harness.named(c["id"].s)?.key == key || (names.count > 1 && ConfigFile.value(text, [key]) == nil && ConfigFile.value(text, [names[0]]) != nil)
+        return (deeper ? names : [key]) + [Harness.entryName]
     }
 
     /// Write (or remove) the studio entry in a client app's MCP config.
@@ -91,7 +99,7 @@ public enum Connections {
                     let off = ConfigFile.tomlValue(text, Harness.table, "enabled") == .bool(false)
                     return try ConfigFile.toml(text, Harness.table, to: remove ? nil : Harness.keys(studio) + (off ? [.init("enabled", "true")] : []))
                 }
-                let at = place(c, text)
+                let at = place(c, text, old: { !remove && Harness.oldOpencode() })
                 if remove { return try ConfigFile.json(text, at, to: nil) }                 // not `remove ? nil : …`, which is the value null
                 return try ConfigFile.json(text, at, to: Harness.entry(form(c), studio, over: ConfigFile.value(text, at)))
             } catch { throw StudioError.value("\(p): \(error)") }
@@ -143,13 +151,13 @@ public enum Connections {
     }
 
     /// Does the client's config hold the studio entry right now?
-    public static func configured(_ c: JSON, home: String = NSHomeDirectory()) -> Bool { launch(c, home: home) != nil }
+    public static func configured(_ c: JSON, home: String = Connections.home) -> Bool { launch(c, home: home) != nil }
 
     /// Write the entry again as this studio needs it; what the owner added to it stays.
-    public static func repair(_ id: String, studio: String = Config.studioBin(), home: String = NSHomeDirectory()) -> String { setActive(id, true, studio: studio, home: home) }
+    public static func repair(_ id: String, studio: String = Config.studioBin(), home: String = Connections.home) -> String { setActive(id, true, studio: studio, home: home) }
 
     /// Calls of the owner tools and of the studio's bridges in the last days: which connection was used, how often, and how many calls failed.
-    static func use(days: Double = 7, home: String = NSHomeDirectory()) -> JSON {
+    static func use(days: Double = 7, home: String = Connections.home) -> JSON {
         let rows = (try? DB.q("SELECT ref, COALESCE(json_extract(data,'$.client'),'') app, COUNT(*) n, SUM(CASE WHEN json_extract(data,'$.ok') THEN 0 ELSE 1 END) bad, MAX(ts) at "
                               + "FROM audit WHERE event='mcp.call' AND ts>? GROUP BY 1,2", now() - days * 86400)) ?? []
         let bridges = ["github_": "github", "xcode_": "xcode-tools", "vscode_": "vscode-tools"], apps = all().filter { $0["kind"].s == "client" }
@@ -166,7 +174,7 @@ public enum Connections {
     }
     private static func fits(_ c: JSON, _ client: String) -> Bool { c["match"].s.split(separator: "|").contains { client.lowercased().contains($0) } }
 
-    public static func isActive(_ id: String, home: String = NSHomeDirectory()) -> Bool {
+    public static func isActive(_ id: String, home: String = Connections.home) -> Bool {
         guard let c = get(id) else { return false }
         return c["kind"].s == "client" ? configured(c, home: home) : c["active"].optBool ?? true
     }
@@ -181,7 +189,7 @@ public enum Connections {
     }
 
     public static func addClient(preset: String = "", name: String = "", path: String = "", key: String = "mcpServers", match: String = "",
-                                 studio: String = Config.studioBin(), home: String = NSHomeDirectory()) -> String {
+                                 studio: String = Config.studioBin(), home: String = Connections.home) -> String {
         var c: JSON
         if let b = builtins.first(where: { $0["id"].s == preset }) { c = b }
         else if let h = Harness.named(preset) { c = h.record
@@ -210,7 +218,7 @@ public enum Connections {
     }
 
     /// Deactivate or reactivate without deleting: a client loses/regains its config entry, a server is skipped/used.
-    public static func setActive(_ id: String, _ on: Bool, studio: String = Config.studioBin(), home: String = NSHomeDirectory()) -> String {
+    public static func setActive(_ id: String, _ on: Bool, studio: String = Config.studioBin(), home: String = Connections.home) -> String {
         guard var c = get(id) else { return "FAIL unknown connection \(id)" }
         if c["kind"].s == "client" {
             do { return try writeClient(c, remove: !on, studio: studio, home: home) } catch { return "FAIL \(c["name"].s): \(error)" }
@@ -220,7 +228,7 @@ public enum Connections {
     }
 
     /// Change a connection's settings. Client: name, path, key, match (moves the entry when active). Server: name, target.
-    public static func update(_ id: String, _ f: [String: String], studio: String = Config.studioBin(), home: String = NSHomeDirectory()) -> String {
+    public static func update(_ id: String, _ f: [String: String], studio: String = Config.studioBin(), home: String = Connections.home) -> String {
         guard let old = get(id) else { return "FAIL unknown connection \(id)" }
         if old["kind"].s == "server" {
             if old["builtin"].truthy { return "FAIL \(old["name"].s) is built in: it can be deactivated, not reconfigured" }
@@ -239,7 +247,7 @@ public enum Connections {
     }
 
     /// Delete: a client loses its config entry; a built-in is hidden (re-add it from Add connection), an added one is forgotten.
-    public static func delete(_ id: String, studio: String = Config.studioBin(), home: String = NSHomeDirectory()) -> String {
+    public static func delete(_ id: String, studio: String = Config.studioBin(), home: String = Connections.home) -> String {
         guard let c = get(id) else { return "FAIL unknown connection \(id)" }
         do {
             if c["kind"].s == "client" { _ = try writeClient(c, remove: true, studio: studio, home: home) }    // forgotten here, it would still start the studio
@@ -304,6 +312,8 @@ public enum Connections {
             let last = checks[c["id"].s]
             guard !last.isNull, last["mark"].s == ConnectionCheck.mark(c, entry) else { return j }
             var j = j
+            let works = j["live"].int > 0 || (c["builtin"].truthy && c["kind"].s == "server" && j["state"].s == "on")      // it is in use, so an older no is out of date
+            if works, !last["ok"].truthy { return j }
             j["check"] = last
             if j["trouble"].isNull, !last["ok"].truthy { j["trouble"] = ["say": last["say"], "fix": "check"] }
             return j

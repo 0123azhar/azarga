@@ -312,7 +312,7 @@
       0,
       3
     ],
-    "usage": "[check [ID] | repair ID | on ID | off ID | key PROVIDER | plan PROVIDER | forget PROVIDER | limit PROVIDER AMOUNT] [--url GATEWAY] [--limit AMOUNT]"
+    "usage": "[check [ID] | repair ID | on ID | off ID | key PROVIDER | plan PROVIDER | forget PROVIDER | limit PROVIDER AMOUNT] [--url GATEWAY|none] [--limit AMOUNT]"
   },
   {
     "help": "attach the studio to Claude, Codex, Xcode and VS Code chats (owner MCP tools; release approvals stay with you on the Mac)",

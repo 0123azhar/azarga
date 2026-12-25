@@ -603,7 +603,7 @@ final class ModelsTests: Base {
         var command: [String] = []
         Providers.logoutRunner = { command = $0; return ShResult(code: 0, out: "", err: "") }
 
-        try Models.signOutProvider("claude", studio: "/bin/studio", home: tmp)
+        try Models.signOutProvider("claude")
 
         XCTAssertEqual(command, ["/bin/claude", "auth", "logout"])
         XCTAssertFalse(Providers.names().contains("claude"))

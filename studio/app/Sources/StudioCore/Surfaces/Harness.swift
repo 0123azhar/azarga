@@ -54,6 +54,13 @@ struct Harness {
          "gemini": ["/Library/Application Support/GeminiCli/settings.json"]][id] ?? []
     }
 
+    /// Whether the opencode of this Mac is of the first version, which keeps its servers in another place. Test hook.
+    static var oldOpencode: () -> Bool = {
+        let bin = Config.findBin("opencode")
+        guard NSClassFromString("XCTestCase") == nil, !bin.isEmpty else { return false }
+        return Rx(#"\d+(?=\.\d)"#).first(Sh.run([bin, "--version"], timeout: 15).text)?[0] == "1"
+    }
+
     /// Whether the app is on this Mac: its app, its command or its config file. Test hook.
     static var found: (Harness, _ home: String) -> Bool = { h, home in
         app(h, home) != nil || h.commands.contains { !Config.findBin($0).isEmpty } || h.files.contains { Files.exists(Connections.expand($0, home)) }

@@ -50,7 +50,7 @@ public enum ConnectionCheck {
 
     /// Checks one connection and keeps the answer: ok, say, at, ms, tools (how many), names. It can take half a minute, so never call it from a view.
     @discardableResult
-    public static func run(_ id: String, studio: String = Config.studioBin(), home: String = NSHomeDirectory()) -> JSON {
+    public static func run(_ id: String, studio: String = Config.studioBin(), home: String = Connections.home) -> JSON {
         guard Connections.get(id) != nil else { return ["ok": false, "say": J("no connection \(id)")] }
         let r = answer(id, studio, home)
         keep([id: r])
@@ -63,7 +63,7 @@ public enum ConnectionCheck {
         var out: JSON = ["at": .double(began), "mark": J(mark(c, entry))]
         do {
             let names = try tools(c, entry, studio, home)
-            if c["kind"].s == "client", home == NSHomeDirectory() || NSClassFromString("XCTestCase") != nil, let no = verdict(id) { throw StudioError.value(no) }
+            if c["kind"].s == "client", home == Connections.home || NSClassFromString("XCTestCase") != nil, let no = verdict(id) { throw StudioError.value(no) }
             out["ok"] = true
             out["tools"] = J(names.count)
             out["names"] = J(Array(names.sorted().prefix(200)))
@@ -96,14 +96,15 @@ public enum ConnectionCheck {
         }
     }
 
-    /// Checks several at once. Xcode asks its owner to allow a new client, so it is left out unless it is live or named.
+    /// Checks several at once. Xcode asks its owner to allow a new client, so it is left out unless it is live or named; VS Code's tools while no window is open.
     @discardableResult
     public static func runAll(_ ids: [String]? = nil) -> [String: JSON] {
-        let want = ids ?? Connections.all().filter { Connections.isActive($0["id"].s) && ($0["id"].s != "xcode-tools" || XcodeBridge.isLive) }.map { $0["id"].s }
+        let asleep = Set((XcodeBridge.isLive ? [] : ["xcode-tools"]) + (VSCodeBridge.report()["windows"].arr.isEmpty ? ["vscode-tools"] : []))
+        let want = ids ?? Connections.all().map { $0["id"].s }.filter { !asleep.contains($0) && Connections.isActive($0) }
         var out: [String: JSON] = [:]
         let lock = NSLock()
         DispatchQueue.concurrentPerform(iterations: want.count) { i in
-            let r = answer(want[i], Config.studioBin(), NSHomeDirectory())
+            let r = answer(want[i], Config.studioBin(), Connections.home)
             lock.withLock { out[want[i]] = r }
         }
         keep(out)

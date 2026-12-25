@@ -14,6 +14,7 @@ final class ConnectionBoardTests: Base {
         let ask = ConnectionCheck.ask, cli = Accounts.cli, http = Accounts.http, found = Harness.found
         restore = [{ ConnectionCheck.ask = ask; Accounts.cli = cli; Accounts.http = http; Harness.found = found; Config.binOverride = nil; Secrets.memory = [:]; Secrets.seen = [:] }]
         Secrets.memory = [:]; Secrets.seen = [:]
+        for p in Config.get("providers").obj.keys { try Config.set("providers.\(p).sim", false) }          // a simulated provider needs no key
         Config.binOverride = { $0 == "gemini" ? "" : "/x/\($0)" }
         Harness.found = { h, _ in ["claude-code", "codex", "zed"].contains(h.id) }
         ConnectionCheck.ask = { _, _ in ["a", "b"] }
@@ -174,6 +175,49 @@ final class ConnectionBoardTests: Base {
         XCTAssertEqual(rows["codex"]?["rules"].s, rules)
         XCTAssertEqual(rows["zed"]?["rules"].s, "")
         XCTAssertEqual(try AppState.state()["connections"]["agents"].arr.count, Providers.allNames().count, "the window has the board in its state")
+    }
+
+    /// `agent:codex` is the agent, also for on and off: the app of that name keeps its entry.
+    func testAnAgentIsSwitchedAndItsAppIsNot() throws {
+        XCTAssertTrue(try Connections.act("off", "agent:codex").ok)
+        XCTAssertFalse(Providers.names().contains("codex"))
+        XCTAssertThrowsError(try Connections.act("off", "agent:claude"), "the last one stays")
+        let auth = Providers.authChecker
+        defer { Providers.authChecker = auth }
+        Providers.authChecker = { _, _ in ["authenticated": true, "message": "Signed in."] }
+        XCTAssertTrue(try Connections.act("on", "agent:codex").ok)
+        XCTAssertTrue(Providers.names().contains("codex"))
+        XCTAssertThrowsError(try Connections.act("repair", "agent:codex"))
+        XCTAssertThrowsError(try Connections.act("off", "agent:docs"))
+        XCTAssertFalse(Connections.isActive("codex"), "nothing was written into the app's file")
+    }
+
+    /// Signing out changes who the agent works for. What the apps may do is another connection.
+    func testSigningOutLeavesTheAppsAlone() throws {
+        let logout = Providers.logoutRunner
+        defer { Providers.logoutRunner = logout }
+        Providers.logoutRunner = { _ in ShResult(code: 0, out: "", err: "") }
+        XCTAssertTrue(Connections.setActive("claude-code", true, studio: "/x/studio").hasPrefix("OK"))
+        try Models.signOutProvider("claude")
+        XCTAssertFalse(Providers.names().contains("claude"))
+        XCTAssertTrue(Connections.isActive("claude-code"))
+    }
+
+    func testANewKeyKeepsTheLimitAndTheGateway() throws {
+        func run(_ words: [String], url: String? = nil, limit: String? = nil, key: String = "") throws { _ = try Connections.command(words, url: url, limit: limit) { key } }
+        var asked: [String] = []
+        Accounts.http = { url, _ in asked.append(url); return (200, Data(#"{"data": [{"id": "m"}]}"#.utf8)) }
+        try run(["key", "claude"], url: "https://llm.example.com", limit: "25", key: "company-token-1234")
+        try run(["key", "claude"], key: "company-token-5678")
+        XCTAssertEqual(asked.last, "https://llm.example.com/v1/models?limit=1000", "a gateway's token is not for anybody else")
+        XCTAssertEqual([Accounts.info("claude")["url"].s, Accounts.info("claude")["hint"].s], ["https://llm.example.com", "…5678"])
+        XCTAssertEqual(Accounts.info("claude")["limit"].dbl, 25)
+        try run(["plan", "claude"])
+        try run(["key", "claude"], limit: "10")
+        XCTAssertEqual(Accounts.info("claude")["limit"].dbl, 10, "a limit counts for the kept key too")
+        XCTAssertThrowsError(try run(["key", "claude"], url: "https://other.example"), "the kept key is not for another address")
+        try run(["key", "claude"], url: "none", key: key)
+        XCTAssertEqual(asked.last, "https://api.anthropic.com/v1/models?limit=1000")
     }
 
     func testAKeyByTheCommand() throws {

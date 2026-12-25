@@ -37,6 +37,7 @@ class Base: XCTestCase {
     private static func offline(home: String) {
         setenv("GAME_STUDIO_HOME", Files.join(home, "gshome"), 1)
         Config.userStudioHome = Files.join(home, "user-home", ".game-studio")      // never the owner's real toolkit pointer
+        Connections.home = Files.join(home, "user-home")                           // nor the settings of the owner's apps
         XcodeBridge.transport = { _ in ["result": ["tools": []]] }
         XcodeBridge.shared.reset()
         GitHubBridge.transport = { _ in ["result": ["tools": []]] }

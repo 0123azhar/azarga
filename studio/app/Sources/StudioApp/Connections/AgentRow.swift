@@ -37,7 +37,7 @@ struct AgentRow: View {
                     if !a["trouble"].isNull { LinkTroubles(wrong: [trouble]) }
                     account
                     room
-                    if a["installed"].truthy { models }
+                    if a["installed"].truthy, !a["models"].isNull { models }
                     facts
                 }.padding(16)
             }
@@ -114,7 +114,13 @@ struct AgentRow: View {
     private func choose(_ way: String) {
         if way == "plan" { if asking { asking = false; key = "" } else if keyed { pay("\(name) runs on the plan") { try Accounts.usePlan(id) } } }
         else if kept, !keyed { pay("\(name) runs on the API key") { try Accounts.useKey(id) } }
-        else if !keyed { asking = true }
+        else if !keyed { ask() }
+    }
+    /// Opens the form with what holds now, so that a new key keeps the limit and the gateway of the old one.
+    private func ask() {
+        let now = a["account"], most = now["limit"].dbl
+        limit = most > 0 ? String(format: "%g", most) : ""; url = now["url"].s; gateway = !url.isEmpty; key = ""
+        asking = true
     }
     private func pay(_ done: String, _ f: @escaping () throws -> Void) {
         store.act(key: "account-\(id)", { AppState.change(done) { try f() } }) { r in
@@ -147,7 +153,7 @@ struct AgentRow: View {
                 limitField
                 Button("Set") { pay("The limit of \(name) is set") { try Accounts.setLimit(id, amount()) } }.buttonStyle(Pill()).disabled(limit.isEmpty || busy)
                 Spacer(minLength: 8)
-                Button("Another key…") { asking = true }.buttonStyle(Pill())
+                Button("Another key…") { ask() }.buttonStyle(Pill())
                 Button("Remove key…") { forgetting = true }.buttonStyle(Pill())
             }
         }
@@ -156,10 +162,10 @@ struct AgentRow: View {
         VStack(alignment: .leading, spacing: 10) {
             SecureField("API key of \(a["maker"].s.isEmpty ? name : a["maker"].s)", text: $key).textFieldStyle(.roundedBorder).frame(maxWidth: 440).onSubmit(save)
             limitField
-            DisclosureGroup("Through a gateway of your organisation", isExpanded: $gateway) {
+            DisclosureGroup("Through a gateway of your organisation\(url.isEmpty ? "" : ": " + (URL(string: url)?.host ?? url))", isExpanded: $gateway) {
                 VStack(alignment: .leading, spacing: 4) {
                     TextField("https://llm.example.com", text: $url).textFieldStyle(.roundedBorder).frame(maxWidth: 440)
-                    Text("Give the key of the gateway above. It has to speak \(a["maker"].s.isEmpty ? "the provider" : a["maker"].s)'s own API.").font(.caption).foregroundStyle(Theme.muted)
+                    Text("Give the key of the gateway above. Leave the address empty for \(a["maker"].s.isEmpty ? "the provider" : a["maker"].s) itself. It has to speak \(a["maker"].s.isEmpty ? "the provider" : a["maker"].s)'s own API.").font(.caption).foregroundStyle(Theme.muted)
                 }.padding(.top, 6)
             }.font(.callout).foregroundStyle(Theme.muted)
             HStack(spacing: 10) {
@@ -189,8 +195,10 @@ struct AgentRow: View {
     }
     private func save() {
         guard !key.isEmpty, !busy else { return }
-        let k = key, u = gateway ? url : ""
-        pay("\(name) runs on your API key") { try Accounts.use(key: k, for: id, url: u, limit: amount()) }
+        let k = key, u = url
+        let most: Double
+        do { most = try amount() } catch { store.say("\(error)", failed: true); return }
+        pay("\(name) runs on your API key") { try Accounts.use(key: k, for: id, url: u, limit: most) }
     }
 
     // ------------------------------------------------------------ the room

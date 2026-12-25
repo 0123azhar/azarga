@@ -23,7 +23,7 @@ enum Secrets {
 
     static func read(_ account: String) -> String? {
         let key = memory.map { $0[account] ?? "" } ?? {
-            let r = Sh.run(["/usr/bin/security", "find-generic-password", "-s", service, "-a", account, "-w"], timeout: 15)
+            let r = tool(["find-generic-password", "-s", service, "-a", account, "-w"], nil)
             return r.ok ? r.out.trimmed : ""
         }()
         lock.withLock { known[account] = (now(), !key.isEmpty) }
@@ -39,10 +39,27 @@ enum Secrets {
     static func write(_ account: String, _ value: String?) throws {
         defer { lock.withLock { known[account] = nil } }
         if memory != nil { memory?[account] = value; return }
-        guard let value else { _ = Sh.run(["/usr/bin/security", "delete-generic-password", "-s", service, "-a", account], timeout: 15); return }
-        let hex = value.utf8.map { String(format: "%02x", $0) }.joined()
-        _ = Sh.run(["/usr/bin/security", "-i"], input: "add-generic-password -U -s \(service) -a \(account) -l \"Game Studio: API key for \(account)\" -X \(hex)\n", timeout: 15)
-        guard read(account) == value else { throw StudioError.value("the Keychain did not keep the key; is it unlocked?") }
+        guard let value else {
+            let r = tool(["delete-generic-password", "-s", service, "-a", account], nil)
+            guard r.ok || r.code == 44 else { throw StudioError.value("the Keychain did not delete the key (\(r.text.trimmed.cut(120))); is it unlocked?") }      // 44: there is none
+            return
+        }
+        let line = try command(account, value), before = read(account)
+        _ = tool(["-i"], line)
+        guard read(account) == value else {
+            if let before, let old = try? command(account, before) { _ = tool(["-i"], old) }             // the key that worked stays
+            throw StudioError.value("the Keychain did not keep the key; is it unlocked?")
+        }
+    }
+    /// Test hook: Apple's `security`.
+    static var tool: (_ args: [String], _ input: String?) -> ShResult = { Sh.run(["/usr/bin/security"] + $0, input: $1, timeout: 15) }
+
+    /// The line that keeps a secret. `security` cuts a line after 4,096 bytes without a word, and a key in hex is twice as long.
+    static func command(_ account: String, _ value: String) throws -> String {
+        let plain = Rx("^[A-Za-z0-9._~+/=:-]+$").test(value) && !value.hasPrefix("-")
+        let line = "add-generic-password -U -s \(service) -a \(account) -l \"Game Studio: API key for \(account)\" " + (plain ? "-w \(value)" : "-X " + value.utf8.map { String(format: "%02x", $0) }.joined()) + "\n"
+        guard line.utf8.count <= 4000 else { throw StudioError.value("this key is too long for the Keychain (\(value.utf8.count) characters; about \(plain ? 3800 : 1900) fit)") }
+        return line
     }
 }
 
@@ -73,7 +90,8 @@ public enum Accounts {
 
     /// {mode, hint, url, limit, checked, models}; the key itself is never in it.
     public static func info(_ provider: String) -> JSON { Config.get("providers.\(provider).account") }
-    public static func mode(_ provider: String) -> Mode { Mode(rawValue: info(provider)["mode"].s) ?? .plan }
+    /// A simulated provider (a replay, a throwaway studio) needs no key.
+    public static func mode(_ provider: String) -> Mode { Config.get("providers.\(provider).sim").truthy ? .plan : Mode(rawValue: info(provider)["mode"].s) ?? .plan }
     /// What the limit of a provider counts: Claude Code reports what a run cost; the others report only tokens.
     public static func unit(_ provider: String) -> String { Providers.adapter(provider) == "claude" ? "usd" : "million tokens" }
     public static func amount(_ v: Double, _ provider: String) -> String {
@@ -118,7 +136,10 @@ public enum Accounts {
         try DB.audit("provider.account", actor: "owner", ["provider": J(provider), "mode": J(mode.rawValue)])
         _ = try? Quota.releaseWaits("\(provider) is paid in another way")
     }
-    private static func save(_ provider: String, _ account: JSON) throws { try Config.set("providers.\(provider).account", account) }
+    private static func save(_ provider: String, _ account: JSON) throws {
+        if Config.get("providers.\(provider).models").isNull { try Config.set("providers.\(provider).enabled", false) }      // Gemini before its first use: a key does not switch it on
+        try Config.set("providers.\(provider).account", account)
+    }
 
     /// The address of a gateway without its last slash. Only this Mac may be asked without encryption, because the key goes with every request.
     static func address(_ url: String) throws -> String {
@@ -202,6 +223,12 @@ public enum Accounts {
         }
     }
 
+    /// A run that was stopped, or ran out of time, reports nothing. It counts like an average run of the month, so that a limit still holds.
+    static func addUnknown(_ provider: String) {
+        let s = spent(provider), n = max(1, s["runs"].dbl)
+        add(provider, usd: s["usd"].dbl / n, tokens: Int(s["tokens"].dbl / n))
+    }
+
     /// How much of the limit is used, in percent; 0 without one.
     public static func usedPct(_ provider: String) -> Double {
         let limit = info(provider)["limit"].dbl, s = spent(provider)
@@ -250,7 +277,7 @@ public enum Accounts {
             login = Rx("api key", ci: true).test(r.text) ? "API key of the command line" : "ChatGPT plan"
         default:
             // Gemini CLI has no command that tells. Its settings name the way it signs in, not whether that still works.
-            let way = JSON.parse(Files.read(Files.join(NSHomeDirectory(), ".gemini/settings.json")) ?? "")?["security"]["auth"]["selectedType"].s ?? ""
+            let way = JSON.parse(Files.read(Files.join(Connections.home, ".gemini/settings.json")) ?? "")?["security"]["auth"]["selectedType"].s ?? ""
             ok = !way.isEmpty; out["checked"] = false
             login = ["oauth-personal": "Google account", "gemini-api-key": "API key of the command line", "vertex-ai": "Google Cloud"][way] ?? way
         }
@@ -264,12 +291,22 @@ public enum Accounts {
 
 /// Counts what each attempt of a run on an API key cost.
 struct Metered: SyncAgentBackend {
+    /// What ended sooner without a report was refused, or never began, and cost nothing.
+    static let brief = 20.0
+    /// Test hook.
+    static var clock: () -> Double = now
     let inner: Provider
     var name: String { inner.name }
     func run(_ spec: RunSpec, onSession: (@Sendable (String) -> Void)?) throws -> RunResult {
         guard Accounts.mode(name) == .key else { return try inner.run(spec, onSession: onSession) }
-        let r = try inner.run(spec, onSession: onSession)
-        Accounts.add(name, usd: r.costUsd ?? 0, tokens: r.usage["input"].int + r.usage["output"].int)
+        let began = Self.clock(), r: RunResult
+        do { r = try inner.run(spec, onSession: onSession) } catch {
+            if Self.clock() - began >= Self.brief { Accounts.addUnknown(name) }
+            throw error
+        }
+        let tokens = r.usage["input"].int + r.usage["output"].int
+        if r.costUsd == nil, tokens == 0 { if Self.clock() - began >= Self.brief { Accounts.addUnknown(name) } }
+        else { Accounts.add(name, usd: r.costUsd ?? 0, tokens: tokens) }
         return r
     }
 }

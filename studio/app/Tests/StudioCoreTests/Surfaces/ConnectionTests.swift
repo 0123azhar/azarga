@@ -85,6 +85,47 @@ final class ConnectionTests: Base {
         XCTAssertFalse(Connections.offers(home: home).contains { $0["id"].s == "cursor" })
     }
 
+    /// "amp.mcpServers" is one name, as in the settings of VS Code; "mcp.servers" of an own app leads deeper when its file is like that.
+    func testADotInTheServersKey() throws {
+        let me = try studio(), flat = Files.join(home, "amp.json"), deep = Files.join(home, "deep.json")
+        try Files.write(flat, "{\"amp.mcpServers\": {\"docs\": {\"command\": \"x\"}}}")
+        try Files.write(deep, "{\"mcp\": {\"servers\": {}}}")
+        for (name, file, at) in [("Amp", flat, ["amp.mcpServers"]), ("Deep", deep, ["mcp", "servers"])] {
+            XCTAssertTrue(Connections.addClient(name: name, path: file, key: at.joined(separator: "."), studio: me, home: home).hasPrefix("OK"))
+            XCTAssertNotNil(ConfigFile.value(Files.read(file)!, at + ["game-studio"]), Files.read(file)!)
+            XCTAssertTrue(Connections.isActive(name.lowercased(), home: home))
+        }
+        XCTAssertNotNil(ConfigFile.value(Files.read(flat)!, ["amp.mcpServers", "docs"]))
+        XCTAssertNil(ConfigFile.value(Files.read(flat)!, ["amp"]))
+        try Files.write(flat, "{}")
+        XCTAssertTrue(Connections.setActive("amp", true, studio: me, home: home).hasPrefix("OK"))
+        XCTAssertNotNil(ConfigFile.value(Files.read(flat)!, ["amp.mcpServers", "game-studio"]))
+    }
+
+    /// Without another server its file does not tell which opencode reads it; the program does.
+    func testAnEmptyFileOfOpencode() throws {
+        let me = try studio(), before = Harness.oldOpencode
+        defer { Harness.oldOpencode = before }
+        for (old, at) in [(true, ["mcp", "game-studio"]), (false, ["mcp", "servers", "game-studio"])] {
+            Harness.oldOpencode = { old }
+            let file = Files.join(home, ".config/opencode/opencode.json")
+            try Files.write(file, "{}")
+            XCTAssertTrue((Connections.get("opencode") == nil ? Connections.addClient(preset: "opencode", studio: me, home: home) : Connections.setActive("opencode", true, studio: me, home: home)).hasPrefix("OK"))
+            XCTAssertNotNil(ConfigFile.value(Files.read(file)!, at), Files.read(file)!)
+            XCTAssertTrue(Connections.isActive("opencode", home: home))
+        }
+    }
+
+    /// `studio connect cursor` and the page speak of the same apps.
+    func testAnAppAttachedByTheCommandIsListed() throws {
+        let me = try studio()
+        XCTAssertNil(Connections.get("cursor"))
+        XCTAssertTrue(OwnerMCP.connect("cursor", remove: false, studio: me, home: home).allSatisfy { $0.hasPrefix("OK") })
+        XCTAssertTrue(row("cursor", me)["active"].truthy)
+        XCTAssertTrue(OwnerMCP.connect("cursor", remove: true, studio: me, home: home).allSatisfy { $0.hasPrefix("OK") })
+        XCTAssertFalse(row("cursor", me)["active"].truthy)
+    }
+
     // ------------------------------------------------------------ the check
 
     func testACheckStartsWhatTheAppWouldStart() throws {
@@ -125,6 +166,9 @@ final class ConnectionTests: Base {
         XCTAssertTrue(Connections.setActive("codex", true, studio: me, home: home).hasPrefix("OK"))
         XCTAssertTrue(ConnectionCheck.run("codex", studio: me, home: home)["say"].s.contains("blocked by requirements"))
         XCTAssertFalse(ConnectionCheck.run("nothing", studio: me, home: home)["ok"].truthy)
+        XCTAssertFalse(row("codex", me)["trouble"].isNull)
+        XCTAssertTrue(Connections.links([["client": "codex", "since": .double(now())]], home: home, github: "off", studio: me).first { $0["id"].s == "codex" }!["trouble"].isNull, "it is connected now, so the old no is out of date")
+        XCTAssertNil(ConnectionCheck.runAll()["vscode-tools"], "no window of VS Code is open, which is no fault")
         XCTAssertTrue(ConnectionCheck.refusal("Error: No MCP server named 'game-studio' found.", "Codex", "CODEX_HOME")!.contains("CODEX_HOME"))
         XCTAssertEqual(ConnectionCheck.refusal("\n  blocked by your organisation\nmore", "Codex", "CODEX_HOME"), "blocked by your organisation")
     }

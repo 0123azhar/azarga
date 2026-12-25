@@ -468,7 +468,7 @@ public final class OwnerMCP {
 
     /// Register (or with remove, unregister) the owner server with Claude desktop, Claude Code, Codex, Xcode agents and VS Code. Each config file is
     /// backed up (`.bak-studio`) before the first change. Returns one line per client.
-    public static func connect(_ which: String, remove: Bool = false, studio: String, home: String = NSHomeDirectory()) -> [String] {
+    public static func connect(_ which: String, remove: Bool = false, studio: String, home: String = Connections.home) -> [String] {
         let all = ["claude-desktop", "claude-code", "codex", "xcode", "vscode"], fm = FileManager.default
         let labels = ["claude-desktop": "Claude desktop (restart it)", "claude-code": "Claude Code (new sessions)", "codex": "Codex / ChatGPT Codex (new sessions)",
                       "xcode": "Xcode agents (Claude Agent, Codex; new conversations)", "vscode": "VS Code (Copilot agent mode and MCP extensions; reload window)"]
@@ -478,13 +478,17 @@ public final class OwnerMCP {
             // Without these, the app has never run here, and an entry of ours alone would be its whole configuration
             let there = id == "vscode" ? (file as NSString).deletingLastPathComponent : ["claude-code", "xcode"].contains(id) ? file : home
             if !fm.fileExists(atPath: there), there != home { return "skip \(labels[id] ?? h.name): not installed" }
-            do { return try Connections.writeClient(c, remove: remove, studio: studio, home: home) } catch { return "FAIL \(id): \(error)" }
+            do {
+                let said = try Connections.writeClient(c, remove: remove, studio: studio, home: home)
+                if !remove, Connections.get(id) == nil { try Connections.store(h.record) }          // the page lists it from now on
+                return said
+            } catch { return "FAIL \(id): \(error)" }
         }
     }
 
     /// MCP link status per outside app for the Home hub diagram: on (a live MCP session right now), off (installed or configured, not live), none (not installed).
     /// Reads config files and Presence (live studio MCP processes); never launches tools.
-    public static func links(home: String = NSHomeDirectory(), remote: JSON, github: String? = nil) -> JSON {
+    public static func links(home: String = Connections.home, remote: JSON, github: String? = nil) -> JSON {
         let sessions = Presence.sessions()
         let signed = remote["clients"].arr.filter { $0["signed_in"].truthy }.count
         let chatgpt: JSON = ["id": "remote", "name": "ChatGPT remote", "kind": "remote", "builtin": true, "active": remote["running"],

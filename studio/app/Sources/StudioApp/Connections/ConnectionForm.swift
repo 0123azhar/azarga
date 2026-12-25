@@ -63,7 +63,7 @@ struct ConnectionForm: View {
         about("The studio adds one entry, game-studio, to the app's own list of tool servers and keeps a copy of the file. The app then starts the studio's tools when it needs them.")
         field("Name", "Cursor", $name)
         file("Its MCP config file", "~/.myapp/mcp.json", $path)
-        field("Where the file lists servers", "mcpServers, servers, a.b for nested names, or toml", $key)
+        field("Where the file lists servers", "mcpServers, servers, or toml", $key)
         field("The name it reports when it connects", "cursor (| between several)", $match)
         if let e = edit.existing, let t = Connections.template(e["id"].s), (t.path, t.key, t.match) != (path, key, match) {
             Button("Back to what the studio knows about \(t.name)") { path = t.path; key = t.key; match = t.match }.buttonStyle(.borderless)

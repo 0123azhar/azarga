@@ -570,10 +570,13 @@ public enum CLI {
             try MCPServer(role: role, project: proj, workId: try a.int("work"), actor: env("STUDIO_ACTOR") ?? "agent:\(role)").serve()
             o.head = ""                                          // stdout belongs to the protocol: print nothing
         },
-        Command(name: "connections", usage: "[check [ID] | repair ID | on ID | off ID | key PROVIDER | plan PROVIDER | forget PROVIDER | limit PROVIDER AMOUNT] [--url GATEWAY] [--limit AMOUNT]",
+        Command(name: "connections", usage: "[check [ID] | repair ID | on ID | off ID | key PROVIDER | plan PROVIDER | forget PROVIDER | limit PROVIDER AMOUNT] [--url GATEWAY|none] [--limit AMOUNT]",
                 help: "what the studio is connected to and whether it works; `key` pays a provider's runs with your API key (asked for, or from a pipe)", pos: 0...3) { a, o in
             let r = try Connections.command(a.pos, url: a["url"], limit: a["limit"]) {
-                if isatty(0) != 0 { return String(cString: getpass("API key (not shown): ")) }
+                if isatty(0) != 0 {                              // not getpass, which cuts a key after 128 characters
+                    var typed = [CChar](repeating: 0, count: 4200)
+                    return readpassphrase("API key (not shown): ", &typed, typed.count, 0) == nil ? "" : String(cString: typed)
+                }
                 return readLine() ?? ""
             }
             o.set(r.ok, r.head, r.rows)
