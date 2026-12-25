@@ -1,4 +1,4 @@
-// A picture of any page without showing the window: `StudioApp --picture diagnostics/patterns FILE.png 1440x1600` (`studio page diagnostics/patterns --save FILE.png` starts it).
+// A picture of any page without showing the window: `StudioApp --picture app/NAME FILE.png 1440x1600` (`studio page diagnostics/patterns --save FILE.png` starts it).
 // Whoever changes a page can look at it while the owner uses the Mac: nothing comes to the front and no mouse moves.
 @_spi(Internal) import SwilChainCore
 import AppKit
@@ -13,16 +13,20 @@ enum Launch {
 }
 
 struct PagePicture {
-    let page: Page, tab: String, file: String, size: NSSize
+    let page: Page, tab: String, file: String, size: NSSize, place: Double?, work: (app: String, id: Int)?
 
     init?(_ args: [String]) {
         guard args.count > 3, args[1] == "--picture" else { return nil }
-        let place = args[2].split(separator: "/", maxSplits: 1).map(String.init), size = (args.count > 4 ? args[4] : "").split(separator: "x").compactMap { Double($0) }
+        let whole = args[2].split(separator: "@", maxSplits: 1).map(String.init), item = (whole.first ?? "").split(separator: "#", maxSplits: 1).map(String.init), place = (item.first ?? "").split(separator: "/", maxSplits: 1).map(String.init), size = (args.count > 4 ? args[4] : "").split(separator: "x").compactMap { Double($0) }
         let name = place.first ?? "", tabs = DiagnosticsPage.Tab.allCases.map(\.rawValue)
         guard Page.ids.contains(name) else { Self.refuse("no page \(name); there are \(Page.ids.joined(separator: ", "))") }
-        guard place.count < 2 || (name == "diagnostics" && tabs.contains(place[1])) else { Self.refuse("no such tab; diagnostics has \(tabs.joined(separator: ", "))") }
-        page = Page.named(place.first ?? "", firstApp: (try? AppState.state())?["apps"].arr.first?["slug"].s)
-        tab = place.count > 1 ? place[1] : ""
+        let apps = name == "app" ? ((try? AppState.state()) ?? [:])["apps"].arr.map { $0["slug"].s } : []
+        guard place.count < 2 || name == "app" || (name == "diagnostics" && tabs.contains(place[1])) else { Self.refuse("no such tab; diagnostics has \(tabs.joined(separator: ", "))") }
+        guard name != "app" || place.count < 2 || apps.contains(place[1]) else { Self.refuse("no app \(place[1]); there are \(apps.joined(separator: ", "))") }
+        page = Page.named(name, firstApp: place.count > 1 ? place[1] : apps.first)
+        tab = name == "diagnostics" && place.count > 1 ? place[1] : ""
+        work = item.count > 1 && place.count > 1 ? Int(item[1]).map { (place[1], $0) } : nil
+        self.place = whole.count > 1 ? Double(whole[1]).map { min(100, max(0, $0)) / 100 } : nil
         file = args[3]
         self.size = size.count == 2 ? NSSize(width: size[0], height: size[1]) : NSSize(width: 1440, height: 1200)
     }
@@ -35,6 +39,8 @@ struct PagePicture {
         app.setActivationPolicy(.prohibited)
         let store = Store(quiet: true)
         store.diagnosticsTab = tab
+        store.trackPlace = place
+        if let work { store.watched[work.app] = work.id }
         let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -20_000, y: -20_000), size: size), styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: .darkAqua)
         let view = NSHostingView(rootView: ContentView(page: page).environmentObject(store))

@@ -531,13 +531,13 @@
     "usage": "[PATH] [SYMBOL]"
   },
   {
-    "help": "change a file by exact text, all or nothing; stdin holds blocks of whole lines: <<<<<<< / old / ======= / new / >>>>>>>",
+    "help": "change files by exact text, all or nothing; stdin holds blocks of whole lines: <<<<<<< / old / ======= / new / >>>>>>>; without <file> each block names its own: <<<<<<< path/to/file",
     "name": "edit",
     "pos": [
-      1,
+      0,
       1
     ],
-    "usage": "<file>"
+    "usage": "[<file>]"
   },
   {
     "help": "do the tests fail without the change? Puts changed sources (not tests) back to --base, runs the command (in quotes), restores them; OK: it fails",
@@ -567,13 +567,40 @@
     "usage": "<PID|APP> [view|tap|type|key|scroll] [LABEL|TEXT|KEY|DY] [--in LABEL] [--save FILE]"
   },
   {
-    "help": "a picture of a page of the studio's own window, drawn in the background (nothing comes to the front, no mouse moves): home, app, usage, diagnostics/patterns; long pages need a tall --size",
+    "help": "a picture of a page of the studio's own window, drawn in the background (nothing comes to the front, no mouse moves): home, app/NAME (app/NAME@40: its last work as it was after 40%; app/NAME#26@40: that of item 26), usage, diagnostics/patterns; long pages need a tall --size",
     "name": "page",
     "pos": [
       1,
       1
     ],
     "usage": "<PAGE[/TAB]> --save FILE [--size 1240x1200]"
+  },
+  {
+    "help": "what is on the connected iPhones and iPads, read only. Alone: is each ready, and does a Mac show its screen (then apps on it record silence); files: an app's, newest first; fetch: copy one here and say what is in it (how long and loud a sound is, the values of a .plist); crashes: the newest report",
+    "name": "device",
+    "pos": [
+      0,
+      3
+    ],
+    "usage": "[files APP [TEXT] | fetch APP FILE | crashes APP] [--device NAME] [--save DIR]"
+  },
+  {
+    "help": "what an earlier session of Claude Code or Codex did. Alone: the last ones; ID: what was asked, where its time and reading went, what failed; --search: how something was done; --calls: some of its calls in full; --story: what was said",
+    "name": "session",
+    "pos": [
+      0,
+      1
+    ],
+    "usage": "[ID] [--folder TEXT] [--search TEXT] [--calls 40-45] [--story]"
+  },
+  {
+    "help": "the studio's own look at an app's code, as its test runs do it: faults that tests do not show, such as a recording nobody listens to; --commit: as the code was then",
+    "name": "audit",
+    "pos": [
+      1,
+      1
+    ],
+    "usage": "<APP|FOLDER> [--commit C]"
   },
   {
     "help": "a work item on one page: state, what it waits for, criteria, the last review and its findings, checks, commits, time, end of its log",

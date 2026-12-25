@@ -74,7 +74,7 @@ struct Rail: View {
             RailRow(title: "Home", icon: "house", page: "home").badge(store.decisions.count).tag(Page.home)
             Section {
                 ForEach(Array(s["apps"].arr.enumerated()), id: \.offset) { _, a in
-                    RailRow(title: a["name"].s, icon: a["state"].s == "active" ? "app.badge" : "pause.circle", page: "app")
+                    RailRow(title: a["name"].s, icon: a["work"].arr.contains { $0["state"].s == "running" } ? "hammer.fill" : a["state"].s == "active" ? "app.badge" : "pause.circle", page: "app")
                         .badge(Question.about(a["slug"].s, in: s).count).tag(Page.app(a["slug"].s))
                 }
             } header: {

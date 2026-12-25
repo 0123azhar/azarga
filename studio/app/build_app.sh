@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build "Game Studio.app" (window app + studio CLI inside) into dist/. Usage: studio/app/build_app.sh [--install] [--package]  (--install runs `swift test` first and refuses on failure; SWILCHAIN_PATH=<checkout> builds against a local SwilChain instead of the pinned one; then copies it to ~/Applications; --package makes a universal build and dist/Game Studio.dmg to share with another Mac)
+# Build "Game Studio.app" (window app + studio CLI inside) into dist/. Usage: studio/app/build_app.sh [--install] [--package]  (--install runs every test first, unless these files have passed on this Mac, and refuses on failure; SWILCHAIN_PATH=<checkout> builds against a local SwilChain instead of the pinned one; then copies it to ~/Applications; --package makes a universal build and dist/Game Studio.dmg to share with another Mac)
 set -euo pipefail
 cd "$(dirname "$0")"
 INSTALL=0; PACKAGE=0; ARCH=""
@@ -19,25 +19,16 @@ fi
 # Guard rail: nothing replaces the installed app unless the whole test suite passes. No flag skips this.
 # Tests and the smoke run below get a scratch home, so they can never touch the real studio data.
 if [ "$INSTALL" = 1 ]; then
-  # A local SwilChain checkout has its own tests; they gate the install too.
-  if [ -n "$SWILCHAIN_PATH" ]; then
-    if ! (cd "$SWILCHAIN_PATH" && swift test > "$SCRATCH/fw.log" 2>&1); then
-      grep -E "error:|failed|Fatal" "$SCRATCH/fw.log" | tail -15
-      echo "FAIL: SwilChain swift test did not pass; the installed app was left as it is"; exit 1
-    fi
-    echo "framework tests: $(grep -E "Executed [0-9]+ tests" "$SCRATCH/fw.log" | tail -1 | sed 's/^[[:space:]]*//')"
-  fi
-  # shellcheck disable=SC2086
-  if ! GAME_STUDIO_HOME="$SCRATCH/gshome" swift test --parallel $RESOLVE > "$SCRATCH/test.log" 2>&1; then
-    grep -E "error:|failed|Fatal" "$SCRATCH/test.log" | tail -15
-    echo "FAIL: swift test did not pass; the installed app was left as it is"; exit 1
-  fi
-  echo "tests: $(grep -cE '^\[[0-9]+/[0-9]+\] Testing ' "$SCRATCH/test.log") passed"
+  # A local SwilChain checkout has its own tests; they gate the install too. Files that passed on this Mac are not tested a second time.
+  # STUDIO_STRICT= : a warning of a newer Xcode does not keep anybody from installing.
+  if [ -n "$SWILCHAIN_PATH" ]; then GATE=(local "$SWILCHAIN_PATH"); else GATE=(pinned --if-new); fi
+  STUDIO_STRICT= ./check.sh "${GATE[@]}" || { echo "FAIL: the tests did not pass; the installed app was left as it is"; exit 1; }
 fi
+INTO=(); [ -z "${STUDIO_BUILD:-}" ] || INTO=(--scratch-path "$STUDIO_BUILD")          # the folder whose SwilChain resolve.sh has just proven
 # shellcheck disable=SC2086
-swift build -c release $ARCH $RESOLVE 2>&1 | tail -3
+swift build -c release $ARCH $RESOLVE ${INTO[@]+"${INTO[@]}"} 2>&1 | tail -3
 # shellcheck disable=SC2086
-BIN="$(swift build -c release $ARCH $RESOLVE --show-bin-path)"
+BIN="$(swift build -c release $ARCH $RESOLVE ${INTO[@]+"${INTO[@]}"} --show-bin-path)"
 APP="dist/Game Studio.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"

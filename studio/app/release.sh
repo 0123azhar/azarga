@@ -19,8 +19,8 @@ gh auth status > /dev/null 2>&1 || fail "gh is not signed in (gh auth login)"
 
 OUT="$(mktemp -d)"; trap 'rm -rf "$OUT"' EXIT
 ./check.sh private "$NOTES"
-./check.sh pinned > "$OUT/pinned" 2>&1 & A=$!
-./check.sh toolkit > "$OUT/toolkit" 2>&1 & B=$!
+./check.sh pinned --if-new > "$OUT/pinned" 2>&1 & A=$!
+./check.sh toolkit --if-new > "$OUT/toolkit" 2>&1 & B=$!
 OK=1; wait $A || OK=0; wait $B || OK=0
 cat "$OUT/pinned" "$OUT/toolkit"
 [ $OK = 1 ] || fail "v$V is not released"

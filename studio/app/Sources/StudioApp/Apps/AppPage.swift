@@ -64,6 +64,16 @@ struct AppPage: View {
     @State private var showGit = false
     @State private var confirmDelete = false
     @State private var workOS = ""
+    @State private var showEnded = false
+    @State private var opened: Set<String> = []
+
+    private func rows(_ all: [JSON], _ models: JSON) -> some View {
+        ForEach(Array(all.enumerated()), id: \.element["id"].int) { i, w in
+            if i > 0 { Divider().overlay(Theme.line) }
+            WorkRow(slug: app["slug"].s, w: w, models: models)
+        }
+    }
+
     var body: some View {
         let slug = app["slug"].s, models = store.state["models"], trouble = app["trouble"]
         VStack(alignment: .leading, spacing: 14) {
@@ -92,13 +102,32 @@ struct AppPage: View {
                       systemImage: built["current"].truthy ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(built["current"].truthy ? Theme.good : Theme.warn).textSelection(.enabled)
             }
-            if trouble.isNull { Text(app["now"].s).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true) }
-            else { FolderTroubleCard(slug: slug, trouble: trouble) }
-            if !app["pipeline"].arr.isEmpty { Pipeline(stages: app["pipeline"].arr) }
+            if !trouble.isNull { FolderTroubleCard(slug: slug, trouble: trouble) }
+            // Why it does not go on: while an item runs, the card below says what happens.
+            else if !app["work"].arr.contains(where: { $0["state"].s == "running" }), !app["now"].s.hasPrefix("Last: ") {
+                Text(app["now"].s).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
             let asked = Question.about(slug, in: store.state)
+            TrackCard(slug: slug).id("track").onChange(of: asked.first?.key, initial: true) { if let k = asked.first?.key { opened.insert(k) } }
             if !asked.isEmpty {
                 Text("Needs your decision (\(asked.count))").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.muted)
-                ForEach(asked) { QuestionCard(q: $0) }
+                ForEach(Array(asked.enumerated()), id: \.element.id) { i, q in                    // what was open stays open when another question comes first
+                    if i == 0 || opened.contains(q.key) || store.held.about(q.key) != nil { QuestionCard(q: q) }
+                    else {
+                        Button { opened.insert(q.key) } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(Theme.muted)
+                                Text("#\(q.work)").foregroundStyle(Theme.muted).monospacedDigit()
+                                Text(app["work"].arr.first { $0["id"].int == q.work }?["title"].s ?? q.text).foregroundStyle(Theme.text).lineLimit(1)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 16).padding(.vertical, 11).contentShape(Rectangle())
+                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.surface.opacity(0.82)))
+                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.line))
+                        }
+                        .buttonStyle(.plain).accessibilityHint("Shows what to check and the answers")
+                    }
+                }
             }
 
             Card(title: "Platforms", component: "apple") {
@@ -133,9 +162,13 @@ struct AppPage: View {
                     .help("Show the work for one OS (work queued for all OSes is always shown)")
                 }
                 if shown.isEmpty { Text("Nothing queued. Describe what should be done below.").foregroundStyle(Theme.muted) }
-                ForEach(Array(shown.enumerated()), id: \.element["id"].int) { i, w in
-                    if i > 0 { Divider().overlay(Theme.line) }
-                    WorkRow(w: w, models: models)
+                let open = shown.filter { !WorkRow.ended($0) }, ended = shown.filter(WorkRow.ended)
+                if open.isEmpty, !ended.isEmpty { Text("Nothing is open. Describe what should be done next below.").foregroundStyle(Theme.muted) }
+                rows(open, models)
+                if !ended.isEmpty {
+                    if !open.isEmpty { Divider().overlay(Theme.line) }
+                    DisclosureGroup(isExpanded: $showEnded) { VStack(alignment: .leading, spacing: 10) { rows(ended, models) }.padding(.top, 8) }
+                        label: { Text("Finished (\(ended.count))").font(.callout.weight(.medium)).foregroundStyle(Theme.muted) }
                 }
             }
 
@@ -212,13 +245,15 @@ extension AppPage {
 
 struct WorkRow: View {
     @EnvironmentObject var store: Store
-    let w: JSON, models: JSON
+    let slug: String, w: JSON, models: JSON
     @Environment(\.openWindow) private var openWindow
     @State private var confirmCancel = false
     @State private var confirmRemove = false
+    @State private var tuning = false
+    static func ended(_ w: JSON) -> Bool { ["done", "cancelled", "failed"].contains(w["state"].s) }
     static let whatCancelDoes = "The agent stops and the item ends. Its commits stay. Changes it had not finished are undone, and kept in a commit that its activity log names."
     var body: some View {
-        let id = w["id"].int, st = w["state"].s, open = !["done", "cancelled", "failed"].contains(st), key = "work-\(id)"
+        let id = w["id"].int, st = w["state"].s, open = !Self.ended(w), key = "work-\(id)"
         let answerFirst = st == "blocked" && Question.about(work: id, in: store.state)?.canRetry == false      // it would come back with the same question
         let prov = w["provider"].s, providers = models["providers"].arr
         let provInfo = providers.first { $0["name"].s == prov }
@@ -229,14 +264,23 @@ struct WorkRow: View {
                 .help(w["title"].s + "\nClick to open this work item's terminal: its live activity, then a shell in the app's folder")
                 .contextMenu { Button("Copy") { copyText(w["title"].s) } }
             Spacer(minLength: 8)
-            Chip(text: st.replacingOccurrences(of: "_", with: " "), color: Color.result(st == "running" ? "cur" : st))
+            let yours = st == "blocked" && Question.about(work: id, in: store.state) != nil
+            Chip(text: yours ? "waits for you" : st.replacingOccurrences(of: "_", with: " "), color: yours ? Theme.warn : Color.result(st == "running" ? "cur" : st))
         }
         FlowLayout(spacing: 8) {
             Chip(text: w["kind"].s)
+            if w["attempts"].int > 0 || !open {
+                Button { store.watched[slug] = id } label: { Label("Watch", systemImage: "play.rectangle").font(.caption) }
+                    .buttonStyle(.borderless).accessibilityLabel("Watch #\(id)").help("Show at the top how this work went through the pipeline, and play it again")
+            }
             Label(osNames[w["os"].s] ?? "All OSes", systemImage: osNames[w["os"].s] == nil ? "square.stack.3d.up" : osIcon(w["os"].s))
                 .font(.caption).foregroundStyle(osNames[w["os"].s] == nil ? Theme.muted : Theme.accent).fixedSize()
                 .help(osNames[w["os"].s].map { "Queued for \($0): shown in its platform window and run with its specialist settings" } ?? "For every OS this app builds for")
             if open {
+                let own = [prov, w["model"].s, w["effort"].s].filter { !$0.isEmpty }
+                Button { tuning = true } label: { Label(own.isEmpty ? "Run settings" : own.joined(separator: " · "), systemImage: "slider.horizontal.3").font(.caption) }
+                    .buttonStyle(.borderless).accessibilityLabel("Run settings of #\(id)").help("Which provider, model and effort work on this item, and how many tokens it may use")
+                    .popover(isPresented: $tuning, arrowEdge: .bottom) { VStack(alignment: .leading, spacing: 10) {
                 Choice(label: "Provider of #\(id)", value: prov, options: [""] + providers.map { $0["name"].s }, none: "any provider") { v in
                     store.act { AppState.change("Work #\(id) provider set") { try Models.setWork(id, provider: v, model: nil, effort: w["effort"].s) } }
                 }
@@ -247,10 +291,11 @@ struct WorkRow: View {
                 Choice(label: "Effort of #\(id)", value: w["effort"].s, options: [""] + (provInfo?["efforts"].strings ?? ["low", "medium", "high"]), none: "profile effort") { v in
                     store.act { AppState.change("Work #\(id) effort set") { try Models.setWork(id, provider: prov, model: w["model"].s, effort: v) } }
                 }
-                HStack(spacing: 8) {                                             // the icons stay together when the row wraps
                     if let lim = models["limits"].arr.first(where: { $0["key"].s == "work_token_budget" }) {
-                        WorkBudget(id: id, own: w["budget"].optInt, fresh: w["fresh"].int, limit: lim)
+                        HStack { Text("Token budget").font(.callout).foregroundStyle(Theme.muted); WorkBudget(id: id, own: w["budget"].optInt, fresh: w["fresh"].int, limit: lim) }
                     }
+                    }.padding(16) }
+                HStack(spacing: 8) {                                             // the icons stay together when the row wraps
                     if ["paused", "blocked", "waiting_quota"].contains(st), !answerFirst {
                         Button { store.act(key: key) { AppState.resumeWork(id) } } label: { Image(systemName: st == "waiting_quota" ? "arrow.clockwise" : "play.fill") }
                             .accessibilityLabel(st == "waiting_quota" ? "Retry #\(id) now" : "Resume #\(id)")

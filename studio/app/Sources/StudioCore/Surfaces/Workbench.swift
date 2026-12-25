@@ -9,9 +9,9 @@ enum Workbench {
         .init(name: "outline", usage: "[PATH] [SYMBOL]",
               help: "where things are in code, without reading it: a file's declarations with their lines, a folder's files with their types, or the source of one SYMBOL (Shop.sell); any folder, Swift, JS, TS, Python, GDScript, Markdown",
               pos: 0...2) { a, o in raw(try outline(a.pos.first ?? ".", a.pos.count > 1 ? a.pos[1] : ""), &o) },
-        .init(name: "edit", usage: "<file>",
-              help: "change a file by exact text, all or nothing; stdin holds blocks of whole lines: <<<<<<< / old / ======= / new / >>>>>>>",
-              pos: 1...1) { a, o in raw(try edit(a.pos[0], stdin()), &o) },
+        .init(name: "edit", usage: "[<file>]",
+              help: "change files by exact text, all or nothing; stdin holds blocks of whole lines: <<<<<<< / old / ======= / new / >>>>>>>; without <file> each block names its own: <<<<<<< path/to/file",
+              pos: 0...1) { a, o in raw(try a.pos.first.map { try edit($0, stdin()) } ?? edits(stdin()), &o) },
         .init(name: "red", usage: "<command> [--base HEAD] [--minutes 15]",
               help: "do the tests fail without the change? Puts changed sources (not tests) back to --base, runs the command (in quotes), restores them; OK: it fails",
               pos: 1...1) { a, o in
@@ -25,8 +25,17 @@ enum Workbench {
               help: "look at and use the window of any Mac app: view [FILTER] lists what is in it, tap LABEL, type TEXT --in LABEL, key cmd+s, scroll 300; --save keeps a picture",
               pos: 1...3) { a, o in raw(try window(a), &o) },
         .init(name: "page", usage: "<PAGE[/TAB]> --save FILE [--size 1240x1200]",
-              help: "a picture of a page of the studio's own window, drawn in the background (nothing comes to the front, no mouse moves): home, app, usage, diagnostics/patterns; long pages need a tall --size",
+              help: "a picture of a page of the studio's own window, drawn in the background (nothing comes to the front, no mouse moves): home, app/NAME (app/NAME@40: its last work as it was after 40%; app/NAME#26@40: that of item 26), usage, diagnostics/patterns; long pages need a tall --size",
               pos: 1...1) { a, o in raw(try page(a.pos[0], save: a["save"] ?? "", size: a["size"] ?? "1240x1200"), &o) },
+        .init(name: "device", usage: "[files APP [TEXT] | fetch APP FILE | crashes APP] [--device NAME] [--save DIR]",
+              help: "what is on the connected iPhones and iPads, read only. Alone: is each ready, and does a Mac show its screen (then apps on it record silence); files: an app's, newest first; fetch: copy one here and say what is in it (how long and loud a sound is, the values of a .plist); crashes: the newest report",
+              pos: 0...3) { a, o in try DeviceLook.command(a, &o) },
+        .init(name: "session", usage: "[ID] [--folder TEXT] [--search TEXT] [--calls 40-45] [--story]",
+              help: "what an earlier session of Claude Code or Codex did. Alone: the last ones; ID: what was asked, where its time and reading went, what failed; --search: how something was done; --calls: some of its calls in full; --story: what was said",
+              pos: 0...1) { a, o in try Sessions.command(a, &o) },
+        .init(name: "audit", usage: "<APP|FOLDER> [--commit C]",
+              help: "the studio's own look at an app's code, as its test runs do it: faults that tests do not show, such as a recording nobody listens to; --commit: as the code was then",
+              pos: 1...1) { a, o in try audit(a.pos[0], a["commit"], &o) },
         .init(name: "show", usage: "<work>", help: "a work item on one page: state, what it waits for, criteria, the last review and its findings, checks, commits, time, end of its log",
               pos: 1...1) { a, o in o.head = ""; o.rows = try show(try number(a.pos[0])) },
         .init(name: "watch", usage: "[<work>] [--minutes 9]",
@@ -100,7 +109,32 @@ enum Workbench {
         return out
     }
 
+    /// Blocks for several files: all of them fit, or none is changed.
+    static func edits(_ text: String, from cwd: String = FileManager.default.currentDirectoryPath) throws -> String {
+        var order: [(name: String, full: String)] = [], per: [String: String] = [:], now = "", inside = false       // by the full path: one file can be named in two ways
+        for l in text.components(separatedBy: "\n") {
+            if !inside, l.hasPrefix("<<<<<<<") {
+                let named = String(l.dropFirst(7)).trimmed
+                if !named.isEmpty { now = Files.resolve(named.hasPrefix("/") ? named : Files.join(cwd, named)) }
+                guard !now.isEmpty else { throw StudioError.value("the first block names no file: <<<<<<< path/to/file, or studio edit FILE") }
+                if per[now] == nil { order.append((named, now)) }
+                inside = true
+            } else if inside, l.hasPrefix(">>>>>>>") { inside = false; per[now, default: ""] += l + "\n"; continue }
+            if inside { per[now, default: ""] += l + "\n" } else if !l.trimmed.isEmpty { throw StudioError.value("text outside a block: \(l.cut(80))") }
+        }
+        guard !order.isEmpty else { _ = try blocks(text); return "" }
+        let kept = try order.map { f in (f.name, try changed(f.full, per[f.full]!, from: cwd)) }          // every file is judged before the first is written
+        for (_, c) in kept { try Files.write(c.full, c.text) }
+        return kept.map { "OK: edited \($0.0) at line \($0.1.places)" }.joined(separator: "\n")
+    }
+
     static func edit(_ path: String, _ text: String, from cwd: String = FileManager.default.currentDirectoryPath) throws -> String {
+        let c = try changed(path, text, from: cwd)
+        try Files.write(c.full, c.text)
+        return "OK: edited \(path) at line \(c.places)"
+    }
+
+    private static func changed(_ path: String, _ text: String, from cwd: String) throws -> (full: String, text: String, places: String) {
         let full = Files.resolve(path.hasPrefix("/") ? path : Files.join(cwd, path)), all = try blocks(text), now = try AgentFiles.text(full, path)
         var lines = now.utf8.split(separator: 10, omittingEmptySubsequences: false).map { String(decoding: $0, as: UTF8.self) }, places: [String] = []
         let ended = lines.last == ""                                     // the file ends with a line end: what comes after it is no line
@@ -122,8 +156,32 @@ enum Workbench {
             lines.replaceSubrange(i..<i + n, with: b.new.map { $0 + end })
             places.append(b.new.count > 1 ? "\(i + 1)-\(i + b.new.count)" : "\(i + 1)")
         }
-        try Files.write(full, lines.joined(separator: "\n") + (ended && !lines.isEmpty ? "\n" : ""))
-        return "OK: edited \(path) at line \(places.joined(separator: ", "))"
+        return (full, lines.joined(separator: "\n") + (ended && !lines.isEmpty ? "\n" : ""), places.joined(separator: ", "))
+    }
+
+    /// What the test runs of an app check in its code. `commit`: in a copy of that state, so that a fault can be seen before and after its fix.
+    private static func audit(_ what: String, _ commit: String?, _ o: inout CLI.Out) throws {
+        let p = what.contains("/") || what == "." ? nil : try DB.project(what)
+        var dir = p?["workdir"].s ?? (what.hasPrefix("/") ? what : Files.join(FileManager.default.currentDirectoryPath, what))
+        guard Files.isDir(dir) else { throw StudioError.value("\(what) is neither an app of the studio nor a folder") }
+        let copy = Files.join(NSTemporaryDirectory(), "studio-audit-\(randomHex(6))")
+        defer { try? FileManager.default.removeItem(atPath: copy) }
+        if let commit {
+            guard Rx(#"^[\w./~^-]+$"#).test(commit), !commit.hasPrefix("-") else { throw StudioError.value("\(commit) is not a commit") }
+            // Asked where the names of branches mean what the caller means: a clone has others.
+            let sha = Sh.run(["git", "-C", dir, "rev-parse", "--verify", "-q", "\(commit)^{commit}"], timeout: 30).out.trimmed
+            guard !sha.isEmpty else { throw StudioError.value("\(what) has no commit \(commit)") }
+            let r = Sh.run(["git", "clone", "-q", "--shared", "--no-checkout", dir, copy], timeout: 120), c = r.ok ? Sh.run(["git", "-C", copy, "checkout", "-q", "--detach", sha], timeout: 120) : r
+            guard c.ok else { throw StudioError.value("cannot look at \(commit): \(c.text.trimmed.tail(200))") }
+            dir = copy
+        }
+        var found = CaptureAudit.audit(workdir: dir)
+        if commit == nil, let p {                          // what the last build holds says nothing about another commit
+            for platform in ["ios-device", "ios-sim", "macos"] { found += InfoPlistAudit.audit(workdir: dir, app: Apple.appPath(p["slug"].s, platform), platform: platform) }
+        }
+        var seen = Set<String>()
+        found = found.filter { seen.insert($0).inserted }
+        o.set(found.isEmpty, found.isEmpty ? "nothing found in \(what)\(commit.map { " at \($0)" } ?? "")" : "\(found.count) found in \(what)\(commit.map { " at \($0)" } ?? "")", found)
     }
 
     // MARK: Tools

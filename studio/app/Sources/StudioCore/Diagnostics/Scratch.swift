@@ -141,7 +141,7 @@ enum Scratch {
                     Toggle("Snooze", isOn: $snooze)
                     Slider(value: $volume) { Text("Volume") }
                     Text("Volume is \(Int((volume * 100).rounded()))")
-                    Picker("Hour", selection: $hour) { ForEach(0..<24) { Text("\($0) h").tag($0) } }.pickerStyle(.wheel).frame(height: 110)
+                    Picker("Hour", selection: $hour) { ForEach(0..<24) { Text("\($0) h").tag($0) } }.wheel().frame(height: 110)
                     Text("Hour is \(hour)")
                     Button("Open sheet") { sheet = true }
                     Button("Ask me") { alert = true }
@@ -160,6 +160,17 @@ enum Scratch {
                 .sheet(isPresented: $sheet) { VStack { Text("The sheet"); Button("Close") { sheet = false; note = "closed" } }.presentationDetents([.medium]) }
                 .alert("Sure?", isPresented: $alert) { Button("Yes") { note = "yes" }; Button("No", role: .cancel) { note = "no" } }
             }
+        }
+    }
+
+    extension View {
+        /// The Mac has no wheel, and the app's tests run there, too.
+        @ViewBuilder func wheel() -> some View {
+            #if os(macOS)
+            self
+            #else
+            pickerStyle(.wheel)
+            #endif
         }
     }
     """#

@@ -219,18 +219,18 @@ public enum DeviceRun {
     }
 
     /// The newest crash report of `exe` written on the device since `since` (30 s clock slack), copied and summarised.
-    static func crashOnDevice(_ udid: String, exe: String, since: Double, art: String) -> JSON? {
-        let list = Files.join(art, "crashlogs-\(randomHex(4)).json")
-        defer { try? FileManager.default.removeItem(atPath: list) }
-        _ = Apple.sh(["xcrun", "devicectl", "device", "info", "files", "--device", udid, "--domain-type", "systemCrashLogs", "--json-output", list], timeout: 120)
-        let mine = (JSON.parse(Files.read(list) ?? "") ?? [:])["result"]["files"].arr.compactMap { f -> (Double, JSON)? in
+    static func crashOnDevice(_ udid: String, exe: String, since: Double, art: String) -> JSON? { crashes(udid, exe: exe, since: since)?.first.map { fetch($0, udid, art) } }
+
+    /// The crash reports of a program on a device, the newest first; nil when they cannot be read.
+    static func crashes(_ udid: String, exe: String, since: Double) -> [JSON]? {
+        DeviceData.json(["info", "files", "--device", udid, "--domain-type", "systemCrashLogs"])?["files"].arr.compactMap { f -> (Double, JSON)? in
             guard f["name"].s.hasPrefix(exe + "-"), f["name"].s.hasSuffix(".ips"), let t = date(f["metadata"]["lastModDate"].s), t >= since - 30 else { return nil }
             return (t, f)
-        }
-        guard let f = mine.max(by: { $0.0 < $1.0 })?.1 else { return nil }
+        }.sorted { $0.0 > $1.0 }.map(\.1)
+    }
+    static func fetch(_ f: JSON, _ udid: String, _ art: String) -> JSON {
         let dest = Files.join(art, f["name"].s)
-        _ = Apple.sh(["xcrun", "devicectl", "device", "copy", "from", "--device", udid, "--domain-type", "systemCrashLogs",
-                      "--source", f["relativePath"].s, "--destination", dest], timeout: 120)
+        _ = DeviceData.ctl(["copy", "from", "--device", udid, "--domain-type", "systemCrashLogs", "--source", f["relativePath"].s, "--destination", dest])
         return signature(Files.read(dest) ?? "", path: dest) ?? ["signature": J("crash report \(f["name"].s)"), "path": J(dest)]
     }
 

@@ -93,8 +93,8 @@ public enum Guide {
               commands: ["board"]),
         .init(id: "workbench", area: "Knowledge", title: "Workbench for assistants", page: "guide",
               what: "For an AI assistant, or you, with a shell: find code without reading files, change a file by exact text, see that a test fails without the change, use any studio tool or the window of any Mac app, see a work item on one page, "
-                  + "wait until it stops, leave a handoff note for the next session, and try things in a throwaway studio with a simulator of its own.",
-              commands: ["outline", "edit", "red", "call", "window", "page", "show", "watch", "handoff", "scratch"], tools: ["handoff"]),
+                  + "wait until it stops, look at what is on a connected iPhone or iPad, see how an earlier session did something and where its time went, leave a handoff note for the next session, and try things in a throwaway studio with a simulator of its own.",
+              commands: ["outline", "edit", "red", "call", "window", "page", "device", "session", "audit", "show", "watch", "handoff", "scratch"], tools: ["handoff"]),
         .init(id: "components", area: "Knowledge", title: "Components and origins", page: "components",
               what: "What the studio is built from: every part tagged Studio, SwilChain, game-studio plugin or outside tool, a dependency map "
                   + "(what each part uses and what uses it), swap points, and switches to turn off meaning search, lessons, the agent board, "

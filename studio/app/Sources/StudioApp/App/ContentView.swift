@@ -51,7 +51,7 @@ struct ContentView: View {
     func detail(_ s: JSON, _ app: JSON?) -> some View {
         VStack(spacing: 0) {
             NoticeBar()
-            ScrollView {
+            ScrollViewReader { reader in ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if !s["error"].s.isEmpty { Text(s["error"].s).foregroundStyle(Theme.bad) }
                     if store.loaded, page != .components { PageOrigins(page: app == nil ? page.id : "app") }
@@ -73,7 +73,8 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 20).padding(.vertical, 12)
             }
-            .id(page)                                    // each page opens at its beginning, and one app's half-done choices never show on another's
+            .onChange(of: store.watched) { withAnimation { reader.scrollTo("track", anchor: .top) } }
+            .id(page) }                                  // each page opens at its beginning, and one app's half-done choices never show on another's
             if let app {
                 Composer(slug: app["slug"].s, oses: app["choices"].arr.filter { $0["on"].truthy }.map { $0["family"].s }).id(app["slug"].s)
                     .padding(.horizontal, 20).padding(.vertical, 12)
