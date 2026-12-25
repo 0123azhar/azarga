@@ -166,7 +166,7 @@ public enum Proof {
                     if proof[need] == nil, failed.isEmpty {
                         if let o = ownerRow(cid, text), o["result"].s == "pass" { proof[need] = "owner " + cite(o) }
                         else if let f = hwFailed { failed = "hardware run failed " + cite(f) }
-                        else if let h = hwPassed, q["passed"].truthy || !report["gaps_only"].truthy { proof[need] = "device run " + cite(h) }
+                        else if let h = hwPassed, q["passed"].truthy || !report["gaps_only"].truthy, !Verification.needsCapture(text) { proof[need] = "device run " + cite(h) }
                         else { missing.append(need) }
                     }
                 default:                                         // owner
@@ -216,7 +216,7 @@ public enum Proof {
         return ranked.map { ["id": $0["id"], "check": J(sentences($0["criterion"].s)), "how": J($0["qa_note"].s)] }
     }
 
-    static func ownerAction(_ checks: [JSON], candidate: String, mac: Bool, deviceRun: JSON) -> String {
+    static func ownerAction(_ checks: [JSON], candidate: String, mac: Bool, deviceRun: JSON, types: Set<String> = []) -> String {
         let list = checks.enumerated().map { "\($0.offset + 1). [\($0.element["id"].s)] \($0.element["check"].s)" }.joined(separator: " ")
         let target = candidate.isEmpty ? "this build" : "commit \(candidate.cut(10))"
         var pre = ""
@@ -225,7 +225,13 @@ public enum Proof {
         case "pass": pre = "The studio ran \(target) on \(firstNonEmpty(deviceRun["device"].s, "the device")) and it stayed up; only a person can confirm this. "
         default: break
         }
-        return pre + "\(mac ? "On this Mac" : "On a physical iPhone or iPad"), check \(list.isEmpty ? "the reported behavior" : list) for \(target), "
+        var place = "On a physical iPhone or iPad"
+        if checks.contains(where: { Verification.needsCapture($0["check"].s) }), !types.isEmpty {
+            // Microphone and camera differ from device to device, and a window that shows the iPhone has neither.
+            let mirrored = types.contains("iphone") ? ", not through iPhone Mirroring (it passes on no microphone and no camera)" : ""
+            place = "On a physical " + [("iphone", "iPhone"), ("ipad", "iPad")].filter { types.contains($0.0) }.map(\.1).joined(separator: " and then on a physical ") + mirrored
+        }
+        return pre + "\(mac ? "On this Mac" : place), check \(list.isEmpty ? "the reported behavior" : list) for \(target), "
             + "then answer Works, or name the check that fails."
     }
 
@@ -256,6 +262,10 @@ public enum Proof {
             + "hardware; after QA the studio runs the app on a device. Where the app itself can observe the outcome, call "
             + "StudioProbe.check(\"<id>\", passed, \"what was observed\") at that point (App/StudioProbe.swift; inert unless the studio's run sets "
             + "STUDIO_PROBE=1). Report only what the code observed; what only a person can perceive (sound, vibration, lock-screen UI) goes to the owner.\n\n"
+            + (acceptance.contains(where: Verification.needsCapture) ? "MICROPHONE AND CAMERA: a test that hands the app a finished file shows nothing "
+                + "of them, and the Simulator uses the Mac's. On an iPhone they can give silence or no picture without an error although permission is "
+                + "granted (a call, another app, iPhone Mirroring). The app has to notice: check record(), read averagePower while it records, keep no "
+                + "empty take and tell the person. Put the measured length and level into the probe's detail.\n\n" : "")
     }
 
     /// Put the probe helper into a folder-synchronized Xcode project that lacks it (zero tokens; committed with the build).
