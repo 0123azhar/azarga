@@ -5,7 +5,7 @@ FILE="${2:-}"; case "$FILE" in ""|/*) ;; *) FILE="$PWD/$FILE" ;; esac      # wha
 cd "$(dirname "$0")"
 REPO="$(cd ../.. && pwd)"
 MODE="${1:-}"
-LOG="${TMPDIR:-/tmp}/gs-check-$MODE$([ -f "$REPO/.git" ] && echo "-$(basename "$REPO")").log"; : > "$LOG"   # one log per mode and worktree, overwritten each run
+LOG="${TMPDIR:-/tmp}/gs-check-$MODE$([ ! -f "$REPO/.git" ] || echo "-$(basename "$REPO")").log"; : > "$LOG"   # one log per mode and worktree, overwritten each run
 HOME_DIR="$(mktemp -d)"; trap 'rm -rf "$HOME_DIR"' EXIT
 fail() { [ -s "$LOG" ] && { grep -E "error:|failed|Fatal|FAIL" "$LOG" | tail -15 || true; }; echo "FAIL: $1 (log: $LOG)"; exit 1; }
 tests() { grep -E "Executed [0-9]+ tests" "$LOG" | tail -1 | sed 's/^[[:space:]]*//'; }
