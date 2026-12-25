@@ -375,7 +375,7 @@
       1,
       200
     ],
-    "usage": "triage | schema | sql QUERY | logs | log FILE [--line N] | grep FILE PATTERN | trace WORK_ID | diagnose WORK_ID | disk [--offset N]"
+    "usage": "triage | patterns | brief PATTERN | handled PATTERN WHY | expected PATTERN WHY | time | schema | sql QUERY | logs | log FILE [--line N] | grep FILE PATTERN | trace WORK_ID | diagnose WORK_ID | disk [--offset N]"
   },
   {
     "help": "studio pipeline vs one agent with the same tools on fixed tasks: tokens, wall time, owner actions, held on device",
@@ -565,6 +565,15 @@
       3
     ],
     "usage": "<PID|APP> [view|tap|type|key|scroll] [LABEL|TEXT|KEY|DY] [--in LABEL] [--save FILE]"
+  },
+  {
+    "help": "a picture of a page of the studio's own window, drawn in the background (nothing comes to the front, no mouse moves): home, app, usage, diagnostics/patterns; long pages need a tall --size",
+    "name": "page",
+    "pos": [
+      1,
+      1
+    ],
+    "usage": "<PAGE[/TAB]> --save FILE [--size 1240x1200]"
   },
   {
     "help": "a work item on one page: state, what it waits for, criteria, the last review and its findings, checks, commits, time, end of its log",

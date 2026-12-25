@@ -18,6 +18,8 @@ enum Theme {
     static let accentInk = rgb(0x062E6F)
     static let prominent = rgb(0x3B78E7)    // tint of the main glass button (white text stays legible)
     static let good = rgb(0x81C995), bad = rgb(0xF28B82), warn = rgb(0xFDD663)
+    /// Parts of a chart, in this order. Checked on `surface` for contrast and for colour-blind eyes; good, bad and warn stay for states.
+    static let series = [rgb(0x338CED), rgb(0xE76624), rgb(0x00A888)]
 }
 
 extension Color {

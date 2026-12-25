@@ -62,10 +62,12 @@ public enum Guide {
               what: "Plan usage per provider (read free through your Claude Code and Codex logins in the macOS Keychain, with each Keychain permission shown; if that fails you choose whether to fall back), the reserve kept for your own use, and failure rate, retries and tokens per step.",
               commands: ["usage", "quota-set", "runs"], tools: ["usage_status", "set_quota_reserve", "refresh_usage", "usage_fallback", "set_usage"]),
         .init(id: "debug", area: "Models and usage", title: "Diagnostics and debug bundle", page: "diagnostics",
-              what: "Find out why the studio misbehaves and fix it, or hand it to an outside agent. The Diagnostics page shows the live triage (what "
-                  + "looks wrong, worst first, each with the query or item to open next), a read-only SQL console over the redacted database, the logs, "
-                  + "each work item's span waterfall and diagnosis, what fills the disk (and frees the studio's share), the environment, and debug "
-                  + "bundles: Debug export (also the stethoscope in the toolbar, or studio dump) writes a triage, the whole database as a redacted "
+              what: "Find out why the studio misbehaves and fix it, or hand it to an outside agent. On the Diagnostics page, Health says what "
+                  + "stops work now, what to do, and does the safe repairs with one click. Patterns groups the failures that keep happening by cause, so "
+                  + "that red tests and waits for you are not mistaken for defects; it writes a brief for an agent, and after you mark one as fixed it counts "
+                  + "calls until the fix is proven or the failure is back (studio diag patterns, brief, handled). Time shows where the hours of each item go "
+                  + "and what every check catches. Then: each work item's span waterfall and diagnosis, a read-only SQL console over the redacted database, "
+                  + "the logs, and System: what fills the disk (and frees the studio's share), the environment, and debug bundles: Debug export (also the stethoscope in the toolbar, or studio dump) writes a triage, the whole database as a redacted "
                   + "SQLite snapshot, logs, traces for Perfetto and OpenTelemetry, versions and replay.sh to rerun a work item on the simulated "
                   + "provider. Remote apps get the triage and traces; database queries and logs only when allowed under Privacy & Security.",
               commands: ["dump", "diag", "replay"], tools: ["studio_diagnostics", "diagnose_work"]),
@@ -92,7 +94,7 @@ public enum Guide {
         .init(id: "workbench", area: "Knowledge", title: "Workbench for assistants", page: "guide",
               what: "For an AI assistant, or you, with a shell: find code without reading files, change a file by exact text, see that a test fails without the change, use any studio tool or the window of any Mac app, see a work item on one page, "
                   + "wait until it stops, leave a handoff note for the next session, and try things in a throwaway studio with a simulator of its own.",
-              commands: ["outline", "edit", "red", "call", "window", "show", "watch", "handoff", "scratch"], tools: ["handoff"]),
+              commands: ["outline", "edit", "red", "call", "window", "page", "show", "watch", "handoff", "scratch"], tools: ["handoff"]),
         .init(id: "components", area: "Knowledge", title: "Components and origins", page: "components",
               what: "What the studio is built from: every part tagged Studio, SwilChain, game-studio plugin or outside tool, a dependency map "
                   + "(what each part uses and what uses it), swap points, and switches to turn off meaning search, lessons, the agent board, "

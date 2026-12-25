@@ -31,12 +31,20 @@ final class Store: ObservableObject {
     private let commands = DispatchQueue(label: "studio-app-commands", qos: .userInitiated)
     private var timer: Timer?
 
-    init() {
+    /// The tab that Diagnostics shows (its id), so that another page can open one and coming back finds the same.
+    @Published var diagnosticsTab = ""
+
+    /// `quiet`: for a picture of a page. It reads once and does none of the window's chores.
+    private let quiet: Bool
+    init(quiet: Bool = false) {
+        self.quiet = quiet
         worker.name = "studio-app-db"
         worker.start()
+        guard !quiet else { refresh(); return }
         keeper.name = "studio-app-housekeeping"
         keeper.start()
         refresh()
+        worker.run { try? Updates.note() }
         worker.run { _ = try? Guide.sync() }      // the guide index follows the installed version from the first second
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.refresh(byTimer: true) }
         refreshDevice()
@@ -148,11 +156,10 @@ final class Store: ObservableObject {
 
     /// Show the state as it is now. A round of the timer reads it only when there can be news. `shown` runs once it is on screen.
     func refresh(byTimer: Bool = false, shown: (() -> Void)? = nil) {
-        worker.run(byTimer ? "timer" : shown == nil ? "refresh" : "") { [weak self] in
-            Quota.autoRefresh()                       // these two look into the database whether it is time
-            Factory.autoRound()
+        worker.run(byTimer ? "timer" : shown == nil ? "refresh" : "") { [weak self, quiet] in
+            if !quiet { Quota.autoRefresh(); Factory.autoRound() }       // these two look into the database whether it is time
             if byTimer, self?.watch.due() != true { return }
-            try? AppState.resumeFolders()             // a disk that was connected again
+            if !quiet { try? AppState.resumeFolders() }                  // a disk that was connected again
             do {
                 let s = try AppState.state()
                 DispatchQueue.main.async { self?.state = s; self?.loaded = true; shown?() }

@@ -24,6 +24,9 @@ enum Workbench {
         .init(name: "window", usage: "<PID|APP> [view|tap|type|key|scroll] [LABEL|TEXT|KEY|DY] [--in LABEL] [--save FILE]",
               help: "look at and use the window of any Mac app: view [FILTER] lists what is in it, tap LABEL, type TEXT --in LABEL, key cmd+s, scroll 300; --save keeps a picture",
               pos: 1...3) { a, o in raw(try window(a), &o) },
+        .init(name: "page", usage: "<PAGE[/TAB]> --save FILE [--size 1240x1200]",
+              help: "a picture of a page of the studio's own window, drawn in the background (nothing comes to the front, no mouse moves): home, app, usage, diagnostics/patterns; long pages need a tall --size",
+              pos: 1...1) { a, o in raw(try page(a.pos[0], save: a["save"] ?? "", size: a["size"] ?? "1240x1200"), &o) },
         .init(name: "show", usage: "<work>", help: "a work item on one page: state, what it waits for, criteria, the last review and its findings, checks, commits, time, end of its log",
               pos: 1...1) { a, o in o.head = ""; o.rows = try show(try number(a.pos[0])) },
         .init(name: "watch", usage: "[<work>] [--minutes 9]",
@@ -42,6 +45,20 @@ enum Workbench {
         o.ok = !text.hasPrefix("FAIL")
         o.head = ""
         o.rows = [text]
+    }
+
+    /// The window's program, beside this one: a build in progress draws its own pages, the installed app the installed ones. Replaced by tests.
+    nonisolated(unsafe) static var windowProgram = { Files.join(((Bundle.main.executablePath ?? CommandLine.arguments[0]) as NSString).deletingLastPathComponent, "StudioApp") }
+
+    static func page(_ page: String, save: String, size: String) throws -> String {
+        guard !save.isEmpty else { throw StudioError.value("--save FILE is needed: where the picture goes") }
+        guard let m = Rx("^(\\d{3,4})x(\\d{3,4})$").first(size), let w = Int(m[1]), let h = Int(m[2]), (900...4000).contains(w), (400...6000).contains(h) else {
+            throw StudioError.value("--size is WIDTHxHEIGHT, from 900x400 to 4000x6000")
+        }
+        let program = windowProgram(), file = save.hasPrefix("/") ? save : Files.join(FileManager.default.currentDirectoryPath, save)
+        guard Files.exists(program) else { throw StudioError.value("no window program at \(program): swift build --product StudioApp") }
+        let r = Sh.run([program, "--picture", page, file, size], timeout: 60)
+        return r.ok && Files.exists(file) ? "OK: \(file)" : "FAIL: no picture: \(r.text.trimmed.tail(300))"
     }
 
     static func number(_ s: String) throws -> Int {

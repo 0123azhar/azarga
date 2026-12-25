@@ -82,11 +82,11 @@ struct BundlePanel: View {
                 HStack {
                     Button { export(nil) } label: { Label("Export now", systemImage: "shippingbox") }.buttonStyle(Pill(primary: true))
                     if work > 0 { Button("Export for work #\(work)") { export(work) }.buttonStyle(Pill()) }
+                    if list.isEmpty { Text("None yet.").font(.callout).foregroundStyle(Theme.muted) }
                     Spacer()
                     Button { load() } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(Pill()).help("Reload")
                 }
             }
-            if list.isEmpty { Card { Text("No debug bundles yet.").foregroundStyle(Theme.muted) } }
             ForEach(Array(list.enumerated()), id: \.offset) { _, b in bundle(b) }
         }
         .onAppear(perform: load)

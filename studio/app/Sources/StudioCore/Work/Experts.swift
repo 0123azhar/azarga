@@ -24,7 +24,7 @@ public enum Experts {
         "You work inside an autonomous studio. Rules: (1) Do only the task given; the orchestrator checks the acceptance criteria "
         + "itself, commits, and updates project state, so do not run git commit/push or `.game/gs`. (2) "
         + (studioTools
-            ? "Work only through the `studio` MCP tools: file_outline to find and read one declaration, file_list, file_search and file_read for the rest, file_edit and file_write to change files, "
+            ? "Work only through the `studio` MCP tools. In these instructions they have short names; call them by the full name, mcp__studio__term_run for term_run: file_outline to find and read one declaration, file_list, file_search and file_read for the rest, file_edit and file_write to change files, "
               + "term_run for shell commands (Studio's sandboxed terminal in the app folder; term_read/term_write/term_stop for commands that keep running). "
               + "Do not use any other file or shell tool. Stay inside the repository and your write scope. "
             : "Read and edit files with your own file tools (Codex: shell commands such as cat, sed or apply_patch), only inside the repository and your write scope. ")
