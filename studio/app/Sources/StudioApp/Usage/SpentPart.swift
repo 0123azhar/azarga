@@ -28,6 +28,7 @@ struct SpentPart: View {
         }
         .task(id: "\(days) \(day ?? 0) \(turn)") { await load() }
         .onChange(of: days) { day = nil }
+        .onAppear { if apps.contains(where: { $0["slug"].s == store.opensWith }) { open = [store.opensWith]; days = 30; store.opensWith = "" } }
     }
 
     private var present: [String] { Array(Set(d["days"].arr.flatMap { $0["apps"].obj.keys })).sorted { place($0) < place($1) } }

@@ -167,7 +167,7 @@ final class Store: ObservableObject {
     @Published private(set) var agentAsked = ""
     /// A question that another page hands over: it is put into the field of the Studio agent, and sent by whoever reads it there.
     var agentDraft: String?
-    /// What a page opens with: the question of the Guide, or the plan on the Usage page whose details are shown (`studio page guide/QUESTION`).
+    /// What a page opens with: the question of the Guide, or on the Usage page the plan or the app that is open (`studio page guide/QUESTION`).
     var opensWith = ""
     @Published private(set) var agentFailed: (question: String, why: String)?
     private var agentRequest: Sh.CancellationToken?
