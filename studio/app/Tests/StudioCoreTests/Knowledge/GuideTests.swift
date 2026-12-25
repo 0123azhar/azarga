@@ -12,6 +12,39 @@ final class GuideTests: Base {
         XCTAssertEqual(Set(Guide.catalogue.map(\.id)).count, Guide.catalogue.count)
     }
 
+    func testEveryCapabilityHasOneLine() {
+        XCTAssertEqual(Set(Guide.lines.keys), Set(Guide.catalogue.map(\.id)))
+        for (id, l) in Guide.lines { XCTAssertLessThanOrEqual(l.line.count, 75, id); XCTAssertTrue(l.line.hasSuffix("."), id); XCTAssertFalse(l.icon.isEmpty, id) }
+        XCTAssertEqual(Guide.stations.filter { s in !Guide.catalogue.contains { $0.id == s.more } }.map(\.id), [])
+    }
+
+    /// Questions as people ask them, and the entry that has to come first.
+    func testAQuestionFindsItsEntryWhileItIsTyped() {
+        for (asked, id) in [("When does my limit reset?", "usage"), ("how do I undo a change", "restore"), ("connect cursor", "connections"), ("put my app on TestFlight", "apple"), ("which model reviews the code", "specialists"),
+                            ("get a push on my phone", "phone"), ("something keeps failing", "debug"), ("git issue to pull request", "factory"), ("bring in an existing app", "apps"), ("pau", "work"), ("set_preference", "prefs")] {
+            XCTAssertEqual(Guide.find(asked).first, id, "\(asked): \(Guide.find(asked))")
+        }
+        for nothing in ["", "   ", "how do I", "zeppelin", "?!", String(repeating: "x", count: 60_000)] { XCTAssertEqual(Guide.find(nothing), [], String(nothing.prefix(20))) }
+        XCTAssertLessThanOrEqual(Guide.find("app").count, 5)
+    }
+
+    /// Where items stand is where the owner finds them: an item that waits for a check stands at "Your check", whatever step it was in.
+    func testThePathShowsWhereItemsStand() throws {
+        _ = try project("demo")
+        for (id, state, stage) in [(201, "queued", ""), (202, "running", "debug"), (203, "waiting_approval", "package"), (204, "done", "qa"), (205, "blocked", "qa"), (206, "cancelled", "build")] {
+            try DB.x("INSERT INTO work(id,project,title,state,stage) VALUES(?,'demo','t',?,?)", id, state, stage)
+        }
+        for (work, step) in [(202, "build"), (202, "debug"), (202, "debug"), (204, "build"), (204, "qa")] { try DB.x("INSERT INTO spans(work_id,kind,name,started) VALUES(?,'step',?,1)", work, step) }
+        let p = try Guide.path(), at = Dictionary(uniqueKeysWithValues: p["stations"].arr.map { ($0["id"].s, $0) })
+        XCTAssertEqual(p["back"].int, 2); XCTAssertEqual(at["build"]?["n"].int, 2); XCTAssertEqual(at["review"]?["n"].int, 1)
+        XCTAssertEqual(at.mapValues { $0["now"].arr.map { $0["work"].int }.filter { $0 > 200 } }.filter { !$0.value.isEmpty }, ["describe": [201], "build": [202], "you": [203], "review": [205]])
+    }
+
+    func testAManualIsCutAtItsHeadings() {
+        let s = Guide.sections("# Name\n\nFirst.\n\n## One\ntext\n```sh\n## no heading\n```\n## Two\n")
+        XCTAssertEqual(s.title, "Name"); XCTAssertEqual(s.parts.map(\.title), ["", "One", "Two"]); XCTAssertEqual(s.parts[1].text, "text\n```sh\n## no heading\n```")
+    }
+
     func testSyncIndexesOnceAndFollowsChanges() throws {
         let first = try Guide.sync()
         XCTAssertTrue(first["changed"].truthy)

@@ -317,12 +317,7 @@ public final class OwnerMCP {
             },
             .init(name: "set_quota_reserve", desc: "Set the % of a window kept back from studio work, then let waiting work retry now: five_hour (also other windows shorter than a day) or seven_day (also longer ones).",
                   params: [s("win"), P(name: "pct", type: "number")]) { a in
-                guard ["five_hour", "seven_day"].contains(a["win"].s), (0...50).contains(a["pct"].dbl) else {
-                    throw StudioError.value("win must be five_hour or seven_day, pct 0-50")
-                }
-                try Config.set("reserve.\(a["win"].s)", .double(a["pct"].dbl))
-                try DB.audit("quota.reserve", actor: "owner", ["win": a["win"], "pct": a["pct"]])
-                let n = try Quota.releaseWaits()
+                let n = try Quota.setReserve(a["win"].s, a["pct"].dbl)
                 return fmt(true, "\(a["win"].s) reserve \(a["pct"].dbl)%; \(n) waiting item(s) released; \(try AppState.start())")
             },
             .init(name: "refresh_usage", desc: "Re-read Claude and Codex usage now via the owner's Keychain logins (no tokens). Result per provider: "

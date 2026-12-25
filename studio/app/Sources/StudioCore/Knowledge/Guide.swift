@@ -140,7 +140,7 @@ public enum Guide {
                 guard let b = bridges[p], Connections.isActive(b.connection) else { return nil }
                 return ["name": J(b.name), "tools": J(b.tools.map { p + $0 })]
             }
-            return ["id": J(c.id), "area": J(c.area), "title": J(c.title), "what": J(c.what), "page": J(c.page), "status": J(status(c.id)),
+            return ["id": J(c.id), "area": J(c.area), "title": J(c.title), "what": J(c.what), "line": J(lines[c.id]?.line ?? ""), "icon": J(lines[c.id]?.icon ?? "circle"), "page": J(c.page), "status": J(status(c.id)),
                     "commands": .array(c.commands.compactMap { cmds[$0] }.map {
                         ["name": J($0.name), "line": J(("studio \($0.name) \($0.usage)").trimmed), "help": J($0.help)] }),
                     "tools": .array(c.tools.compactMap { tools[$0] }.map {
@@ -229,7 +229,7 @@ public enum Guide {
     /// Text for the studio_guide tool and `studio guide`: no topic lists the capabilities; a topic returns the best passages (at most 80 lines).
     public static func answer(_ topic: String?) -> String {
         let topic = (topic ?? "").trimmed
-        let list = { catalogue.map { "- [\($0.area)] \($0.title): \($0.what.cut(110))" } }
+        let list = { catalogue.map { "- [\($0.area)] \($0.title): \(lines[$0.id]?.line ?? $0.what.cut(110))" } }
         if topic.isEmpty { return (["OK: capabilities (call studio_guide with a topic for commands, tools and manual text)"] + list()).joined(separator: "\n") }
         guard let hits = try? search(topic), !hits.isEmpty else { return (["FAIL: nothing about '\(topic)'; capabilities:"] + list()).joined(separator: "\n") }
         var lines = ["OK: guide '\(topic)'"]
@@ -244,7 +244,7 @@ public enum Guide {
     public static func state() -> JSON {
         let synced = (try? sync()) ?? [:], d = drift()
         return ["capabilities": .array(capabilities()), "sync": synced, "missing": J(d.missing), "unknown": J(d.unknown),
-                "manuals": J(manuals().map { $0.0 })]
+                "manuals": J(manuals().map { $0.0 }), "path": (try? path()) ?? [:], "books": .array(books())]
     }
 }
 

@@ -17,6 +17,14 @@ func shortModel(_ n: String, _ models: [String]) -> String {
 
 func fmtTokens(_ n: Int) -> String { n >= 1_000_000 ? String(format: "%.1fM", Double(n) / 1e6) : n >= 1000 ? String(format: "%.1fk", Double(n) / 1e3) : "\(n)" }
 
+/// How long something is, in at most two units: "2 days 3 h", "3 h 10 min", "12 min", "40 s".
+func fmtSpan(_ seconds: Double) -> String {
+    let s = Int(max(0, min(seconds, 1e9)).rounded()), d = s / 86400, h = s % 86400 / 3600, m = s % 3600 / 60
+    if d > 0 { return "\(d) day\(d == 1 ? "" : "s")" + (h > 0 ? " \(h) h" : "") }
+    if h > 0 { return "\(h) h" + (m > 0 ? " \(m) min" : "") }
+    return m > 0 ? "\(m) min" : "\(s) s"
+}
+
 struct MarkdownText: View {
     let text: String
     var body: some View {

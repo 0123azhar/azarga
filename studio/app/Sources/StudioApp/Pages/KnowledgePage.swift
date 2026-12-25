@@ -1,5 +1,4 @@
-// Knowledge screen (semantic search, the index, owner preferences, lessons) and Guide screen (every capability, searchable).
-// Data and changes come from StudioCore.Knowledge and StudioCore.Guide.
+// Knowledge screen: semantic search, the index, owner preferences, lessons. Data and changes come from StudioCore.Knowledge.
 @_spi(Internal) import SwilChainCore
 import AppKit
 import StudioCore
@@ -8,17 +7,22 @@ import SwiftUI
 /// Passages found by a search: title line, similarity when ranked by meaning, then the text.
 struct PassageList: View {
     let hits: [JSON]
+    /// For reading, not for judging the search: no similarity, no passage that is only a heading.
+    var plain = false
+    private func text(_ h: JSON) -> String {
+        h["text"].s.components(separatedBy: "\n").dropFirst().filter { !plain || !$0.hasPrefix("#") }.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
     var body: some View {
-        ForEach(Array(hits.enumerated()), id: \.offset) { _, h in
+        ForEach(Array(hits.filter { !plain || !text($0).isEmpty }.enumerated()), id: \.offset) { _, h in
             let parts = h["text"].s.components(separatedBy: "\n")
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
                     Text(verbatim: (parts.first ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "[]"))).font(.callout.weight(.medium)).foregroundStyle(Theme.text)
                     Spacer()
-                    if let sim = h["similarity"].optDbl { Chip(text: String(format: "similarity %.2f", sim), color: Theme.accent) }
+                    if !plain, let sim = h["similarity"].optDbl { Chip(text: String(format: "similarity %.2f", sim), color: Theme.accent) }
                     if h["stale"].truthy { Chip(text: "stale", color: Theme.warn) }
                 }
-                Text(verbatim: parts.dropFirst().joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)).font(.callout).foregroundStyle(Theme.muted)
+                MarkdownText(text: text(h)).font(.callout).foregroundStyle(Theme.muted)
                     .lineLimit(10).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
             .padding(10).frame(maxWidth: .infinity, alignment: .leading)
@@ -219,116 +223,38 @@ struct KnowledgePage: View {
     }
 }
 
-struct GuidePage: View {
+/// Lessons the studio learned from fixed failures; they are added (within a small budget) to later build, debug and QA prompts.
+struct LessonsCard: View {
     @EnvironmentObject var store: Store
-    let open: (String) -> Void
-    @State private var g: JSON = [:]
-    @State private var query = ""
-    @State private var hits: [JSON] = []
-    @State private var searched = false
-    @State private var expanded: Set<String> = []
-
+    @State private var items: [JSON] = []
+    @State private var open = false
     var body: some View {
-        let caps = g["capabilities"].arr, sync = g["sync"]
-        var areas: [String] = []
-        for c in caps where !areas.contains(c["area"].s) { areas.append(c["area"].s) }
-        return VStack(alignment: .leading, spacing: 14) {
-            Text("Guide").font(.system(size: 26, weight: .medium)).foregroundStyle(Theme.text)
-            Text("Everything the studio can do, where to find it, and the command or owner tool behind it. The Studio agent and remote clients read the same guide.")
-                .font(.callout).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
-            Card {
-                HStack {
-                    TextField("Ask how to do something", text: $query).textFieldStyle(.roundedBorder).onSubmit(search)
-                    Button("Search", action: search).disabled(query.trimmingCharacters(in: .whitespaces).isEmpty)
-                    if searched { Button("Clear") { query = ""; hits = []; searched = false } }
-                }
-                if searched, hits.isEmpty { Text("Nothing in the guide answers that.").font(.callout).foregroundStyle(Theme.muted) }
-                PassageList(hits: hits)
-                HStack(spacing: 8) {
-                    let drift = g["missing"].arr.count + g["unknown"].arr.count
-                    Chip(text: g.obj.isEmpty ? "Checking…" : drift == 0 ? "In sync with this version" : "\(drift) not in the guide", color: drift == 0 ? Theme.good : Theme.warn)
-                    Text(verbatim: "\(caps.count) capabilities · \(g["manuals"].arr.count) manuals · \(sync["passages"].int) passages indexed"
-                        + (sync["at"].dbl > 0 ? " · indexed \(fmtTime(sync["at"].optDbl, "d MMM HH:mm"))" : ""))
-                        .font(.caption).foregroundStyle(Theme.muted)
-                    Spacer()
-                    Button("Re-index") {
-                        store.act({
-                            let r = try Guide.sync(force: true)
-                            return ["ok": true, "message": J("Guide re-indexed: \(r["documents"].int) documents, \(r["passages"].int) passages.")]
-                        }) { _ in load() }
-                    }
-                    .help("The guide is checked and re-indexed by itself whenever it changes; this forces it")
-                }
-                if !g["missing"].arr.isEmpty {
-                    Text(verbatim: "Not described yet: " + g["missing"].strings.joined(separator: ", ")).font(.caption).foregroundStyle(Theme.warn)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+        Card(component: "lessons") {
+            HStack {
+                Text("Lessons learned").font(.headline).foregroundStyle(Theme.text)
+                Spacer()
+                Text(verbatim: "\(items.count) active").font(.callout).foregroundStyle(Theme.muted)
+                if !items.isEmpty { Button(open ? "Hide" : "Show") { open.toggle() }.buttonStyle(.plain).foregroundStyle(Theme.accent) }
             }
-            ForEach(areas, id: \.self) { area in
-                Text(area).font(.headline).foregroundStyle(Theme.muted).padding(.top, 4)
-                ForEach(Array(caps.filter { $0["area"].s == area }.enumerated()), id: \.offset) { _, c in capability(c) }
+            Text("Saved when a check failed and a debug round then fixed it. The most relevant go into later plan, build, debug and QA prompts. Every first-try check result scores the lessons that were used: proven ones rank first, live longer and are shared with every app; ones that never help are retired.")
+                .font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+            if open {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, l in
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: "\(l["project"].s) · \(fmtTime(l["saved"].optDbl, "d MMM"))\(l["expires"].optDbl.map { " · expires " + fmtTime($0, "d MMM") } ?? "")\(l["used"].int > 0 ? " · helped \(l["helped"].int) of \(l["used"].int) uses" : "")")
+                                .font(.caption).foregroundStyle(Theme.muted)
+                            Text(verbatim: l["text"].s).font(.callout).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                        }
+                        Spacer()
+                        Button("Forget") { let id = l["id"].int; store.act({ AppState.change("lesson \(id) forgotten") { try Lessons.forget(id) } }) { _ in load() } }
+                            .help("Stop adding this lesson to prompts")
+                    }
+                    .padding(.vertical, 3)
+                }
             }
         }
         .onAppear(perform: load)
     }
-
-    func capability(_ c: JSON) -> some View {
-        let id = c["id"].s, isOpen = expanded.contains(id)
-        let count = c["commands"].arr.count + c["tools"].arr.count + c["bridges"].arr.reduce(0) { $0 + $1["tools"].arr.count }
-        return Card {
-            HStack {
-                Text(verbatim: c["title"].s).font(.headline).foregroundStyle(Theme.text)
-                if !c["status"].s.isEmpty { Chip(text: c["status"].s, color: Theme.accent) }
-                Spacer()
-                Button(isOpen ? "Hide" : "\(count) commands and tools") { if isOpen { expanded.remove(id) } else { expanded.insert(id) } }
-                    .buttonStyle(.plain).foregroundStyle(Theme.accent)
-                if c["page"].s != "guide" {
-                    Button("Open") { open(c["page"].s) }.help("Go to \(Guide.pages[c["page"].s] ?? "Home")")
-                }
-            }
-            Text(verbatim: c["what"].s).font(.callout).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
-            if isOpen {
-                ForEach(Array(c["commands"].arr.enumerated()), id: \.offset) { _, cmd in
-                    entry(code: cmd["line"].s, help: cmd["help"].s, copy: cmd["line"].s)
-                }
-                ForEach(Array(c["tools"].arr.enumerated()), id: \.offset) { _, t in
-                    entry(code: "\(t["name"].s)(\(t["params"].s))", help: t["help"].s, copy: t["name"].s, tool: true)
-                }
-                ForEach(Array(c["bridges"].arr.enumerated()), id: \.offset) { _, b in
-                    Text(verbatim: "\(b["name"].s) tools, as far as its server has them: " + b["tools"].strings.joined(separator: ", ")).font(.caption).foregroundStyle(Theme.muted)
-                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                }
-            }
-        }
-    }
-
-    func entry(code: String, help: String, copy: String, tool: Bool = false) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Chip(text: tool ? "tool" : "command", color: tool ? Theme.good : Theme.accent)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: code).font(.system(.callout, design: .monospaced)).foregroundStyle(Theme.text).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(verbatim: help).font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer()
-            Button { copyText(copy) } label: { Image(systemName: "doc.on.doc") }.buttonStyle(.plain).foregroundStyle(Theme.muted).help("Copy")
-        }
-        .padding(.vertical, 2)
-    }
-
-    func load() {
-        DispatchQueue.global(qos: .userInitiated).async {
-            let s = Guide.state()
-            DispatchQueue.main.async { g = s }
-        }
-    }
-
-    func search() {
-        let q = query.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { return }
-        DispatchQueue.global(qos: .userInitiated).async {
-            let r = (try? Guide.search(q, k: 5)) ?? []
-            DispatchQueue.main.async { hits = r; searched = true }
-        }
-    }
+    func load() { items = (try? Lessons.list()) ?? [] }
 }
