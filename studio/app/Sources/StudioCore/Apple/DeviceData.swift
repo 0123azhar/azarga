@@ -52,7 +52,7 @@ enum DeviceData {
         guard ctl(args + ["--json-output", out]).0 == 0 else { return nil }
         return JSON.parse(Files.read(out) ?? "")?["result"]
     }
-    private static func container(_ udid: String, _ bundle: String) -> [String] { ["--device", udid, "--domain-type", "appDataContainer", "--domain-identifier", bundle] }
+    static func container(_ udid: String, _ bundle: String) -> [String] { ["--device", udid, "--domain-type", "appDataContainer", "--domain-identifier", bundle] }
 
     /// The app as the device lists it. Without `--include-all-apps` one from the App Store or TestFlight is missing there. nil: nobody can tell.
     private static func find(_ udid: String, _ bundle: String) -> (there: Bool, readable: Bool, url: String)? {

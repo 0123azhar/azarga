@@ -48,6 +48,37 @@ final class WorkbenchTests: WorkflowBase {
         }
     }
 
+    func testEditChangesSeveralFilesOrNone() throws {
+        let a = Files.join(tmp, "a.txt"), b = Files.join(tmp, "b.txt")
+        try Files.write(a, "one\ntwo\n"); try Files.write(b, "three\n")
+        let bad = run("edit", stdin: "<<<<<<< \(a)\none\n=======\n1\n>>>>>>>\n<<<<<<< \(b)\nfour\n=======\n4\n>>>>>>>\n")
+        XCTAssertEqual(bad.code, 1)
+        XCTAssertTrue(bad.out.contains("not found in \(b)"), bad.out)
+        XCTAssertEqual(Files.read(a), "one\ntwo\n", "the first file is not changed when the second does not fit")
+        let good = run("edit", stdin: "<<<<<<< \(a)\none\n=======\n1\n>>>>>>>\n<<<<<<<\ntwo\n=======\n2\n>>>>>>>\n<<<<<<< \(b)\nthree\n=======\n3\n>>>>>>>\n")
+        XCTAssertEqual(good.out, "OK: edited \(a) at line 1, 2\nOK: edited \(b) at line 1\n")
+        XCTAssertEqual((Files.read(a) ?? "") + (Files.read(b) ?? ""), "1\n2\n3\n")
+        for (text, says) in [("", "no blocks"), ("<<<<<<<\none\n=======\n1\n>>>>>>>\n", "names no file"), ("hello\n", "outside a block"), ("<<<<<<< \(a)\n1\n=======\n", "not closed")] {
+            let r = run("edit", stdin: text)
+            XCTAssertEqual(r.code, 1, text)
+            XCTAssertTrue(r.out.contains(says), r.out)
+        }
+    }
+
+    func testAuditOfAnAppsCodeNowAndThen() throws {
+        let dir = Files.join(tmp, "recorder"), git = { (a: String...) in _ = Sh.run(["git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com"] + a, timeout: 30) }
+        try Files.write(Files.join(dir, "App/A.swift"), "let r = try AVAudioRecorder(url: url, settings: [:])\nr.record()\n")
+        git("init", "-q"); git("add", "."); git("commit", "-qm", "one")
+        let bad = run("audit", dir)
+        XCTAssertEqual(bad.code, 1)
+        XCTAssertTrue(bad.out.contains("App/A.swift:2"), bad.out)
+        try Files.write(Files.join(dir, "App/A.swift"), "let x = 1\n")
+        XCTAssertEqual(run("audit", dir).code, 0)
+        XCTAssertEqual(run("audit", dir, "--commit", "HEAD").code, 1, "as it was then")
+        XCTAssertEqual(run("audit", dir, "--commit", "--upload-pack=x").code, 1)
+        XCTAssertEqual(run("audit", "nowhere").code, 1)
+    }
+
     // `count = 1` is no line of `let discount = 1`.
     func testABlockHoldsWholeLines() throws {
         let f = Files.join(tmp, "a.swift")
