@@ -233,10 +233,15 @@ let found = Apple.errorsOf(log), ends = ["cannot find 'x' in scope", "Fatal erro
         try DB.kvSet("sim_device_run", [["result": "fail", "crash": "EXC_BAD_ACCESS SIGSEGV at App`CameraModel.start()",
                                           "probes": [["id": try ofNextItem("AC1"), "pass": false, "detail": "capture session never started"]]],
                                          ["result": "pass", "probes": [["id": try ofNextItem("AC1"), "pass": true, "detail": "frames arriving"]]]])
+        var asked: [String] = []
+        Providers.simAsked = { asked.append($0.prompt) }
+        defer { Providers.simAsked = nil }
         let w = try Projects.enqueue(slug, "feature", "Camera preview", payload: camera)
         let out = try Workflow.run(w)
         XCTAssertEqual(out["verification"]["status"].s, "passed", out.dump())
         XCTAssertNotNil(try steps(w)["debug:1"])
+        let repair = asked.filter { $0.contains("compact repair pass") }
+        XCTAssertEqual(repair.map { $0.contains("StudioProbe.check(\"W\(w).AC1\"") }, [true], "it did not build the app, so it has not heard how a probe is named")
         XCTAssertEqual(try count("SELECT COUNT(*) n FROM evidence WHERE work_id=? AND kind='real-device' AND check_name='crash' AND result='fail'", w), 1)
         let lessons = try Lessons.list(slug)
         XCTAssertTrue(lessons.contains { $0["text"].s.contains("Symptom (device)") && $0["text"].s.contains("Proven by: ran") }, "\(lessons)")

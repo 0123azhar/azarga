@@ -392,7 +392,8 @@ public enum Workflow {
                                              + "or work around it: report where it stopped.",
                                              Schemas.debugResult, tier: brief["tier"].s, attempt: rnd,     // without a builder, one who may change the app: QA may only write tests
                                              specialist: try s["session"]["specialist"].str ?? Experts.pickSpecialist("fix", p["kind"].s, p["platforms"].strings).0,
-                                             continueSession: s["session"].truthy && !fresh ? s["session"] : nil)
+                                             continueSession: s["session"].truthy && !fresh ? s["session"] : nil,
+                                             fresh: Proof.probeHint(w, p, acceptance(s, w)))
         s["session_problem"] = .string(problem)                // after the run: a blocked or throttled round retries fresh
         if data["fix_summary"].s.trimmed.isEmpty {
             // A round that cannot say what it fixed fixed nothing: no commit, no re-verify/QA (its edits stay for the owner).

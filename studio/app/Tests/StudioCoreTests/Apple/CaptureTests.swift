@@ -16,9 +16,15 @@ final class CaptureTests: WorkflowBase {
                      "if let take = recorder {\n    take.record()\n}", "func go() {\n    r.record()\n}", "queue.async { r.record() }", "let x = 1\nr.record()",
                      "ask { granted in\n    r.record()\n    self.isRecording = true\n}", "queue.async { [weak self] in\n    self?.recorder?.record()\n}", "ask { granted in r.record() }",
                      "switch step {\ncase .start:\n    r.record()\ndefault: break\n}", "switch step {\ncase .stop: r.stop()\ndefault: r.record()\n}",
-                     "let task = Task { r.record() }", "func go(limit: Int = 3) {\n    r.record()\n}"] {
+                     "let task = Task { r.record() }", "func go(limit: Int = 3) {\n    r.record()\n}",
+                     "let kind = \"audio/*\"\nr.record()\nlet any = \"*/*\"", "/* once /* twice */ */ r.record()"] {
             XCTAssertEqual(CaptureAudit.problems([("A.swift", Self.start + line + Self.level)]).count, 1, line)
         }
+        let remark = Self.start + "guard r.record() else { return }\n/* averagePower: later */"
+        XCTAssertEqual(CaptureAudit.problems([("A.swift", remark)]).count, 1, "a remark listens to nothing")
+        let below = CaptureAudit.problems([("A.swift", "/* AVAudioRecorder\n\n*/\n" + Self.start + "r.record()" + Self.level)])
+        let line = ("/* AVAudioRecorder\n\n*/\n" + Self.start).filter { $0 == "\n" }.count + 1
+        XCTAssertTrue(below.first?.contains("A.swift:\(line) ") == true, "\(below)")
         let apart = [("Store.swift", Self.start + Self.level), ("Store+Go.swift", "extension Store { func go() {\n recorder?.record()\n } }")]
         XCTAssertTrue(CaptureAudit.problems(apart).first?.contains("Store+Go.swift:2") == true, "declared in one file, started in another")
         let drawn = Self.start + "guard r.record() else { return }\nlet wave = buffer.floatChannelData"
@@ -29,7 +35,8 @@ final class CaptureTests: WorkflowBase {
         let level = Self.level
         for line in ["guard r.record() else { throw Failure.noMicrophone }", "let began = r.record()", "if !r.record(forDuration: 29) { tell() }", "return r.record()",
                      "func begin() -> Bool {\n    r.record()\n}", "var began: Bool { r.record() }", "let began =\n    r.record()", "guard granted,\n      r.record() else { return }",
-                     "let ok = granted &&\n    r.record()", "let ok = await MainActor.run { r.record() }", "let ok = with(r) { take in take.record() }", "func begin(limit: Int = 3) -> Bool { r.record() }", "history.record()", "// r.record()"] {
+                     "let ok = granted &&\n    r.record()", "let ok = await MainActor.run { r.record() }", "let ok = with(r) { take in take.record() }", "func begin(limit: Int = 3) -> Bool { r.record() }", "history.record()", "// r.record()",
+                     "/*\nrecorder?.record()\n*/", "/* old: /* older */\nr.record()\n*/", "// see /*\nlet ok = r.record() // */"] {
             XCTAssertEqual(CaptureAudit.problems([("A.swift", Self.start + line + level)]), [], line)
         }
         XCTAssertEqual(CaptureAudit.problems([("A.swift", Self.start + "guard r.record() else { return }"), ("Level.swift", level)]), [], "the level is read in another file")

@@ -18,13 +18,33 @@ public enum CaptureAudit {
 
     struct Statement { var text: String, line: Int, before: Character = "\n", after: Character = "\n" }
 
+    /// The text without its remarks, line for line. A `/*` in a string ("image/*") begins none, and one remark can hold another.
+    static func code(_ text: String) -> String {
+        let all = Array(text)
+        var out = "", i = 0, depth = 0, quoted = false, rest = false
+        while i < all.count {
+            let c = all[i], next = i + 1 < all.count ? all[i + 1] : "\n"
+            i += 1
+            if c.isNewline { out.append(c); (quoted, rest) = (false, false) }
+            else if rest { continue }
+            else if depth > 0 {
+                if c == "/", next == "*" { depth += 1; i += 1 } else if c == "*", next == "/" { depth -= 1; i += 1 }
+            } else if quoted, c == "\\", !next.isNewline { out += [c, next]; i += 1 }
+            else if c == "\"" { quoted.toggle(); out.append(c) }
+            else if !quoted, c == "/", next == "/" { rest = true }
+            else if !quoted, c == "/", next == "*" { depth = 1; i += 1; out.append(" ") }
+            else { out.append(c) }
+        }
+        return out
+    }
+
     /// Statements in the order they stand, each with the mark before and after it: `{`, `}`, `;`, or a line end when there is no other.
     static func statements(_ text: String) -> [Statement] {
         var out: [Statement] = [], mark: Character = "\n"
         func ended(by c: Character) {
             if c != "\n" { mark = c; if let last = out.indices.last, out[last].after == "\n" { out[last].after = c } }
         }
-        for (i, line) in text.lines.enumerated() where !line.trimmed.hasPrefix("//") {
+        for (i, line) in code(text).lines.enumerated() {
             var word = ""
             func close() {
                 word = word.trimmed
@@ -34,7 +54,7 @@ public enum CaptureAudit {
                 out.append(Statement(text: word, line: i + 1, before: mark))
                 (word, mark) = ("", "\n")
             }
-            for c in line.replacingOccurrences(of: "//.*$", with: "", options: .regularExpression) {
+            for c in line {
                 if "{};".contains(c) { close(); ended(by: c) } else { word.append(c) }
             }
             close()
