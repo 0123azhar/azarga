@@ -195,7 +195,7 @@
       0,
       7
     ],
-    "usage": "[tier \u2026 | specialist \u2026 | limit \u2026 | add-provider <name> <adapter> <path> <cheap> <standard> <deep> | onboard <provider> | remove|logout <provider>] [--provider P] [--model M] [--effort E] [--clear] [--app SLUG] [--os ios|ipados|macos]"
+    "usage": "[crew [<specialist>] | tier \u2026 | specialist \u2026 | limit \u2026 | add-provider <name> <adapter> <path> <cheap> <standard> <deep> | onboard <provider> | remove|logout <provider>] [--provider P] [--model M] [--effort E] [--clear] [--app SLUG] [--os ios|ipados|macos]"
   },
   {
     "help": "open the Studio app: status, what waits for you and why, a button per choice",
@@ -567,7 +567,7 @@
     "usage": "<PID|APP> [view|tap|type|key|scroll] [LABEL|TEXT|KEY|DY] [--in LABEL] [--save FILE]"
   },
   {
-    "help": "a picture of a page of the studio's own window, drawn in the background (nothing comes to the front, no mouse moves): home, app/NAME (app/NAME@40: its last work as it was after 40%; app/NAME#26@40: that of item 26), usage, diagnostics/patterns; long pages need a tall --size",
+    "help": "a picture of a page of the studio's own window, drawn in the background (nothing comes to the front, no mouse moves): home, app/NAME (specialists/NAME: with that row open; app/NAME@40: its last work as it was after 40%; app/NAME#26@40: that of item 26), usage, diagnostics/patterns; long pages need a tall --size",
     "name": "page",
     "pos": [
       1,

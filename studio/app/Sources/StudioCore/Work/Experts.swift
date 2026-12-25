@@ -145,11 +145,28 @@ public enum Experts {
         return (b.name, "\(b.name) handles '\(kind)'" + (b.productKinds != nil ? " for a \(productKind)" : ""))
     }
 
-    /// Choose specialist, provider and model tier. Persists inputs, choice and reason. Returns nil when no provider is eligible.
+    /// What the router makes of a step: who takes it and why, what each provider scored, and why the others were passed over.
+    struct Weighed {
+        let specialist: String, need: Set<String>, only: JSON, chosen: Models.Choice, pinnedDown: Bool, states: JSON
+        let scores: [String: Double], skipped: [String], verified: [String: (Int, Int)]
+        let predicted: [String: Double], support: [String: Int], minSupport: Int
+        /// nil when no provider may take the step; `reason` then says why.
+        let provider: String?, tier: String, model: String, effort: String, effortChosen: Bool, reason: String
+    }
+
+    /// What the learned stage of the router reads: up to 3000 decided routes. Who weighs several steps at once reads it once.
+    struct History {
+        let model: Logistic?, decided: [JSON]
+        static func read() throws -> History {
+            let model = Learn.routeModel()
+            return History(model: model, decided: model == nil ? [] : try DB.q("SELECT provider,model,specialist,node,inputs FROM routing WHERE provider!='' AND outcome IN ('verified','rejected','failed') ORDER BY id DESC LIMIT 3000"))
+        }
+    }
+
+    /// Weighs a step without writing anything, so the window can say where the next run would go. `route` does what this says and records it.
     /// `going`: the provider that holds the interrupted session of this step. It goes on with it when it may take the step, whatever its score.
-    public static func route(_ workId: Int, _ node: String, _ kind: String, risk: String = "low", needs: [String] = [], avoidProvider: String? = nil,
-                             exclude: [String] = [], secondOf: Int? = nil, tier: String? = nil, specialist: String? = nil, going: String? = nil) throws -> (JSON?, JSON) {
-        guard let w = try DB.work(workId), let p = try DB.project(w["project"].str) else { throw StudioError.value("unknown work \(workId)") }
+    static func weigh(_ w: JSON, _ p: JSON, _ node: String, _ kind: String, risk: String = "low", needs: [String] = [], avoidProvider: String? = nil,
+                      exclude: [String] = [], tier: String? = nil, specialist: String? = nil, going: String? = nil, history: History? = nil) throws -> Weighed {
         let (specName, why) = try specialist.map { ($0, "\($0) requested by the workflow") } ?? pickSpecialist(kind, p["kind"].s, p["platforms"].strings)
         guard let s = self.specialist(specName) else { throw StudioError.value("unknown specialist \(specName)") }
         let need = Set(needs).union(s.tools).union(["mcp"])
@@ -169,9 +186,8 @@ public enum Experts {
         if risk == "high", tier == nil { t = tiers[min((tiers.firstIndex(of: t) ?? 1) + 1, 2)] }
         // Learned stage: global P(verified) is useful only after this exact provider/model/step bucket has enough outcomes.
         // That keeps a busy but unrelated project from steering a new route; the gate is a small, inspectable local model.
-        let learned = Learn.routeModel(), platforms = p["platforms"].strings
+        let past = try history ?? History.read(), learned = past.model, decided = past.decided, platforms = p["platforms"].strings
         let minSupport = max(1, Config.get("learn.routing")["min_support"].optInt ?? 8)
-        let decided: [JSON] = learned == nil ? [] : try DB.q("SELECT provider,model,specialist,node,inputs FROM routing WHERE provider!='' AND outcome IN ('verified','rejected','failed') ORDER BY id DESC LIMIT 3000")
         let feats = { (prov: String, tier: String) in
             Learn.routeFeatures(provider: prov, model: Models.model(prov, tier, chosen), specialist: specName, step: step, kind: kind, risk: risk, platforms: platforms)
         }
@@ -188,7 +204,7 @@ public enum Experts {
             supportCache[key] = n
             return n
         }
-        var predicted: [String: Double] = [:], learnedSupport: [String: Int] = [:]
+        var predicted: [String: Double] = [:], learnedSupport: [String: Int] = [:], verified: [String: (Int, Int)] = [:]
         // The gate: each provider is skipped with a reason or scored; the best score wins (ties: the greater name).
         let routing = try Router.route(Providers.names()) { prov -> RouteVerdict in
             let st = try Quota.providerState(prov)
@@ -205,6 +221,7 @@ public enum Experts {
             if !st["eligible"].truthy { return .skip(st["reason"].s) }
             if !need.isSubset(of: c) { return .skip("lacks \(need.subtracting(c).sorted())") }
             let (ok, n) = try stats(specName, prov)
+            verified[prov] = (ok, n)
             var success = Double(ok + 1) / Double(n + 2)
             let local = support(prov, t)
             learnedSupport[prov] = local
@@ -220,15 +237,10 @@ public enum Experts {
             return .score((raw * 1000).rounded() / 1000)
         }
         let scores = routing.scores, skipped = routing.skipped
-        let inputs: JSON = ["kind": J(kind), "node": J(node), "policy_nodes": only.isNull ? [:] : only, "risk": J(risk), "needs": J(need.sorted()),
-                            "platforms": p["platforms"], "product_kind": p["kind"], "avoid_provider": J(avoidProvider), "exclude": J(exclude),
-                            "chosen": ["provider": J(chosen.provider), "model": J(chosen.model), "effort": J(chosen.effort)], "providers": states,
-                            "learned": J(predicted), "learned_support": J(learnedSupport), "learned_min_support": .int(minSupport)]
         guard let best = routing.chosen else {
-            let rid = try DB.x("INSERT INTO routing(ts,work_id,project,node,inputs,specialist,provider,model,reason,scores,second_of,outcome) "
-                + "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", now(), workId, w["project"], node, inputs.dump(), specName, "", "",
-                "no eligible provider for \(node): " + skipped.joined(separator: "; "), "{}", secondOf, "no-provider").lastRowId
-            return (nil, ["id": .int(rid), "states": states, "skipped": J(skipped)])
+            return Weighed(specialist: specName, need: need, only: only, chosen: chosen, pinnedDown: pinnedDown, states: states, scores: [:], skipped: skipped, verified: verified,
+                           predicted: predicted, support: learnedSupport, minSupport: minSupport, provider: nil, tier: t, model: "", effort: "", effortChosen: false,
+                           reason: "no eligible provider for \(node): " + skipped.joined(separator: "; "))
         }
         let goesOn = going.map { scores[$0] != nil } ?? false, prov = goesOn ? going! : best
         // Costly only where it pays: the cheaper tier is predicted to fail and the next one clearly does better.
@@ -244,7 +256,7 @@ public enum Experts {
         }
         let model = Models.model(prov, t, chosen)
         let (effort, effortChosen) = Models.effort(prov, t, chosen)
-        let (ok, n) = try stats(specName, prov)
+        let (ok, n) = verified[prov]!
         var reason = "\(why); \(prov)/\(model): score \(scores[prov]!) (verified \(ok)/\(n), headroom \(states[prov]["headroom"])% \(states[prov]["label"]))"
         if let a = avoidProvider { reason += prov != a ? "; independent of \(a)" : "; same provider as the author because no other was eligible" }
         if goesOn { reason += "; goes on with its interrupted session" }
@@ -254,25 +266,45 @@ public enum Experts {
         reason += escalated
         if pinnedDown, let cp = chosen.provider, cp != prov { reason += "; failover from \(cp) (\(chosen.source)) at tier \(t)" }
         if !chosen.source.isEmpty { reason += "; \(chosen.source): " + [chosen.provider, chosen.model, effortChosen ? "effort \(effort)" : nil].compactMap { $0 }.joined(separator: ", ") }
+        return Weighed(specialist: specName, need: need, only: only, chosen: chosen, pinnedDown: pinnedDown, states: states, scores: scores, skipped: skipped, verified: verified,
+                       predicted: predicted, support: learnedSupport, minSupport: minSupport, provider: prov, tier: t, model: model, effort: effort,
+                       effortChosen: effortChosen, reason: reason)
+    }
+
+    /// Choose specialist, provider and model tier. Persists inputs, choice and reason. Returns nil when no provider is eligible.
+    public static func route(_ workId: Int, _ node: String, _ kind: String, risk: String = "low", needs: [String] = [], avoidProvider: String? = nil,
+                             exclude: [String] = [], secondOf: Int? = nil, tier: String? = nil, specialist: String? = nil, going: String? = nil) throws -> (JSON?, JSON) {
+        guard let w = try DB.work(workId), let p = try DB.project(w["project"].str) else { throw StudioError.value("unknown work \(workId)") }
+        let g = try weigh(w, p, node, kind, risk: risk, needs: needs, avoidProvider: avoidProvider, exclude: exclude, tier: tier, specialist: specialist, going: going)
+        let specName = g.specialist, chosen = g.chosen, states = g.states, skipped = g.skipped, t = g.tier, model = g.model, effort = g.effort, reason = g.reason
+        let inputs: JSON = ["kind": J(kind), "node": J(node), "policy_nodes": g.only.isNull ? [:] : g.only, "risk": J(risk), "needs": J(g.need.sorted()),
+                            "platforms": p["platforms"], "product_kind": p["kind"], "avoid_provider": J(avoidProvider), "exclude": J(exclude),
+                            "chosen": ["provider": J(chosen.provider), "model": J(chosen.model), "effort": J(chosen.effort)], "providers": states,
+                            "learned": J(g.predicted), "learned_support": J(g.support), "learned_min_support": .int(g.minSupport)]
+        guard let prov = g.provider else {
+            let rid = try DB.x("INSERT INTO routing(ts,work_id,project,node,inputs,specialist,provider,model,reason,scores,second_of,outcome) "
+                + "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", now(), workId, w["project"], node, inputs.dump(), specName, "", "", reason, "{}", secondOf, "no-provider").lastRowId
+            return (nil, ["id": .int(rid), "states": states, "skipped": J(skipped)])
+        }
         let rid = try DB.x("INSERT INTO routing(ts,work_id,project,node,inputs,specialist,provider,model,reason,scores,second_of) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                           now(), workId, w["project"], node, inputs.dump(), specName, prov, model, reason, J(scores).dump(), secondOf).lastRowId
-        let alternatives = scores.map { name, score -> JSON in
+                           now(), workId, w["project"], node, inputs.dump(), specName, prov, model, reason, J(g.scores).dump(), secondOf).lastRowId
+        let alternatives = g.scores.map { name, score -> JSON in
             let candidateModel = Models.model(name, t, chosen), candidateEffort = Models.effort(name, t, chosen).0
             return ["provider": J(name), "model": J(candidateModel), "tier": J(t), "effort": J(candidateEffort), "specialist": J(specName), "score": J(score)]
         }
         // Shadow telemetry must never turn a valid deterministic route into a failed work item.
-        _ = try? Adaptive.recordRoute(work: w, project: p, node: node, kind: kind, risk: risk, need: need, states: states, candidates: alternatives,
+        _ = try? Adaptive.recordRoute(work: w, project: p, node: node, kind: kind, risk: risk, need: g.need, states: states, candidates: alternatives,
                                       selected: ["provider": J(prov), "model": J(model)], routeID: rid)
         try DB.audit("route.chosen", project: w["project"].str, work: workId, ref: "route:\(rid)",
                      ["node": J(node), "specialist": J(specName), "provider": J(prov), "model": J(model), "reason": J(reason)])
-        if pinnedDown, let cp = chosen.provider, cp != prov, !exclude.contains(cp) {   // limited before any call (later switches are logged by dispatch)
+        if g.pinnedDown, let cp = chosen.provider, cp != prov, !exclude.contains(cp) {   // limited before any call (later switches are logged by dispatch)
             let why = (try? Quota.providerState(cp))?["reason"].s ?? "unavailable"
             try DB.audit("provider.switched", project: w["project"].str, work: workId, ref: "route:\(rid)",
                          ["node": J(node), "from": J(cp), "to": J(prov), "tier": J(t), "why": J(why)])
             Activity.append(workId, "⇄ \(cp) \(why); switched to \(prov) (\(model))")
         }
         return (["id": .int(rid), "specialist": J(specName), "provider": J(prov), "tier": J(t), "model": J(model), "effort": J(effort),
-                 "effort_chosen": .bool(effortChosen), "reason": J(reason)],
+                 "effort_chosen": .bool(g.effortChosen), "reason": J(reason)],
                 ["states": states, "skipped": J(skipped)])
     }
 

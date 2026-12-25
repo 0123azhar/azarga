@@ -49,8 +49,11 @@ struct ProviderGraph: View {
     let drop: (String, String, String) -> Void      // specialist, model, effort
     let reset: (String) -> Void
     @State private var target: String?
+    @State private var width: CGFloat = 600
+    /// A width in points and not a flexible one: names that wrap in a flexible column are measured on one line and run into the row below.
+    private var column: CGFloat { max(150, (width - 70) / CGFloat(max(1, models.count))) }
     var body: some View {
-        ScrollView([.horizontal, .vertical]) {
+        ScrollView(.horizontal) {
             Grid(horizontalSpacing: 0, verticalSpacing: 0) {
                 ForEach(efforts.reversed(), id: \.self) { e in
                     GridRow {
@@ -60,7 +63,7 @@ struct ProviderGraph: View {
                             FlowLayout(spacing: 4) {
                                 ForEach(here, id: \.2.name) { c in c.2.contextMenu { if c.2.pinned { Button("Reset: inherit here") { reset(c.2.name) } } } }
                             }
-                            .padding(6).frame(minWidth: 260, maxWidth: 260, minHeight: 110, alignment: .topLeading)
+                            .padding(6).frame(width: column, alignment: .topLeading).frame(minHeight: 40, maxHeight: .infinity, alignment: .topLeading)
                             .background(Theme.accent.opacity(target == key ? 0.25 : 0.04 + 0.18 * level(mo, e)))
                             .overlay(Rectangle().stroke(Theme.line, lineWidth: 0.5))
                             .dropDestination(for: String.self) { names, _ in names.forEach { drop($0, mo, e) }; return !names.isEmpty }
@@ -72,11 +75,12 @@ struct ProviderGraph: View {
                     Color.clear.frame(width: 1, height: 1)
                     ForEach(models, id: \.self) { n in
                         Text(ModelVersions.label(n, models)).font(.callout).foregroundStyle(Theme.text).lineLimit(2)
-                            .multilineTextAlignment(.center).frame(width: 260).padding(.top, 4).help(n)
+                            .multilineTextAlignment(.center).frame(width: column).padding(.top, 4).help(n)
                     }
                 }
-            }.padding(8)
-        }.frame(minHeight: 420, idealHeight: 720, maxHeight: 900)
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
     func level(_ mo: String, _ e: String) -> Double {
         let i = Double(models.firstIndex(of: mo) ?? 0), j = Double(efforts.firstIndex(of: e) ?? 0)

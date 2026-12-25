@@ -1,4 +1,4 @@
-// The Run settings panel: token profile, limits, reliability and local learning.
+// The Run settings panel: what runs, who is next and with how much room, then token profile, limits, reliability and local learning.
 @_spi(Internal) import SwilChainCore
 import StudioCore
 import SwiftUI
@@ -9,11 +9,6 @@ private struct LocalLearningPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                Text("Local learning").font(.headline)
-                Spacer()
-                Button("Refresh") { refresh() }
-            }
             if let report {
                 let needs = report["learn"]["needs"], routing = report["learn"]["routing"], shadow = report["shadow"]
                 Text("Evidence model · \(needs["enabled"].truthy ? "Enabled" : "Off")").bold()
@@ -36,56 +31,68 @@ private struct LocalLearningPanel: View {
     }
 }
 
-/// Token profile, each provider's cheap, standard and deep model, and a standing choice per specialist. Per work item choices are in each app's work list.
+/// Beside every page, about what that page is about: an app's own next runs beside the app, everybody's beside the others. First what happens,
+/// then what the owner can turn, and what is seldom needed is folded. Per work item choices are in each app's work list.
 struct RunSettings: View {
     @EnvironmentObject var store: Store
     @Binding var page: Page
+    @Binding var scope: Scope                                    // of the Specialists page
+    let place: Scope
     @State private var manageProviders = false
     var body: some View {
-        let m = store.state["models"], providers = m["providers"].arr
+        let m = store.state["models"], providers = m["providers"].arr, r = store.crew
         VStack(alignment: .leading, spacing: 0) {
-            Text("Run settings").font(.headline).foregroundStyle(Theme.text).padding(16)
-            PageOrigins(page: "settings", compact: true).padding(.horizontal, 12).padding(.bottom, 10)
-            Divider().overlay(Theme.line)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    Text("The token profile picks the model (cheap, standard or deep) and effort each specialist runs at. A specialist or a single work item can be pinned instead.")
-                        .font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
-                    Button { manageProviders = true } label: {
-                        Label("Manage providers", systemImage: "cpu")
-                    }.buttonStyle(Pill())
-                    LocalLearningPanel()
-                    ProfilePicker(m: m)
-                    TokenLimits(limits: m["limits"].arr)
-                    DisclosureGroup("Models per provider") {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ForEach(Array(providers.enumerated()), id: \.offset) { _, p in
-                                Text(p["name"].s).font(.caption.weight(.semibold)).foregroundStyle(Theme.muted)
-                                ForEach(m["tiers"].strings, id: \.self) { tier in
-                                    Setting(label: tier.capitalized) {
-                                        Choice(label: "\(p["name"].s) \(tier) model", value: p["tiers"][tier].s, options: p["models"].strings) { v in
-                                            store.act { AppState.change("\(p["name"].s) \(tier) model is \(v)") { try Models.setTier(p["name"].s, tier, v) } }
-                                        }
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Run settings").font(.headline).foregroundStyle(Theme.text)
+            Text(about).font(.caption).foregroundStyle(Theme.muted)
+        }.padding(16)
+        Divider().overlay(Theme.line)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                if !r["error"].s.isEmpty {
+                    Text("What runs and who is next could not be read: \(r["error"].s)").font(.caption).foregroundStyle(Theme.bad).fixedSize(horizontal: false, vertical: true)
+                }
+                if !r["crew"].arr.isEmpty {
+                    NowPart(now: r["now"], m: m, page: $page)
+                    NextPart(crew: r["crew"].arr, m: m, page: $page, place: place) { open($0) }
+                }
+                if !r["room"].isNull { RoomPart(room: r["room"].arr) }
+                Divider().overlay(Theme.line)
+                if page != .specialists { ProfilePicker(m: m) }
+                TokenLimits(limits: m["limits"].arr, marks: r["marks"])
+                Divider().overlay(Theme.line)
+                DisclosureGroup("Models per provider") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(Array(providers.enumerated()), id: \.offset) { _, p in
+                            Text(p["name"].s.capitalized).font(.caption.weight(.semibold)).foregroundStyle(Theme.muted)
+                            ForEach(m["tiers"].strings, id: \.self) { tier in
+                                Setting(label: tier.capitalized) {
+                                    Choice(label: "\(p["name"].s) \(tier) model", value: p["tiers"][tier].s, options: p["models"].strings) { v in
+                                        store.act { AppState.change("\(p["name"].s) \(tier) model is \(v)") { try Models.setTier(p["name"].s, tier, v) } }
                                     }
                                 }
                             }
-                        }.padding(.top, 8)
-                    }.font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
-                    Divider().overlay(Theme.line)
-                    Text("Specialists can be pinned to a provider, model and effort everywhere, per app, per OS, or per app on one OS.")
-                        .font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
-                    Button { page = .specialists } label: { Label("Tune specialists", systemImage: "person.2.badge.gearshape") }
-                        .buttonStyle(Pill())
-                    Divider().overlay(Theme.line)
-                    Button { page = .knowledge } label: { Label("Reliability and memory", systemImage: "brain") }
-                        .buttonStyle(Pill()).help("Retries, provider failover and lessons now live on the Knowledge page")
-                }
-                .padding(16)
-                .controlSize(.small)
+                        }
+                        Button { manageProviders = true } label: { Label("Manage providers", systemImage: "cpu") }.buttonStyle(Pill())
+                    }.padding(.top, 8)
+                }.font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
+                DisclosureGroup("Local learning") { LocalLearningPanel().padding(.top, 8) }.font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
+                Button { page = .knowledge } label: { Label("Reliability and memory", systemImage: "brain") }
+                    .buttonStyle(Pill()).help("Retries, provider failover and lessons are on the Knowledge page")
+                PageOrigins(page: "settings", compact: true)
             }
+            .padding(16)
+            .controlSize(.small)
+        }
         }
         .sheet(isPresented: $manageProviders) { ProviderManager().environmentObject(store) }
     }
+    private var about: String {
+        let app = store.state["apps"].arr.first { $0["slug"].s == place.app }?["name"].s ?? place.app, os = osNames[place.os] ?? place.os
+        return place.app.isEmpty ? (os.isEmpty ? "For all your apps" : "For all apps on \(os)") : os.isEmpty ? "For \(app)" : "For \(app) on \(os)"
+    }
+    /// The Specialists page for the same place.
+    private func open(_ name: String) { store.specialist = name; scope = place; page = .specialists; store.reveal = name }
 }
 
 /// Retries, provider failover, lessons and research parallelism (config keys call_retry, failover, lessons, research_parallel).
@@ -145,43 +152,51 @@ struct ProfilePicker: View {
 /// Token limits as sliders (config keys from Models.limits): the default budget per work item, debug rounds and lessons per prompt.
 /// A value is saved when the slider is released.
 struct TokenLimits: View {
-    let limits: [JSON]
+    let limits: [JSON], marks: JSON
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Token limits").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
-            Text("A work item stops as blocked before a step that would pass its budget (fresh tokens, cached reads not counted). Each item can get its own budget from its gauge button.")
+            Text("The marks are your work so far. An item stops before a step that would pass its budget; cached reads are not counted.")
                 .font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
-            ForEach(limits, id: \.["key"].s) { LimitSlider(limit: $0) }
+            ForEach(limits, id: \.["key"].s) { LimitSlider(limit: $0, marks: marks) }
         }
     }
 }
 
 struct LimitSlider: View {
     @EnvironmentObject var store: Store
-    let limit: JSON
+    let limit: JSON, marks: JSON
     @State private var value: Double?                            // set while dragging
     var body: some View {
-        let key = limit["key"].s, now = value ?? Double(limit["value"].int)
+        let key = limit["key"].s, now = value ?? Double(limit["value"].int), low = Double(limit["min"].int), high = Double(limit["max"].int), step = Double(max(1, limit["step"].int))
+        let mine = marks[key].arr.map(\.int), said = Roster.meaning(key, Int(now), marks)
         VStack(alignment: .leading, spacing: 2) {
             HStack {
                 Text(limit["label"].s).font(.callout).foregroundStyle(Theme.muted)
                 Spacer()
                 Text(limitText(key, Int(now))).font(.callout.monospacedDigit()).foregroundStyle(Theme.text)
             }
-            Slider(value: Binding(get: { now }, set: { value = $0 }),
-                   in: Double(limit["min"].int)...Double(limit["max"].int), step: Double(limit["step"].int)) { editing in
-                guard !editing, let v = value else { return }
-                let n = Int(v)
-                if n != limit["value"].int { store.act { AppState.change("\(limit["label"].s): \(limitText(key, n))") { try Models.setLimit(key, n) } } }
-                value = nil
-            }
-            .help(limit["unit"].s).accessibilityLabel(limit["label"].s).accessibilityValue(limitText(key, Int(now)))
+            // Most items need a small part of the largest budget: on the scale of its square root they are apart, and one can aim at them.
+            let root = key.contains("budget")
+            let place = { (v: Double) -> Double in let p = high > low ? (v - low) / (high - low) : 0; return root ? p.squareRoot() : p }
+            if !mine.isEmpty { MarkStrip(marks: mine, high: high, value: now, place: place) }
+            // Rounded here and not by the slider, which would draw a tick for each of 40 steps over the marks.
+            Slider(value: Binding(get: { place(now) }, set: { at in value = min(high, max(low, ((root ? at * at : at) * (high - low) / step).rounded() * step + low)) }), in: 0...1) { editing in if !editing { save() } }
+                .help(limit["unit"].s).accessibilityLabel(limit["label"].s).accessibilityValue(limitText(key, Int(now)) + ". " + said)
+                .accessibilityAdjustableAction { way in value = min(high, max(low, now + (way == .increment ? step : -step))); save() }
+            if !said.isEmpty { Text(said).font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true) }
         }
+    }
+    private func save() {
+        guard let v = value else { return }
+        let n = Int(v), key = limit["key"].s, label = limit["label"].s
+        value = nil
+        if n != limit["value"].int { store.act { AppState.change("\(label): \(limitText(key, n))") { try Models.setLimit(key, n) } } }
     }
 }
 
 func limitText(_ key: String, _ n: Int) -> String {
-    key == "work_token_budget" ? (n == 0 ? "no cap" : fmtTokens(n)) : key == "lessons.max_chars" ? "\(n) chars" : n == 0 && key == "lessons.k" ? "off" : "\(n)"
+    ["work_token_budget", "node_token_budget.qa"].contains(key) ? (n == 0 ? "no cap" : WorkTime.value(Double(n), "tokens")) : key == "lessons.max_chars" ? "\(n) chars" : n == 0 && key == "lessons.k" ? "off" : "\(n)"
 }
 
 /// One work item's token budget: a slider over the same range as the default, or back to the default.

@@ -27,6 +27,12 @@ public enum Models {
         return order[...i].reversed().first { ok.contains($0) } ?? ok.first ?? effort
     }
 
+    /// The effort to keep when a specialist gets another provider or model ("" when none is set): `validated` refuses one that the new one lacks.
+    public static func fitting(_ effort: String, provider: String, model: String) -> String {
+        let of = provider.isEmpty ? owner(of: model) : provider
+        return effort.isEmpty ? "" : of.map { loweredEffort(effort, for: $0) } ?? effort
+    }
+
     /// Models the pickers offer for a provider: its list plus whatever the tiers use.
     public static func known(_ provider: String) -> [String] {
         var out = Config.get("providers.\(provider).model_list").strings

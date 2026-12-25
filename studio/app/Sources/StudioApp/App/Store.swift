@@ -169,7 +169,7 @@ final class Store: ObservableObject {
             if !quiet { try? AppState.resumeFolders() }                  // a disk that was connected again
             do {
                 let s = try AppState.state()
-                DispatchQueue.main.async { self?.state = s; self?.loaded = true; shown?() }
+                DispatchQueue.main.async { self?.state = s; self?.loaded = true; self?.refreshCrew(); shown?() }
             } catch {
                 self?.watch.failed()                  // the last known state stays: an empty one would say that nothing needs the owner
                 DispatchQueue.main.async {
@@ -259,6 +259,42 @@ final class Store: ObservableObject {
                 c.resume(returning: new.map { (plan: $0.0, mark: $0.1) })
             }
         }
+    }
+
+    /// The crew, what runs and what the limits meant, for the place that the page is about (Roster.report).
+    @Published private(set) var crew: JSON = [:]
+    /// What was read for the place before goes at once: it would stand under the name of the new one. Limits and plans are the same everywhere.
+    var crewScope = Scope() {
+        didSet {
+            guard crewScope != oldValue else { return }
+            crew = ["marks": crew["marks"], "room": crew["room"]]
+            refreshCrew()
+        }
+    }
+    /// Whether the Specialists page or the panel is on screen: nobody else needs the crew.
+    var crewShown = false { didSet { if crewShown, !oldValue { refreshCrew() } } }
+    private var crewAsked = false, crewAgain = false
+    /// The specialist whose details are open.
+    @Published var specialist = ""
+    /// The specialist to scroll to, once its page is there.
+    @Published var reveal: String?
+    /// One at a time, and once more when it was asked for meanwhile: reports that pile up would stand in front of the next click.
+    func refreshCrew() {
+        guard crewShown else { return }
+        guard !crewAsked else { crewAgain = true; return }
+        crewAsked = true
+        let at = crewScope
+        fetch({ try Roster.report(app: at.app, os: at.os) }) { [weak self] r in
+            guard let self else { return }
+            crewAsked = false
+            if at == crewScope { if r["error"].isNull { crew = r } else { crew["error"] = r["error"] } }      // else an answer for the page before this one
+            if crewAgain { crewAgain = false; refreshCrew() }
+        }
+    }
+    /// Sets a specialist's provider, model and effort for one place; all empty: it inherits again.
+    func pin(_ name: String, _ label: String, _ p: String, _ mo: String, _ e: String, _ sc: Scope) {
+        let what = p.isEmpty && mo.isEmpty && e.isEmpty ? "reset" : "set to " + [p, mo, e.isEmpty ? "" : "\(e) effort"].filter { !$0.isEmpty }.joined(separator: " ")
+        act { AppState.change("\(label) \(what)") { try Models.setSpecialist(name, provider: p, model: mo, effort: e, app: sc.app, os: sc.os) } }
     }
 
     /// Compute something off the main thread and hand the result back on it.

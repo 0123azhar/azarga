@@ -55,7 +55,7 @@ public enum Guide {
               what: "Save the state of an app's code and data, and go back to it later.",
               commands: ["restore"], tools: ["restore_point"]),
         .init(id: "specialists", area: "Models and usage", title: "Specialists, models and providers", page: "specialists",
-              what: "Which provider, model, tier and token profile each specialist uses; token limits (budget per work item, debug rounds, lessons); add or remove providers and models; retry and failover rules.",
+              what: "Where the next run of each specialist goes and why, how its runs held up and which tools it used; the provider, model, tier and token profile of each; token limits (budget per work item, debug rounds, lessons); add or remove providers and models; retry and failover rules.",
               commands: ["models"], tools: ["models_overview", "set_specialist", "set_work_model", "set_tier", "set_profile", "add_model", "onboard_provider",
                                             "add_provider", "remove_provider", "sign_out_provider", "set_reliability", "set_token_limit"]),
         .init(id: "usage", area: "Models and usage", title: "Usage, quota and run health", page: "usage",

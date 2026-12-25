@@ -72,7 +72,7 @@ public enum Track {
         if let r = rest("🔧") {
             let parts = r.split(separator: " ", maxSplits: 1).map(String.init), tool = parts.first ?? "", arg = parts.count > 1 ? parts[1].trimmed : ""
             let name = (arg as NSString).lastPathComponent
-            switch tool.replacingOccurrences(of: "mcp__studio__", with: "") {
+            switch Patterns.own(tool) {
             case "file_read", "file_outline", "Read": return e(.read, "reads \(name)", arg)
             case "file_search", "Grep", "Glob": return e(.read, arg.isEmpty ? "searches the code" : "searches \(arg.cut(60))")
             case "file_edit", "Edit": return e(.change, "changes \(name)", arg)
