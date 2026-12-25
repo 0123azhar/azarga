@@ -35,7 +35,7 @@ struct WorkPanel: View {
                     let spans = d["spans"].arr
                     if spans.isEmpty { Text("No spans recorded for this item yet.").foregroundStyle(Theme.muted) }
                     else {
-                        Waterfall(spans: spans, captured: Set(d["captures"].arr.map { $0["step"].int })) { step in
+                        Waterfall(spans: spans, count: d["span_count"].int, captured: Set(d["captures"].arr.map { $0["step"].int })) { step in
                             if let c = d["captures"].arr.first(where: { $0["step"].int == step }) { capture = c["path"].s }
                         }
                     }
@@ -119,7 +119,7 @@ struct WorkPanel: View {
         let id = work
         guard id > 0 else { d = [:]; return }
         store.fetch({
-            ["diagnose": Diag.clean(try AppState.diagnose(id)), "spans": .array(try Diag.waterfall(id)), "tree": J(try Spans.tree(id).map(Diag.scrub)),
+            ["diagnose": Diag.clean(try AppState.diagnose(id)), "spans": .array(try Diag.waterfall(id)), "span_count": .int(try DB.one("SELECT COUNT(*) n FROM spans WHERE work_id=?", id)?["n"].int ?? 0), "tree": J(try Spans.tree(id).map(Diag.scrub)),
              "captures": .array(Captures.list(id)), "capturing": J(Captures.enabled(id)),
              "evidence": .array(try DB.q("SELECT id, datetime(ts,'unixepoch','localtime') AS at, kind, check_name, target, result, summary, log_path "
                                          + "FROM evidence WHERE work_id=? ORDER BY id DESC LIMIT 40", id).map { Diag.clean($0) })]
@@ -148,6 +148,8 @@ struct WorkPanel: View {
 /// Spans on one time axis, like a trace viewer: indented by depth, a bar per span coloured by state; hover for the details.
 struct Waterfall: View {
     let spans: [JSON]
+    /// How many there are: a very long item leaves some of its good tool calls out.
+    var count = 0
     /// Steps with a run capture; their agent spans (ref `step:<id>`) get a button that opens it.
     var captured: Set<Int> = []
     var openCapture: (Int) -> Void = { _ in }
@@ -177,7 +179,8 @@ struct Waterfall: View {
                 legend("ok", Theme.good); legend("failed", Theme.bad); legend("running", Theme.accent); legend("waiting", Theme.warn)
                 Spacer()
                 Picker("Show", selection: $part) { ForEach(Part.allCases, id: \.self) { Text($0 == .failed ? "Failures (\(failed))" : $0.rawValue).tag($0) } }.labelsHidden().fixedSize()
-                Text(verbatim: "\(spans.count) spans · \(spanTime(total))").font(.caption).foregroundStyle(Theme.muted)
+                Text(verbatim: "\(count > spans.count ? "\(spans.count) of \(count)" : "\(spans.count)") spans · \(spanTime(total))")
+                    .help(count > spans.count ? "Left out: tool calls that went well. Open in Perfetto has them all." : "").font(.caption).foregroundStyle(Theme.muted)
             }
             if shown.isEmpty { Text("Nothing failed.").font(.callout).foregroundStyle(Theme.muted) }
             LazyVStack(alignment: .leading, spacing: 1) {

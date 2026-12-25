@@ -469,15 +469,16 @@ public enum Diag {
     // MARK: the app's Diagnostics page
 
     /// A work item's spans for a waterfall: tree order and depth, start and length relative to its first span, state (ok, failed,
-    /// open, waiting), tokens and the error, redacted. At most `limit` spans.
-    public static func waterfall(_ work: Int, limit: Int = 400) throws -> [JSON] {
+    /// open, waiting), tokens and the error, redacted. After `limit` spans the
+    /// tool calls that went well are left out; steps, agents and failures never are.
+    public static func waterfall(_ work: Int, limit: Int = 1500) throws -> [JSON] {
         let rows = try DB.q("SELECT * FROM spans WHERE work_id=? ORDER BY id", work), t = now()
         guard let t0 = rows.map({ $0["started"].dbl }).min() else { return [] }
         let ids = Set(rows.map { $0["id"].int })
         var kids: [Int: [JSON]] = [:], out: [JSON] = []
         for r in rows { kids[ids.contains(r["parent"].int) ? r["parent"].int : 0, default: []].append(r) }
         func walk(_ p: Int, _ depth: Int) {
-            for r in kids[p] ?? [] where out.count < limit {
+            for r in kids[p] ?? [] where out.count < limit || r["kind"].s != "tool" || (!r["ended"].isNull && !r["ok"].truthy) {
                 let err = r["error"].s
                 let state = r["ended"].isNull ? "open" : !r["ok"].truthy ? "failed" : err.hasPrefix("waiting:") ? "waiting" : "ok"
                 out.append(["id": r["id"], "depth": J(depth), "kind": r["kind"], "name": J(flat(scrub(r["name"].s), 200)), "provider": r["provider"],

@@ -26,7 +26,7 @@ final class Store: ObservableObject {
     @Published var newApp = false
     @Published var vscodeSheet = false
     @Published var loaded = false
-    /// How many answers of `fetch` and `background` are still to come: a picture of a page waits for them.
+    /// How many answers of `fetch`, `background` and `refreshTriage` are still to come: a picture of a page waits for them.
     private(set) var fetching = 0
     private let worker = DatabaseWorker(), keeper = DatabaseWorker(), watch = StateWatch()
     /// One after another, so that two changes of a setting end in the order they were made.
@@ -65,10 +65,14 @@ final class Store: ObservableObject {
     @Published var problems = 0
     private var triageTimer: Timer?
     func refreshTriage(_ done: (([JSON]) -> Void)? = nil) {
+        if done != nil { fetching += 1 }
         worker.run(done == nil ? "triage" : "") { [weak self] in
             let f = (try? Diag.triage()) ?? []
             let json = f.map(\.json), n = f.filter { $0.level == 0 }.count
-            DispatchQueue.main.async { self?.problems = n; done?(json) }
+            DispatchQueue.main.async {
+                self?.problems = n
+                if let done { done(json); self?.fetching -= 1 }
+            }
         }
     }
 

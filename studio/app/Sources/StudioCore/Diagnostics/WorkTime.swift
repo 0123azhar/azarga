@@ -47,7 +47,7 @@ public enum WorkTime {
 
     /// Seconds in each phase of an item, from its audit events. The last one goes on until `end`, unless the item is `over`.
     private static func phases(_ id: Int, over: Bool, until end: Double) throws -> [String: Double] {
-        let next: [String: String] = ["work.queued": "queued", "work.resume": "queued", "work.run_step": "queued", "work.retry": "queued", "work.retry_by_owner": "queued",
+        let next: [String: String] = ["work.queued": "queued", "work.resume": "queued", "work.run_step": "queued", "work.retry": "queued", "work.retry_by_owner": "queued", "work.owner_verification": "queued",
                                       "work.recovered": "queued", "work.started": "running", "work.blocked": "owner",
                                       "work.waiting_approval": "owner", "approval.approved": "queued", "approval.denied": "queued", "work.paused": "paused", "work.waiting_quota": "quota", "work.pause": "paused", "work.stopped_by_owner": "paused",
                                       "work.done": "", "work.cancel": "", "work.cancelled": "", "work.failed": ""]
