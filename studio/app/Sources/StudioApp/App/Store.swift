@@ -407,7 +407,8 @@ struct ProviderSetupPlan: Identifiable {
         let selected = install ? installed : detected.isEmpty ? provider : detected
         let executable = "'" + selected.replacingOccurrences(of: "'", with: "'\\''") + "'"
         // Gemini CLI asks for this when browser-consent handoff cannot obtain an interactive terminal session.
-        login = provider == "gemini" ? "NO_BROWSER=true \(executable)" : provider == "claude" ? "\(executable) auth login" : "\(executable) login"
+        let adapter = Providers.adapter(provider)                          // an agent that the owner added signs in as the one it works like
+        login = adapter == "gemini" ? "NO_BROWSER=true \(executable)" : adapter == "claude" ? "\(executable) auth login" : "\(executable) login"
     }
 
     var registry: String { Config.get("security.provider_install.registry").s }

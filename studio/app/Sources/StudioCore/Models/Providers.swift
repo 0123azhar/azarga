@@ -8,7 +8,8 @@ public enum Providers {
     public static let catalog = ["claude", "codex", "gemini"]
     public static let adapters = ["claude", "codex", "gemini"]
     /// Which of them runs the provider `name`; a provider of the owner names one.
-    static func adapter(_ name: String) -> String { Config.get("providers.\(name).adapter").str ?? name }
+    /// Which command line a provider is, or works like.
+    public static func adapter(_ name: String) -> String { Config.get("providers.\(name).adapter").str ?? name }
     public static func allNames() -> [String] {
         Array(Set(catalog + Config.get("providers").obj.keys)).filter { !Config.get("providers.\($0).deleted").truthy }.sorted()
     }

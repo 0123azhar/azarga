@@ -39,7 +39,8 @@ They showed what was configured, not whether it worked:
 
 ## Limits
 
-- Claude Code reports what a run cost, so its limit is in dollars. Codex and Gemini CLI report tokens, so theirs is in tokens. A run that has started is not stopped by a limit.
+- Claude Code reports what a run cost, so its limit is in dollars. Codex and Gemini CLI report tokens, so theirs is in tokens. A run that has started is not stopped by a limit, and one that
+  is cancelled reports nothing, so it is not counted.
 - The key is in the environment of the agent's process, as each of these tools expects. The studio's terminal hides it and its sandbox hides the Keychain, but a program that an agent writes
   could read its own process. Who has to exclude that gives a gateway's token that is worth little elsewhere.
 - opencode's entry follows its documentation and was not tried with the app. The others with a command line were: Claude Code, Codex, Gemini CLI, Qwen Code.

@@ -66,8 +66,8 @@ public enum Accounts {
         } catch { throw StudioError.transport(error.localizedDescription) }
     }
 
-    /// Test hook: one short question to a provider's own command line.
-    static var cli: (_ bin: String, _ args: [String]) -> ShResult = { Sh.run([$0] + $1, timeout: 20) }
+    /// Test hook: one short question to a provider's own command line, in the environment that a run has.
+    static var cli: (_ bin: String, _ args: [String]) -> ShResult = { Sh.run([$0] + $1, env: Providers.childEnv(), timeout: 20) }
 
     // ------------------------------------------------------------ what is set
 
