@@ -87,14 +87,14 @@ public enum InfoPlistAudit {
     static let skipDirs: Set<String> = ["DerivedData", "build", "Build", "Pods", "Carthage", "node_modules", "Tests", "UITests", "Packages"]
 
     /// Relative paths of project files under `root`: xcconfigs and pbxproj (not test configs) and Swift sources (not tests). Bounded walk.
-    static func files(_ root: String) -> (configs: [String], swift: [String]) {
+    static func files(_ root: String, skip: Set<String> = skipDirs) -> (configs: [String], swift: [String]) {
         var configs: [String] = [], swift: [String] = [], seen = 0
         guard let e = FileManager.default.enumerator(atPath: root) else { return ([], []) }
         while let rel = e.nextObject() as? String, seen < 20000 {
             seen += 1
             let name = (rel as NSString).lastPathComponent
             if e.fileAttributes?[.type] as? FileAttributeType == .typeDirectory {
-                if name.hasPrefix(".") || skipDirs.contains(name) || name.hasSuffix("Tests") || name.hasSuffix(".xcassets") { e.skipDescendants() }
+                if name.hasPrefix(".") || skip.contains(name) || name.hasSuffix("Tests") || name.hasSuffix(".xcassets") { e.skipDescendants() }
                 if name.hasSuffix(".xcodeproj") { configs.append(Files.join(rel, "project.pbxproj")); e.skipDescendants() }
                 continue
             }

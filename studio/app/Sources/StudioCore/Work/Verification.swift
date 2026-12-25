@@ -213,16 +213,26 @@ public enum Verification {
 
     /// Only the microphone or the camera of a real device can show it. An app that merely stays up there has shown nothing of it, and one
     /// kind of device says nothing about the other: a pilot app recorded on the iPad and saved silence on the iPhone.
-    static func needsCapture(_ text: String) -> Bool { capture.test(prose(text)) }
-    static let capture = Rx("\\b(microphone|camera)\\b|\\brecord(s|ed|ing|ings)?\\b.{0,40}\\b(voice|audio|sound|speech|video)\\b"
-        + "|\\b(voice|audio|sound|speech|video)\\b.{0,20}\\brecord(ed|ing|ings)?\\b", ci: true)
+    static func needsCapture(_ text: String) -> Bool {
+        capture.test(prose(text).replacingOccurrences(of: gameCamera, with: " ", options: .regularExpression))
+    }
+    /// "Record" is a noun, too ("a sound when a new record is set"), and a history records what is no sound.
+    static let capture: Rx = {
+        let sound = "(voice|audio|sounds?|speech|videos?)", verb = "((?<!\\b(a|the|new|best|high|last|personal|world|every|each) )\\brecords?|\\brecord(ed|ing|ings))"
+        return Rx("\\b(microphones?|cameras?|dictat\\w+)\\b|\\b\(sound) ([\\w']+ ){0,3}record(ed|ings?|ers?)\\b"
+            + "|(?<!\\b(a|the|new|best|high|last|personal|world|every|each) )\\brecords ([\\w']+ ){0,3}\(sound)\\b"
+            + "|((?<!\\b(a|the|new|best|high|last|personal|world|every|each) )\\brecord|\\brecord(ed|ing|ings)) ([\\w']+ ){0,6}\(sound)\\b"
+            + "|\(verb) (an?|another|the|their|your|one|more|new|several) (\\w+ ){0,2}(memos?|takes?|clips?|notes?|messages?)\\b", ci: true)
+    }()
+    static let gameCamera = "\\b(follow|chase|orbit|virtual|in-game|game|scene|(third|first)-person|isometric|top-down) cameras?\\b"
+        + "|\\bcameras? (\\w+ly )?(follows?|shakes?|orbits?|pans?|tracks?|stays?|moves?|cent(er|re)s?)\\b"
 
     static func inferredMethods(_ text: String) -> Set<String> {
         let all = prose(text)
         let device = Rx("\\b(alarmkit|alarm|push notification|local notification|notification (delivery|sound|arriv)|background (execution|delivery|task)|camera|microphone|bluetooth|healthkit|motion|location|biometric|face id|touch id|storekit|in-app purchase|receipt|apns|entitlement|permission|physical device|real device|haptics?|vibrat\\w*|gps|accelerometer|gyroscope|arkit|nfc|lock screen|live activit(y|ies)|game center|icloud|frame rate|fps|battery|thermal)\\b", ci: true)
         let observed = Rx("\\b(alarm (rings?|rang|sounds?|goes off|went off|fires?)|ring|rings|rang|wake|wakes|go off|goes off|went off|on time|set time|plays? sound|haptic|vibrates?|audible|hears?|notification arrives?|banner appears?)\\b", ci: true)
         var out = Set<String>()
-        if device.test(all) || capture.test(all) { out.insert("real-device") }
+        if device.test(all) || needsCapture(text) { out.insert("real-device") }
         if observed.test(all) { out.insert("owner") ; out.insert("real-device") }
         return out
     }

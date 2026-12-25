@@ -5,21 +5,28 @@
 import XCTest
 
 final class CaptureTests: WorkflowBase {
-    static let start = "let r = try AVAudioRecorder(url: url, settings: [:])\n"
+    static let start = "var recorder: AVAudioRecorder?\nlet r = try AVAudioRecorder(url: url, settings: [:])\n", level = "\nr.isMeteringEnabled = true\nlet db = r.averagePower(forChannel: 0)"
 
     func testATakeThatNobodyListensToFailsTheCheck() {
         let blind = CaptureAudit.problems([("App/Store.swift", Self.start + "self.recorder?.delegate = self\n    self.recorder?.record()\nisRecording = true")])
         guard blind.count == 2 else { return XCTFail(blind.joined(separator: "\n")) }
-        XCTAssertTrue(blind[0].contains("App/Store.swift:3") && blind[0].contains("record()"), blind[0])
+        XCTAssertTrue(blind[0].contains("App/Store.swift:4") && blind[0].contains("record()"), blind[0])
         XCTAssertTrue(blind[1].contains("averagePower") && blind[1].contains("iPhone Mirroring"), blind[1])
-        for line in ["recorder.record()", "_ = recorder.record(forDuration: 29)", "audioRecorder!.record() // go"] {
-            XCTAssertEqual(CaptureAudit.problems([("A.swift", Self.start + line + "\nr.averagePower(forChannel: 0)")]).count, 1, line)
+        for line in ["recorder?.record()", "_ = r.record(forDuration: 29)", "self.recorder!.record() // go", "r.prepareToRecord(); r.record()", "if granted { self.recorder?.record() }",
+                     "if let take = recorder {\n    take.record()\n}", "func go() {\n    r.record()\n}", "queue.async { r.record() }", "let x = 1\nr.record()"] {
+            XCTAssertEqual(CaptureAudit.problems([("A.swift", Self.start + line + Self.level)]).count, 1, line)
         }
+        let apart = [("Store.swift", Self.start + Self.level), ("Store+Go.swift", "extension Store { func go() {\n recorder?.record()\n } }")]
+        XCTAssertTrue(CaptureAudit.problems(apart).first?.contains("Store+Go.swift:2") == true, "declared in one file, started in another")
+        let drawn = Self.start + "guard r.record() else { return }\nlet wave = buffer.floatChannelData"
+        XCTAssertEqual(CaptureAudit.problems([("A.swift", drawn)]).count, 1, "a waveform of a finished file says nothing about the microphone")
     }
 
     func testATakeThatIsCheckedPasses() {
-        let level = "\nr.isMeteringEnabled = true\nlet db = r.averagePower(forChannel: 0)"
-        for line in ["guard r.record() else { throw Failure.noMicrophone }", "let began = r.record()", "if !recorder.record(forDuration: 29) { tell() }", "return recorder.record()"] {
+        let level = Self.level
+        for line in ["guard r.record() else { throw Failure.noMicrophone }", "let began = r.record()", "if !r.record(forDuration: 29) { tell() }", "return r.record()",
+                     "func begin() -> Bool {\n    r.record()\n}", "var began: Bool { r.record() }", "let began =\n    r.record()", "guard granted,\n      r.record() else { return }",
+                     "let ok = granted &&\n    r.record()", "let ok = await MainActor.run { r.record() }", "history.record()", "// r.record()"] {
             XCTAssertEqual(CaptureAudit.problems([("A.swift", Self.start + line + level)]), [], line)
         }
         XCTAssertEqual(CaptureAudit.problems([("A.swift", Self.start + "guard r.record() else { return }"), ("Level.swift", level)]), [], "the level is read in another file")
@@ -32,15 +39,30 @@ final class CaptureTests: WorkflowBase {
         XCTAssertEqual(CaptureAudit.audit(workdir: root), [])
         try Files.write(Files.join(root, "App", "A.swift"), Self.start + "r.record()\n")
         XCTAssertEqual(CaptureAudit.audit(workdir: root).count, 2)
+        try Files.write(Files.join(root, "Packages", "Sound", "Tests", "SoundTests", "M.swift"), Self.level)
+        XCTAssertEqual(CaptureAudit.audit(workdir: root).count, 2, "a test looks, the app does not")
+        try Files.write(Files.join(root, "Packages", "Sound", "Sources", "M.swift"), Self.level)
+        XCTAssertEqual(CaptureAudit.audit(workdir: root).count, 1, "the level is read in a package of the app")
+    }
+
+    /// Opening an app to look into its recording must go on working: only the studio's tests fail on it.
+    func testOnlyTestsFailOnIt() throws {
+        let root = Files.join(tmp, "app")
+        try Files.write(Files.join(root, "A.swift"), Self.start + "r.record()\n")
+        XCTAssertEqual(CaptureAudit.audit(workdir: root, action: "test").count, 2)
+        XCTAssertEqual(CaptureAudit.audit(workdir: root, action: "build"), [])
     }
 
     func testWhichCriteriaNeedTheMicrophoneOrTheCamera() {
         for c in ["The person can record a voice note and play it back", "Recording a voice note while editing one alarm keeps the other", "A sound recording is at most 30 s long",
-                  "Camera preview shows the live feed", "It says so when microphone access is denied"] {
+                  "Camera preview shows the live feed", "It says so when microphone access is denied", "The voice recorder saves a take", "The person can record a memo of 29 seconds",
+                  "Both cameras can be chosen", "Record up to 30 seconds of audio", "A voice note can be recorded again", "Dictation fills in the title", "Tap Record voice note, then Stop"] {
             XCTAssertTrue(Verification.needsCapture(c), c)
             XCTAssertTrue(Verification.inferredMethods(c).contains("real-device"), c)
         }
-        for c in ["The history records each wake time", "The list sorts items by name", "The best record is shown first", "The alarm rings at the set time"] {
+        for c in ["The history records each wake time", "The list sorts items by name", "The best record is shown first", "The alarm rings at the set time",
+                  "The camera follows the player", "The third-person camera never enters a wall", "Plays a sound when a new record is set", "When a new record is set, a sound plays",
+                  "The history records each wake time and the sound it rang with"] {
             XCTAssertFalse(Verification.needsCapture(c), c)
         }
     }
@@ -57,17 +79,30 @@ final class CaptureTests: WorkflowBase {
         }
         func items() throws -> [JSON] { try Proof.ledger(work, criteria: criteria, report: report, candidate: "c")["items"].arr }
         XCTAssertEqual(try items().map { $0["missing"].strings }, [["real-device"], []])
-        try DB.x("INSERT INTO evidence(project,work_id,commit_sha,kind,check_name,target,device,result,summary) VALUES(?,?,'c','runtime','AC1','iphone','Sample','pass','4.2 s at -18 dB')", slug, wid)
-        XCTAssertEqual(try items().map { $0["status"].s }, ["proven", "proven"], "the app measured the take itself")
+        XCTAssertEqual(try items()[0]["devices"].strings, ["ipad", "iphone"])
+        func measured(_ target: String, _ result: String = "pass") throws {
+            try DB.x("INSERT INTO evidence(project,work_id,commit_sha,kind,check_name,target,device,result,summary) VALUES(?,?,'c','runtime','AC1',?,'Sample',?,'4.2 s at -18 dB')", slug, wid, target, result)
+        }
+        try measured("ipad (iPad (A16))")
+        XCTAssertEqual(try items()[0]["status"].s, "missing", "it recorded on the iPad, and saved silence on the iPhone")
+        XCTAssertEqual(try items()[0]["devices"].strings, ["iphone"])
+        let question = Proof.ownerAction(Proof.quickChecks(["items": .array(try items())]), candidate: "c", mac: false, deviceRun: .null)
+        XCTAssertTrue(question.hasPrefix("On a physical iPhone, not through iPhone Mirroring"), question)
+        try measured("iphone (iPhone 17)", "fail")
+        XCTAssertEqual(try items()[0]["status"].s, "failed")
+        try measured("ipad (iPad (A16))")
+        XCTAssertEqual(try items()[0]["status"].s, "failed", "a later pass on the other device does not hide it")
+        try measured("iphone (iPhone 17)")
+        XCTAssertEqual(try items().map { $0["status"].s }, ["proven", "proven"], "the app measured the take itself, on both")
         try DB.x("DELETE FROM evidence WHERE kind='runtime'")
         _ = try Verification.recordOwner(work, candidate: "c", passed: true, detail: "", checks: [Proof.sentences(criteria[0])], checkId: "AC1")
         XCTAssertEqual(try items().map { $0["status"].s }, ["proven", "proven"], "the owner heard it")
     }
 
     /// The question said "on a physical iPhone or iPad": it worked on the iPad, and the iPhone was tried in a window of iPhone Mirroring.
-    func testTheOwnerTriesItOnEachDeviceAndNotThroughMirroring() {
-        func asked(_ check: String, _ types: Set<String>, mac: Bool = false) -> String {
-            Proof.ownerAction([["id": "AC1", "check": J(check)]], candidate: "c", mac: mac, deviceRun: .null, types: types)
+    func testTheOwnerTriesItOnEachDeviceAndNotThroughMirroring() throws {
+        func asked(_ check: String, _ types: [String], mac: Bool = false) -> String {
+            Proof.ownerAction([["id": "AC1", "check": J(check), "devices": J(types)]], candidate: "c", mac: mac, deviceRun: .null)
         }
         let take = "The person can record a voice note", both = asked(take, ["iphone", "ipad"])
         XCTAssertTrue(both.hasPrefix("On a physical iPhone and then on a physical iPad"), both)
@@ -76,12 +111,21 @@ final class CaptureTests: WorkflowBase {
         XCTAssertTrue(asked(take, ["iphone"]).contains("On a physical iPhone, not through iPhone Mirroring"), asked(take, ["iphone"]))
         XCTAssertTrue(asked(take, ["ipad"]).hasPrefix("On a physical iPad, check 1."), "an iPad has no mirroring")
         XCTAssertTrue(asked(take, ["iphone"], mac: true).hasPrefix("On this Mac, check 1."))
-        XCTAssertTrue(asked("The list is sorted", ["iphone", "ipad"]).hasPrefix("On a physical iPhone or iPad, check 1."))
+        XCTAssertTrue(asked("The list is sorted", []).hasPrefix("On a physical iPhone or iPad, check 1."))
+        // The question shortens a long report, and the microphone came after the cut.
+        let long = "The alarm list. " + String(repeating: "Open the app and wait a moment. ", count: 20) + "Then the microphone gives nothing."
+        let wid = try Projects.enqueue(slug, "fix", "Notes", payload: ["instructions": J(long)]), work = try XCTUnwrap(DB.work(wid))
+        try DB.x("INSERT INTO evidence(project,work_id,commit_sha,kind,check_name,target,device,result) VALUES(?,?,'c','real-device','runtime','ipad','Sample','pass')", slug, wid)
+        let it = try XCTUnwrap(Proof.ledger(work, criteria: [], report: [:], candidate: "c")["items"].arr.first)
+        XCTAssertFalse(it["criterion"].s.contains("microphone"))
+        XCTAssertEqual(it["devices"].strings, ["ipad", "iphone"], it.dump())
     }
 
     func testAgentsHearWhatATestWithAFileDoesNotShow() throws {
         let p = try XCTUnwrap(DB.project(slug))
         XCTAssertTrue(Proof.probeHint([:], p, ["The person can record a voice note"]).contains("averagePower"))
         XCTAssertFalse(Proof.probeHint([:], p, ["The nearest shop is chosen by location"]).contains("averagePower"))
+        let w: JSON = ["id": 1, "kind": "fix", "title": "I cannot record voice notes on my iPhone", "payload": [:]]
+        XCTAssertTrue(Proof.probeHint(w, p, ["Establish the root cause with reproduction or concrete evidence before claiming the fix."]).contains("averagePower"), "only the report says it")
     }
 }

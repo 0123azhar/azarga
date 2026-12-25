@@ -11,7 +11,8 @@ final class ProofTests: WorkflowBase {
     /// What the scheduler does with a blocked run, so the item shows up among the owner's decisions.
     func markBlocked(_ w: Int) throws { try DB.workSet(w, ["state": "blocked", "blocker": try state(w)["blocked"].s]) }
 
-    let camera: JSON = ["instructions": "Show the camera preview", "acceptance": ["Camera preview shows the live feed"]]
+    /// For one kind of device, which the simulated run shows: a camera seen on an iPhone says nothing about the iPad (`CaptureTests`).
+    let camera: JSON = ["instructions": "Show the camera preview", "acceptance": ["Camera preview shows the live feed"], "platform": "ios"]
 
     func testDeviceAssertionsReachRepairDespiteSigningTextInLog() {
         let log = "Device \"iPad\" isn't registered in your developer account."

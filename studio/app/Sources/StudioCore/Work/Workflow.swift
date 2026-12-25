@@ -675,7 +675,7 @@ public enum Workflow {
         s["verification"] = ["status": "human-needed", "commit": J(candidate), "missing": J(need), "checks": J(checks.map { $0["check"].s }),
                              "ids": J(checks.map { $0["id"].s }), "notes": J(checks.map { $0["how"].s })]
         s["blocked"] = J("verification needed: " + need.joined(separator: "; "))
-        try DB.workSet(wid, ["next_action": Proof.ownerAction(checks, candidate: candidate, mac: Proof.onMac(p, w), deviceRun: s["device_run"], types: DeviceRun.types(p, w))])
+        try DB.workSet(wid, ["next_action": Proof.ownerAction(checks, candidate: candidate, mac: Proof.onMac(p, w), deviceRun: s["device_run"])])
         return nil
     }
 
