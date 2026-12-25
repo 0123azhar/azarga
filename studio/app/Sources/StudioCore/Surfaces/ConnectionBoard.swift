@@ -147,8 +147,7 @@ extension Connections {
         guard Providers.allNames().contains(id) else { throw StudioError.value("\(action) needs a provider: \(Providers.allNames().joined(separator: ", "))") }
         func number(_ s: String?) throws -> Double {
             guard let s else { return Accounts.info(id)["limit"].dbl }
-            guard let v = Double(s) else { throw StudioError.value("\(s) is no number") }
-            return v
+            return try Accounts.limit(typed: s)
         }
         switch action {
         case "key":

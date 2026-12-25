@@ -244,13 +244,14 @@ public enum CLI {
         Command(name: "status", usage: "[--project P]", help: "projects, work and pending approvals", pos: 0...0) { a, o in try status(a["project"], &o) },
         Command(name: "usage", usage: "[--refresh] [--pool P] [--stop-at PCT]", help: "Claude and Codex usage by pool; --stop-at 97 fails once a window has that much used: time to bring the work to an end", pos: 0...0) { a, o in
             if a.has("refresh") { _ = try Quota.refresh(force: true) }
-            let all = try Quota.report().filter { r in a["pool"].map { r["pool"].s.hasPrefix($0) } ?? true }, limit = try a.int("stop-at")
-            if all.isEmpty { throw StudioError.value("no pool \(a["pool"] ?? ""); there are " + Set(try Quota.report().map { $0["pool"].s }).sorted().joined(separator: ", ")) }
+            let pools = try Quota.report() + Providers.names().filter { Accounts.mode($0) == .key }.map(Accounts.row)
+            let all = pools.filter { r in a["pool"].map { r["pool"].s.hasPrefix($0) } ?? true }, limit = try a.int("stop-at")
+            if all.isEmpty { throw StudioError.value("no pool \(a["pool"] ?? ""); there are " + Set(pools.map { $0["pool"].s }).sorted().joined(separator: ", ")) }
             if limit != nil, all.allSatisfy(\.["used_pct"].isNull) { return o.set(false, "nothing says how much is used; studio usage --refresh asks again, studio quota-set enters what you read yourself") }
             let over = all.filter { r in limit.map { !r["used_pct"].isNull && r["used_pct"].dbl >= Double($0) } ?? false }
             let head = over.isEmpty ? "usage by pool (labels say how each number was obtained)" : "stop here: " + over.map { "\($0["pool"].s) \($0["win"].s) \(num($0["used_pct"]))%, resets \(when($0["resets_at"]))" }.joined(separator: "; ")
             o.set(over.isEmpty, head, all.map { r in
-                "\(pad(r["pool"].s, 13)) \(pad(r["win"].s, 10)) used \(lpad(num(r["used_pct"]), 5))%  resets \(when(r["resets_at"]))  \(r["label"].s)  \(r["throttle"].s)"
+                "\(pad(r["pool"].s, 13)) \(pad(r["win"].s, 10)) used \(lpad(num(r["used_pct"]), 5))%  resets \(when(r["resets_at"]))  \(r["label"].s)  \(r["billing"] == "key" ? r["members"].s : r["throttle"].s)"
             })
         },
         Command(name: "quota-set", usage: "<pool> <win> <used_pct> [--resets-at TS]", help: "store a manual usage reading", pos: 3...3) { a, o in

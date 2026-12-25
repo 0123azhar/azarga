@@ -119,7 +119,7 @@ struct AgentRow: View {
     /// Opens the form with what holds now, so that a new key keeps the limit and the gateway of the old one.
     private func ask() {
         let now = a["account"], most = now["limit"].dbl
-        limit = most > 0 ? String(format: "%g", most) : ""; url = now["url"].s; gateway = !url.isEmpty; key = ""
+        limit = most > 0 ? Accounts.typed(most) : ""; url = now["url"].s; gateway = !url.isEmpty; key = ""
         asking = true
     }
     private func pay(_ done: String, _ f: @escaping () throws -> Void) {
@@ -151,7 +151,7 @@ struct AgentRow: View {
                 .font(.callout).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
                 limitField
-                Button("Set") { pay("The limit of \(name) is set") { try Accounts.setLimit(id, amount()) } }.buttonStyle(Pill()).disabled(limit.isEmpty || busy)
+                Button("Set") { let most = limit; pay("The limit of \(name) is set") { try Accounts.setLimit(id, Accounts.limit(typed: most)) } }.buttonStyle(Pill()).disabled(limit.isEmpty || busy).help("0 is no limit")
                 Spacer(minLength: 8)
                 Button("Another key…") { ask() }.buttonStyle(Pill())
                 Button("Remove key…") { forgetting = true }.buttonStyle(Pill())
@@ -166,7 +166,7 @@ struct AgentRow: View {
                 VStack(alignment: .leading, spacing: 4) {
                     TextField("https://llm.example.com", text: $url).textFieldStyle(.roundedBorder).frame(maxWidth: 440)
                     Text("Give the key of the gateway above. Leave the address empty for \(a["maker"].s.isEmpty ? "the provider" : a["maker"].s) itself. It has to speak \(a["maker"].s.isEmpty ? "the provider" : a["maker"].s)'s own API.").font(.caption).foregroundStyle(Theme.muted)
-                }.padding(.top, 6)
+                }.padding(.top, 6).frame(maxWidth: .infinity, alignment: .leading)
             }.font(.callout).foregroundStyle(Theme.muted)
             HStack(spacing: 10) {
                 Button("Check and use this key", action: save).buttonStyle(Pill(primary: true)).disabled(key.isEmpty || busy)
@@ -182,22 +182,15 @@ struct AgentRow: View {
     private var limitField: some View {
         HStack(spacing: 6) {
             Text("Stop after").foregroundStyle(Theme.muted)
-            TextField(a["account"]["limit"].dbl > 0 ? String(format: "%g", a["account"]["limit"].dbl) : "no limit", text: $limit).textFieldStyle(.roundedBorder).frame(width: 90).accessibilityLabel("Monthly limit")
+            TextField(a["account"]["limit"].dbl > 0 ? Accounts.typed(a["account"]["limit"].dbl) : "no limit", text: $limit).textFieldStyle(.roundedBorder).frame(width: 90).accessibilityLabel("Monthly limit")
             Text(Accounts.unit(id) == "usd" ? "dollars a month" : "million tokens a month").foregroundStyle(Theme.muted)
         }.font(.callout)
-    }
-    /// The limit as typed; a comma counts as a point. Empty is no limit.
-    private func amount() throws -> Double {
-        let t = limit.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
-        guard !t.isEmpty else { return 0 }
-        guard let v = Double(t) else { throw StudioError.value("\(limit) is no number") }
-        return v
     }
     private func save() {
         guard !key.isEmpty, !busy else { return }
         let k = key, u = url
         let most: Double
-        do { most = try amount() } catch { store.say("\(error)", failed: true); return }
+        do { most = try Accounts.limit(typed: limit) } catch { store.say("\(error)", failed: true); return }
         pay("\(name) runs on your API key") { try Accounts.use(key: k, for: id, url: u, limit: most) }
     }
 

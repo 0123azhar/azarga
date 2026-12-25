@@ -155,6 +155,9 @@ final class AccountsTests: Base {
         XCTAssertGreaterThan(r[0]["resets_at"].dbl, now())
         XCTAssertEqual(r[0]["members"].s, "$2.50 of $10 this month")
         XCTAssertEqual(Quota.windowName(r[0]["win"].s), "monthly limit")
+        let said = CLI.main(["usage", "--pool", "claude_key"])
+        XCTAssertTrue(said.out.contains("used    25%") && said.out.contains("$2.50 of $10 this month"), said.out)
+        XCTAssertNotEqual(CLI.main(["usage", "--pool", "claude_key", "--stop-at", "20"]).code, 0, "a round of work can stop at the key's limit too")
         try Accounts.setLimit("claude", 0)
         XCTAssertTrue(try rows()[0]["used_pct"].isNull)
         try Accounts.usePlan("claude")
@@ -239,6 +242,15 @@ final class AccountsTests: Base {
         XCTAssertThrowsError(try Secrets.write("claude", nil), "it is still there")
         Secrets.tool = { _, _ in ShResult(code: 44, out: "", err: "not found") }
         XCTAssertNoThrow(try Secrets.write("claude", nil))
+    }
+
+    /// A company that types "1,000" must not get a limit of one dollar.
+    func testHowALimitIsTyped() throws {
+        for (typed, v) in [("25", 25.0), (" 12.5 ", 12.5), ("12,5", 12.5), ("$40", 40), ("", 0), ("0", 0), ("1000", 1000), ("0.500", 0.5), ("2500000", 2_500_000)] {
+            XCTAssertEqual(try Accounts.limit(typed: typed), v, typed)
+        }
+        for typed in ["1,000", "1.000", "25,000", "1,000,000", "-5", "nan", "inf", "ten"] { XCTAssertThrowsError(try Accounts.limit(typed: typed), typed) }
+        for v in [25, 12.5, 1_234_567, 0.75] { XCTAssertEqual(try Accounts.limit(typed: Accounts.typed(v)), v) }
     }
 
     func testBackToThePlanAndForgetting() throws {

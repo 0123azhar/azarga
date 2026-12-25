@@ -102,7 +102,7 @@ public enum Accounts {
     public static func use(key: String, for provider: String, url: String = "", limit: Double = 0) throws {
         guard Providers.allNames().contains(provider) else { throw StudioError.value("unknown provider \(provider)") }
         let key = key.trimmed, base = try address(url)
-        guard key.utf8.count >= 12, key.utf8.count <= 4096, key.utf8.allSatisfy({ $0 > 0x20 && $0 < 0x7F }) else { throw StudioError.value("that is no API key: a key is one word of plain letters, digits and signs") }
+        guard key.utf8.count >= 12, key.utf8.count <= 4096, key.utf8.allSatisfy({ $0 > 0x20 && $0 < 0x7F }) else { throw StudioError.value("that is no API key: a key is one word of plain letters, digits and signs, and not longer than about 3,800 of them") }
         guard limit >= 0, limit.isFinite else { throw StudioError.value("a limit is a number from 0 (none) up") }
         let models = try models(provider, key, base)
         try Secrets.write(provider, key)
@@ -124,6 +124,18 @@ public enum Accounts {
         try save(provider, ["mode": "plan"])
         try DB.audit("provider.account", actor: "owner", ["provider": J(provider), "mode": "plan", "key": "deleted"])
     }
+    /// A limit as the owner types it: 25, 12.5, 12,5 or $40; nothing is no limit. "1,000" is a thousand to some and one to others, so it is asked for again.
+    public static func limit(typed: String) throws -> Double {
+        let t = typed.trimmed.replacingOccurrences(of: "$", with: "")
+        guard !t.isEmpty else { return 0 }
+        guard let v = Double(t.replacingOccurrences(of: ",", with: ".")), v >= 0, v.isFinite, !Rx(#"^[1-9]\d{0,2}[.,]\d{3}$"#).test(t) else {
+            throw StudioError.value("\(typed) can be read in more than one way; write a limit like 1000 or 12.50")
+        }
+        return v
+    }
+    /// The same number to edit, without a sign or a unit.
+    public static func typed(_ limit: Double) -> String { limit == limit.rounded() && limit < 1e15 ? String(Int(limit)) : String(limit) }
+
     public static func setLimit(_ provider: String, _ limit: Double) throws {
         guard limit >= 0, limit.isFinite else { throw StudioError.value("a limit is a number from 0 (none) up") }
         try save(provider, Connections.merged(info(provider), ["limit": .double(limit)]))

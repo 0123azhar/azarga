@@ -112,7 +112,7 @@ The **Knowledge** screen manages semantic search (on/off, similarity cut-off `ra
 | Command | What it does |
 |---|---|
 | `status [--project P]` | Projects, active work, blockers and pending approvals |
-| `usage [--refresh]` | Claude and Codex usage per pool and window, each labelled provider-reported, estimated, manual, stale or unavailable |
+| `usage [--refresh]` | Claude and Codex usage per pool and window, each labelled provider-reported, estimated, manual, stale or unavailable. A provider on an API key has a line for its month |
 | `quota-set POOL WIN PCT` | Enter a reading by hand (for example from the desktop app's usage page) |
 | `new NAME [--platforms ios,ipados,macos] [--bundle ID] [--github private\|public]` | New product repo from `plugins/game-studio/templates/swift`. The app's identifier starts with your own prefix (see `bundle`); with `--github`, also creates it on GitHub under your `gh` account, sets `origin` and pushes (also **Add app › Create new** in the Mac app) |
 | `bundle [APP [ID]] [--prefix com.yourname]` | The identifier Apple knows each app by. `--prefix` is what new apps start with (also in **Add app**, and the toolkit's `gs config bundle_prefix`); until you set it they get the placeholder `com.example.…`, which `new`, **Add app** and `doctor` point out, because no identifier can change after the first upload. `bundle APP ID` changes one everywhere in the app's files, as one commit |
