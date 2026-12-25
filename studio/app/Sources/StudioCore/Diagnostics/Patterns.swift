@@ -97,8 +97,15 @@ public enum Patterns {
     }
     static func cause(_ kind: String, _ name: String, _ error: String) -> Cause { rule(kind, bare(name), error).cause }
 
+    /// The short name of a tool of the studio; any other name stays as it is. Claude Code and Codex write mcp__studio__term_run, Gemini CLI mcp_studio_term_run.
+    static func own(_ name: String) -> String {
+        for start in ["mcp__studio__", "mcp_studio_"] where name.hasPrefix(start) { return String(name.dropFirst(start.count)) }
+        return name
+    }
+
     /// `mcp__studio__term_run` and `term_run` are the same tool to a reader; a shell command is "shell".
     public static func bare(_ name: String) -> String {
+        let name = own(name)
         if name.hasPrefix("shell:") { return "shell" }
         guard name.hasPrefix("mcp__"), let r = name.dropFirst(5).range(of: "__") else { return name }
         return String(name[r.upperBound...])

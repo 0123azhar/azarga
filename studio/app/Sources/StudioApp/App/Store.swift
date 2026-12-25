@@ -263,18 +263,32 @@ final class Store: ObservableObject {
 
     /// The crew, what runs and what the limits meant, for the place that the page is about (Roster.report).
     @Published private(set) var crew: JSON = [:]
-    var crewScope = Scope() { didSet { if crewScope != oldValue { refreshCrew() } } }
+    /// What was read for the place before goes at once: it would stand under the name of the new one. Limits and plans are the same everywhere.
+    var crewScope = Scope() {
+        didSet {
+            guard crewScope != oldValue else { return }
+            crew = ["marks": crew["marks"], "room": crew["room"]]
+            refreshCrew()
+        }
+    }
+    /// Whether the Specialists page or the panel is on screen: nobody else needs the crew.
+    var crewShown = false { didSet { if crewShown, !oldValue { refreshCrew() } } }
+    private var crewAsked = false, crewAgain = false
     /// The specialist whose details are open.
     @Published var specialist = ""
-    /// The place that the Specialists page is to show next, asked for by the panel.
-    @Published var openSpecialists: Scope?
     /// The specialist to scroll to, once its page is there.
     @Published var reveal: String?
+    /// One at a time, and once more when it was asked for meanwhile: reports that pile up would stand in front of the next click.
     func refreshCrew() {
+        guard crewShown else { return }
+        guard !crewAsked else { crewAgain = true; return }
+        crewAsked = true
         let at = crewScope
         fetch({ try Roster.report(app: at.app, os: at.os) }) { [weak self] r in
-            guard let self, at == self.crewScope else { return }                    // an answer for the page before this one is dropped
-            if r["error"].isNull { self.crew = r } else { self.crew["error"] = r["error"] }
+            guard let self else { return }
+            crewAsked = false
+            if at == crewScope { if r["error"].isNull { crew = r } else { crew["error"] = r["error"] } }      // else an answer for the page before this one
+            if crewAgain { crewAgain = false; refreshCrew() }
         }
     }
     /// Sets a specialist's provider, model and effort for one place; all empty: it inherits again.

@@ -36,6 +36,7 @@ private struct LocalLearningPanel: View {
 struct RunSettings: View {
     @EnvironmentObject var store: Store
     @Binding var page: Page
+    @Binding var scope: Scope                                    // of the Specialists page
     let place: Scope
     @State private var manageProviders = false
     var body: some View {
@@ -48,11 +49,14 @@ struct RunSettings: View {
         Divider().overlay(Theme.line)
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                if !r["error"].s.isEmpty {
+                    Text("What runs and who is next could not be read: \(r["error"].s)").font(.caption).foregroundStyle(Theme.bad).fixedSize(horizontal: false, vertical: true)
+                }
                 if !r["crew"].arr.isEmpty {
                     NowPart(now: r["now"], m: m, page: $page)
                     NextPart(crew: r["crew"].arr, m: m, page: $page, place: place) { open($0) }
-                    RoomPart(room: r["room"].arr)
                 }
+                if !r["room"].isNull { RoomPart(room: r["room"].arr) }
                 Divider().overlay(Theme.line)
                 if page != .specialists { ProfilePicker(m: m) }
                 TokenLimits(limits: m["limits"].arr, marks: r["marks"])
@@ -88,7 +92,7 @@ struct RunSettings: View {
         return place.app.isEmpty ? (os.isEmpty ? "For all your apps" : "For all apps on \(os)") : os.isEmpty ? "For \(app)" : "For \(app) on \(os)"
     }
     /// The Specialists page for the same place.
-    private func open(_ name: String) { store.specialist = name; store.openSpecialists = place; page = .specialists; store.reveal = name }
+    private func open(_ name: String) { store.specialist = name; scope = place; page = .specialists; store.reveal = name }
 }
 
 /// Retries, provider failover, lessons and research parallelism (config keys call_retry, failover, lessons, research_parallel).

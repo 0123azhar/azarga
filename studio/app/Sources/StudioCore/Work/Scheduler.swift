@@ -90,15 +90,15 @@ public final class Scheduler {
     }
 
     // -------------------------------------------------- picking
-    /// Runnable work, least recently served project first: nothing while everything is paused or the stored settings do not apply.
+    /// Runnable work, least recently served project first.
     func candidates() throws -> [Job] {
-        if try DB.kvGet("paused_all").truthy || Config.damage() != nil { return [] }
-        return try Self.line(clock()).map { Job(id: $0["id"].int, group: $0["project"].s) }
+        try Self.line(clock()).map { Job(id: $0["id"].int, group: $0["project"].s) }
     }
 
-    /// The items that could start at `t`, in the order in which they do.
+    /// The items that could start at `t`, in the order in which they do: none while everything is paused or the stored settings do not apply.
     static func line(_ t: Double) throws -> [JSON] {
-        try DB.q("SELECT w.id, w.project, w.title FROM work w JOIN projects p ON p.slug=w.project WHERE w.state IN ('queued','waiting_quota') "
+        if try DB.kvGet("paused_all").truthy || Config.damage() != nil { return [] }
+        return try DB.q("SELECT w.id, w.project, w.title FROM work w JOIN projects p ON p.slug=w.project WHERE w.state IN ('queued','waiting_quota') "
             + "AND w.not_before<=? AND p.state='active' ORDER BY p.served ASC, w.priority DESC, w.id ASC", t)
     }
 

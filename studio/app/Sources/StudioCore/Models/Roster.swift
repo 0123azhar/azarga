@@ -30,7 +30,8 @@ public enum Roster {
         let roles = MCPServer.assignmentState()["roles"].arr
 
         let builder = try Experts.pickSpecialist("build", place["kind"].s, place["platforms"].strings).0
-        let build = try next(builder, place, os: os, avoid: nil), author = [build["provider"].s, build["then"]["provider"].s].first { !$0.isEmpty }
+        let history = try Experts.History.read()
+        let build = try next(builder, place, os: os, avoid: nil, history), author = [build["provider"].s, build["then"]["provider"].s].first { !$0.isEmpty }
         let order = { (s: Specialist) in steps.firstIndex { s.handles.contains($0.1) } ?? steps.count }
         return try Experts.specialists.enumerated().sorted { (order($0.element), $0.offset) < (order($1.element), $1.offset) }.map { _, s in
             let record = routes.filter { $0["specialist"].s == s.name }.map { r -> JSON in
@@ -42,7 +43,7 @@ public enum Roster {
             }.sorted { ($0["decided"].int, $1["model"].s) > ($1["decided"].int, $0["model"].s) }
             var used: [String: (n: Int, bad: Int)] = [:]
             for u in uses where whose[u["parent"].int] == s.name {
-                let name = u["name"].s.replacingOccurrences(of: "mcp__studio__", with: "")
+                let name = Patterns.own(u["name"].s)
                 used[name, default: (0, 0)].n += u["n"].int; used[name, default: (0, 0)].bad += u["bad"].int
             }
             let role = roles.first { $0["role"].s == s.mcp } ?? [:], on = Set(role["tools"].strings)
@@ -51,18 +52,18 @@ public enum Roster {
             return ["name": J(s.name), "role": J(s.mcp), "steps": J(steps.filter { s.handles.contains($0.1) }.map(\.0)), "serves": .bool(serving.contains(s.name)),
                     "only": J(s.productKinds?.sorted() ?? []), "prompt": J(s.prompt), "write": J(app.isEmpty ? s.write : Experts.writeScope(place, s.name)),
                     "custom": .bool(!Experts.builtInSpecialists.contains { $0.name == s.name }),
-                    "next": try next(s.name, place, os: os, avoid: s.mcp == "qa" ? author : nil), "record": .array(record), "verdict": J(verdict(record)),
+                    "next": try next(s.name, place, os: os, avoid: s.mcp == "qa" ? author : nil, history), "record": .array(record), "verdict": J(verdict(record)),
                     "runs": .int(whose.values.filter { $0 == s.name }.count), "tools": .array(tools)]
         }
     }
 
     /// Where this specialist's next run would go, by the router's own rules. The reviewer avoids the provider of the author.
-    static func next(_ name: String, _ project: JSON, os: String, avoid: String?) throws -> JSON {
+    static func next(_ name: String, _ project: JSON, os: String, avoid: String?, _ history: Experts.History) throws -> JSON {
         guard let s = Experts.specialist(name) else { throw StudioError.value("unknown specialist \(name)") }
         let (node, kind) = steps.first { s.handles.contains($0.1) } ?? ("build", "build")
         let work: JSON = ["project": project["slug"], "payload": os.isEmpty ? [:] : ["platform": J(os)]]
         let usual = try Experts.pickSpecialist(kind, project["kind"].s, project["platforms"].strings).0      // asked for by nobody, as the workflow does it
-        let g = try Experts.weigh(work, project, node, kind, avoidProvider: avoid, specialist: usual == name ? nil : name)
+        let g = try Experts.weigh(work, project, node, kind, avoidProvider: avoid, specialist: usual == name ? nil : name, history: history)
         let candidates = g.scores.sorted { ($0.value, $0.key) > ($1.value, $1.key) }.map { p, score -> JSON in
             ["provider": J(p), "model": J(Models.model(p, g.tier, g.chosen)), "effort": J(Models.effort(p, g.tier, g.chosen).0), "score": .double(score), "headroom": g.states[p]["headroom"],
              "held": .int(g.verified[p]?.0 ?? 0), "decided": .int(g.verified[p]?.1 ?? 0), "learned": J(g.predicted[p]), "same": .bool(p == avoid)]
@@ -95,7 +96,7 @@ public enum Roster {
     }
 
     // ---------------------------------------------------------------- limits
-    /// What the work so far says about each limit: the tokens of every item, those of its reviews, and which repair of its item each good one was.
+    /// What the work so far says about each limit: the tokens of every item, those of its reviews, and in which round each repair that passed was made.
     static func marks() throws -> JSON {
         var all: [Int: Int] = [:], qa: [Int: Int] = [:]
         for r in try DB.q("SELECT work_id, node, tokens FROM steps") {
@@ -104,10 +105,22 @@ public enum Roster {
             all[r["work_id"].int, default: 0] += n
             if r["node"].s == "qa" { qa[r["work_id"].int, default: 0] += n }
         }
-        var round: [Int: Int] = [:], good: [Int] = []
-        for r in try DB.q("SELECT work_id, outcome FROM routing WHERE node='debug' AND outcome IN ('verified','rejected','failed') ORDER BY id") {
-            round[r["work_id"].int, default: 0] += 1
-            if r["outcome"].s == "verified" { good.append(round[r["work_id"].int]!) }
+        // Counted as the workflow counts them: the repairs of failing checks and those of a review each have the limit for themselves, and a call
+        // that failed is made again in the same round. What came before a repair tells which it is: a build or a repair that did not pass left
+        // failing checks, anything else had passed them.
+        var rounds: [Int: (checks: Int, review: Int, failing: Bool)] = [:], good: [Int] = []
+        for r in try DB.q("SELECT work_id, node, outcome FROM routing WHERE node IN ('build','quick_fix','debug','qa','audit') AND outcome IN ('verified','rejected') ORDER BY id") {
+            let id = r["work_id"].int, node = r["node"].s, passed = r["outcome"].s == "verified"
+            var at = rounds[id] ?? (0, 0, true)
+            switch node {
+            case "build", "quick_fix": at = (0, 0, true)
+            case "debug":
+                if at.failing { at.checks += 1 } else { at.review += 1 }
+                if passed { good.append(at.failing ? at.checks : at.review) }
+                at.failing = !passed
+            default: at.failing = false
+            }
+            rounds[id] = at
         }
         return ["work_token_budget": J(all.values.sorted()), "node_token_budget.qa": J(qa.values.sorted()), "debug_rounds": J(good.sorted())]
     }
@@ -118,7 +131,7 @@ public enum Roster {
         guard let most = m.max() else { return "" }
         if key == "debug_rounds" {
             guard value > 0 else { return "No repairs: \(n) that passed would not have been tried." }
-            return "\(m.filter { $0 <= value }.count) of \(n) repairs that passed were " + (value == 1 ? "an item's first." : "among an item's first \(value).")
+            return "\(m.filter { $0 <= value }.count) of \(n) repairs that passed did so " + (value == 1 ? "in the first round." : "in the first \(value) rounds.")
         }
         let largest = WorkTime.value(Double(most), "tokens"), over = m.filter { $0 > value }.count
         if n == 1 { return "The only item so far took \(largest)." }
@@ -132,7 +145,7 @@ public enum Roster {
     static func now(app: String = "", running: Bool) throws -> JSON {
         let rows = !running ? [] : try DB.q("SELECT s.work_id work, s.project app, s.node step, s.role specialist, s.provider, s.model, s.effort, s.started, w.title, w.payload FROM steps s "
             + "JOIN work w ON w.id=s.work_id WHERE s.state='running' AND w.state='running' AND (?='' OR s.project=?) ORDER BY s.id", app, app)
-        let line = try DB.kvGet("paused_all").truthy ? [] : try Scheduler.line(StudioCore.now()).filter { app.isEmpty || $0["project"].s == app }
+        let line = try Scheduler.line(StudioCore.now()).filter { app.isEmpty || $0["project"].s == app }
         return ["running": .array(try rows.map { r in
             var r = r
             let spent = try DB.q("SELECT tokens FROM steps WHERE work_id=?", args: [r["work"].int]).map { JSON.parse($0["tokens"].str) ?? [:] }.reduce(0) { $0 + $1["input"].int + $1["output"].int }

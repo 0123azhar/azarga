@@ -5,9 +5,9 @@ import XCTest
 @testable import StudioCore
 
 final class RosterTests: Base {
-    private func ran(_ work: Int, _ node: String, _ who: String, _ model: String, _ outcome: String, _ detail: String = "", provider: String = "claude") throws {
+    private func ran(_ work: Int, _ node: String, _ who: String, _ model: String, _ outcome: String, _ detail: String = "", provider: String = "claude", inputs: JSON = [:]) throws {
         try DB.x("INSERT INTO routing(ts,work_id,project,node,inputs,specialist,provider,model,reason,scores,outcome,outcome_detail) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                 now(), work, "demo", node, "{}", who, provider, model, "seed", "{}", outcome, detail)
+                 now(), work, "demo", node, inputs.dump(), who, provider, model, "seed", "{}", outcome, detail)
     }
     private func step(_ work: Int, _ node: String, _ who: String, _ model: String, fresh: Int, minutes: Double, state: String = "done") throws {
         let t = now()
@@ -32,6 +32,19 @@ final class RosterTests: Base {
         XCTAssertEqual(Set(next["candidates"].arr.map { $0["provider"].s }), ["claude", "codex"])
         let codex = try XCTUnwrap(next["candidates"].arr.first { $0["provider"].s == "codex" })
         XCTAssertEqual([codex["held"].int, codex["decided"].int], [0, 3])
+    }
+
+    /// One report reads the history once for all specialists, and must still say what the router says with its own reading.
+    func testThePreviewKnowsWhatTheRouterHasLearned() throws {
+        let w = try project()
+        try fresh("claude_sub", 10); try fresh("codex_sub", 10)
+        try Config.set("learn.routing", ["enabled": true, "min_samples": 4, "min_support": 2])
+        let model = Models.model("claude", "standard", Models.Choice())
+        for o in ["verified", "rejected", "rejected", "rejected", "rejected"] { try ran(w, "build", "apple_engineering", model, o, inputs: ["kind": "build", "risk": "low", "platforms": ["ios"]]) }
+        XCTAssertNotNil(Learn.routeModel())
+        let next = try member("apple_engineering", app: "demo")["next"]
+        XCTAssertTrue(next["candidates"].arr.contains { !$0["learned"].isNull }, next.dump())
+        XCTAssertEqual(next["why"].s, try XCTUnwrap(Experts.route(w, "build", "build").0)["reason"].s)
     }
 
     func testAProviderWithoutRoomIsNamedWithItsReason() throws {
@@ -130,13 +143,14 @@ final class RosterTests: Base {
     func testToolsShowTheirUseAndTheirFailures() throws {
         let w = try project()
         let agent = try DB.x("INSERT INTO spans(work_id,project,kind,name,started,ended,ok) VALUES(?,?,?,?,?,?,?)", w, "demo", "agent", "build:apple_engineering", now(), now(), 1).lastRowId
-        for (name, ok) in [("mcp__studio__file_read", 1), ("mcp__studio__file_read", 1), ("mcp__studio__apple_test", 0), ("StructuredOutput", 1)] {
+        for (name, ok) in [("mcp__studio__file_read", 1), ("mcp_studio_file_read", 1), ("mcp__studio__apple_test", 0), ("mcp__other__file_list", 1), ("StructuredOutput", 1)] {
             try DB.x("INSERT INTO spans(parent,work_id,project,kind,name,started,ended,ok) VALUES(?,?,?,?,?,?,?,?)", agent, w, "demo", "tool", name, now(), now(), ok)
         }
         let m = try member("apple_engineering"), tools = m["tools"].arr
         XCTAssertEqual(m["runs"].int, 1)
         XCTAssertEqual(tools.first?["name"].s, "file_read", "the most used first")
-        XCTAssertEqual(tools.first?["used"].int, 2)
+        XCTAssertEqual(tools.first?["used"].int, 2, "Gemini CLI writes the name with single underscores")
+        XCTAssertEqual(tools.first { $0["name"].s == "file_list" }?["used"].int, 0, "the tool of another server is not the studio's")
         XCTAssertEqual(tools.first { $0["name"].s == "apple_test" }?["bad"].int, 1)
         XCTAssertFalse(tools.contains { $0["name"].s == "StructuredOutput" }, "not a tool that can be switched")
         XCTAssertTrue(tools.contains { $0["used"].int == 0 && $0["on"].truthy }, "what is offered and never used is there, too")
@@ -147,8 +161,8 @@ final class RosterTests: Base {
     func testALimitSaysWhatItWouldHaveMeant() throws {
         let a = try project(), b = try project("two"), c = try project("three")
         for (w, n) in [(a, 100_000), (b, 400_000), (c, 900_000)] { try step(w, "build", "apple_engineering", "sonnet", fresh: n, minutes: 1) }
-        for o in ["verified", "rejected", "verified"] { try ran(a, "debug", "apple_engineering", "sonnet", o) }
-        try ran(b, "debug", "apple_engineering", "sonnet", "verified")
+        for o in ["rejected", "rejected", "verified"] { try ran(a, "debug", "apple_engineering", "sonnet", o) }
+        try ran(b, "debug", "apple_engineering", "sonnet", "verified"); try ran(c, "debug", "apple_engineering", "sonnet", "verified")
         let marks = try Roster.marks()
         XCTAssertEqual(marks["work_token_budget"].arr.map(\.int), [100_000, 400_000, 900_000])
         XCTAssertEqual(marks["debug_rounds"].arr.map(\.int), [1, 1, 3], "which repair of its item it was")
@@ -156,10 +170,25 @@ final class RosterTests: Base {
         XCTAssertEqual(Roster.meaning("work_token_budget", 1_000_000, marks), "None of 3 items took more than this. The largest took 900k.")
         XCTAssertEqual(Roster.meaning("work_token_budget", 0, marks), "No cap. The largest of 3 items took 900k.")
         XCTAssertEqual(Roster.meaning("work_token_budget", 500_000, ["work_token_budget": [619_000]]), "The only item so far took 619k.")
-        XCTAssertEqual(Roster.meaning("debug_rounds", 1, marks), "2 of 3 repairs that passed were an item's first.")
-        XCTAssertEqual(Roster.meaning("debug_rounds", 3, marks), "3 of 3 repairs that passed were among an item's first 3.")
+        XCTAssertEqual(Roster.meaning("debug_rounds", 1, marks), "2 of 3 repairs that passed did so in the first round.")
+        XCTAssertEqual(Roster.meaning("debug_rounds", 3, marks), "3 of 3 repairs that passed did so in the first 3 rounds.")
         XCTAssertEqual(Roster.meaning("debug_rounds", 0, marks), "No repairs: 3 that passed would not have been tried.")
         XCTAssertEqual(Roster.meaning("lessons.k", 3, marks), "", "nothing recorded says what a lesson was worth")
+    }
+
+    /// The limit holds for the repairs of failing checks and for those of a review, each for itself (Workflow.verify, Workflow.qa).
+    func testARoundIsCountedAsTheLimitCountsIt() throws {
+        let w = try project()
+        func rounds(_ steps: [(String, String)]) throws -> [Int] {
+            try DB.x("DELETE FROM routing")
+            for (node, o) in steps { try ran(w, node, "apple_engineering", "sonnet", o) }
+            return try Roster.marks()["debug_rounds"].arr.map(\.int)
+        }
+        XCTAssertEqual(try rounds([("build", "verified"), ("debug", "rejected"), ("debug", "verified"), ("qa", "verified"), ("debug", "verified"), ("qa", "verified"), ("debug", "verified")]),
+                       [1, 2, 2], "two for the checks, then two for the review: a limit of 2 allowed them all")
+        XCTAssertEqual(try rounds([("build", "verified"), ("debug", "failed"), ("debug", "failed"), ("debug", "verified")]), [1], "a call that failed is made again in the same round")
+        XCTAssertEqual(try rounds([("build", "verified"), ("debug", "rejected"), ("debug", "verified"), ("build", "verified"), ("debug", "verified")]), [1, 2], "a new build begins again")
+        XCTAssertEqual(try rounds([("qa", "verified"), ("debug", "rejected"), ("debug", "verified")]), [1], "the repair of a repair is one for the checks")
     }
 
     func testNowIsWhatRunsAndWhoIsNext() throws {
@@ -173,6 +202,29 @@ final class RosterTests: Base {
         XCTAssertEqual([one["spent"].int, one["cap"].int], [20_000, 50_000])
         XCTAssertTrue(try Roster.now(running: false)["running"].arr.isEmpty, "a step that a stopped studio left behind does not run")
         XCTAssertTrue(try Roster.now(app: "other", running: true)["running"].arr.isEmpty)
+    }
+
+    func testNobodyIsNextWhileNothingCanStart() throws {
+        try project()
+        XCTAssertEqual(try Roster.now(running: true)["waiting"].int, 1)
+        try DB.kvSet("paused_all", true)
+        XCTAssertTrue(try Roster.now(running: true)["next"].isNull, "everything is paused")
+        try DB.kvSet("paused_all", false)
+        try "{broken".write(toFile: Files.join(Config.home(), "config.json"), atomically: true, encoding: .utf8)
+        XCTAssertNotNil(Config.damage())
+        XCTAssertTrue(try Roster.now(running: true)["next"].isNull, "the scheduler starts nothing while the settings do not apply")
+    }
+
+    /// The pickers keep the effort when the provider or the model changes, and the new one may not have it.
+    func testAnEffortFollowsToAnotherProvider() throws {
+        XCTAssertThrowsError(try Models.validated(provider: "codex", model: nil, effort: "max"))
+        for (effort, provider, model) in [("max", "codex", ""), ("max", "", Models.known("codex").first ?? ""), ("high", "codex", ""), ("", "codex", ""), ("max", "claude", ""), ("max", "", "")] {
+            let kept = Models.fitting(effort, provider: provider, model: model)
+            XCTAssertNoThrow(try Models.validated(provider: provider, model: model, effort: kept), "\(effort) for \(provider)\(model)")
+        }
+        XCTAssertEqual(Models.fitting("max", provider: "codex", model: ""), "xhigh", "the nearest one below")
+        XCTAssertEqual(Models.fitting("max", provider: "claude", model: ""), "max")
+        XCTAssertEqual(Models.fitting("", provider: "codex", model: ""), "", "none stays none")
     }
 
     func testTheCommandSaysTheSame() throws {

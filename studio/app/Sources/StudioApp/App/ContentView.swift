@@ -35,7 +35,7 @@ struct ContentView: View {
             detail(s, app)
                 .navigationTitle(app?["name"].s ?? page.title)
                 .inspector(isPresented: Binding(get: { settings && settingsFit }, set: { if settingsFit { settings = $0 } })) {
-                    RunSettings(page: $page, place: place).inspectorColumnWidth(min: 220, ideal: 270, max: 480)
+                    RunSettings(page: $page, scope: $scope, place: place).inspectorColumnWidth(min: 220, ideal: 270, max: 480)
                 }
                 .toolbar { toolbar(s) }
         }
@@ -47,7 +47,7 @@ struct ContentView: View {
         .onChange(of: s["apps"].arr.count) {          // the selected app was removed: fall back to Home
             if case .app = page, app == nil { page = .home }
         }
-        .modifier(CrewPlace(place: place, scope: $scope))
+        .modifier(CrewPlace(place: place, shown: page == .specialists || (settings && settingsFit)))
         .modifier(UsageFallbackAsk())
         .environment(\.openComponent) { id in focus = id; page = .components }
     }
@@ -85,7 +85,7 @@ struct ContentView: View {
                 .padding(.horizontal, 20).padding(.vertical, 12)
             }
             .onChange(of: store.watched) { withAnimation { reader.scrollTo("track", anchor: .top) } }
-            .onChange(of: store.reveal) { reveal(reader) }
+            .onChange(of: store.reveal, initial: true) { reveal(reader) }      // asked for on another page, it is there before this one is
             .id(page) }                                  // each page opens at its beginning, and one app's half-done choices never show on another's
             if let app {
                 Composer(slug: app["slug"].s, oses: app["choices"].arr.filter { $0["on"].truthy }.map { $0["family"].s }).id(app["slug"].s)
@@ -133,14 +133,13 @@ struct ContentView: View {
     }
 }
 
-/// Keeps the crew that the store reads at the place the page is about, and takes the Specialists page where the panel asked for it.
+/// Keeps the crew that the store reads at the place the page is about.
 private struct CrewPlace: ViewModifier {
     @EnvironmentObject var store: Store
-    let place: Scope
-    @Binding var scope: Scope
+    let place: Scope, shown: Bool
     func body(content: Content) -> some View {
         content.onChange(of: place, initial: true) { store.crewScope = place }
-            .onChange(of: store.openSpecialists) { if let at = store.openSpecialists { scope = at; store.openSpecialists = nil } }
+            .onChange(of: shown, initial: true) { store.crewShown = shown }
     }
 }
 

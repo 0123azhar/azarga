@@ -154,10 +154,19 @@ public enum Experts {
         let provider: String?, tier: String, model: String, effort: String, effortChosen: Bool, reason: String
     }
 
+    /// What the learned stage of the router reads: up to 3000 decided routes. Who weighs several steps at once reads it once.
+    struct History {
+        let model: Logistic?, decided: [JSON]
+        static func read() throws -> History {
+            let model = Learn.routeModel()
+            return History(model: model, decided: model == nil ? [] : try DB.q("SELECT provider,model,specialist,node,inputs FROM routing WHERE provider!='' AND outcome IN ('verified','rejected','failed') ORDER BY id DESC LIMIT 3000"))
+        }
+    }
+
     /// Weighs a step without writing anything, so the window can say where the next run would go. `route` does what this says and records it.
     /// `going`: the provider that holds the interrupted session of this step. It goes on with it when it may take the step, whatever its score.
     static func weigh(_ w: JSON, _ p: JSON, _ node: String, _ kind: String, risk: String = "low", needs: [String] = [], avoidProvider: String? = nil,
-                      exclude: [String] = [], tier: String? = nil, specialist: String? = nil, going: String? = nil) throws -> Weighed {
+                      exclude: [String] = [], tier: String? = nil, specialist: String? = nil, going: String? = nil, history: History? = nil) throws -> Weighed {
         let (specName, why) = try specialist.map { ($0, "\($0) requested by the workflow") } ?? pickSpecialist(kind, p["kind"].s, p["platforms"].strings)
         guard let s = self.specialist(specName) else { throw StudioError.value("unknown specialist \(specName)") }
         let need = Set(needs).union(s.tools).union(["mcp"])
@@ -177,9 +186,8 @@ public enum Experts {
         if risk == "high", tier == nil { t = tiers[min((tiers.firstIndex(of: t) ?? 1) + 1, 2)] }
         // Learned stage: global P(verified) is useful only after this exact provider/model/step bucket has enough outcomes.
         // That keeps a busy but unrelated project from steering a new route; the gate is a small, inspectable local model.
-        let learned = Learn.routeModel(), platforms = p["platforms"].strings
+        let past = try history ?? History.read(), learned = past.model, decided = past.decided, platforms = p["platforms"].strings
         let minSupport = max(1, Config.get("learn.routing")["min_support"].optInt ?? 8)
-        let decided: [JSON] = learned == nil ? [] : try DB.q("SELECT provider,model,specialist,node,inputs FROM routing WHERE provider!='' AND outcome IN ('verified','rejected','failed') ORDER BY id DESC LIMIT 3000")
         let feats = { (prov: String, tier: String) in
             Learn.routeFeatures(provider: prov, model: Models.model(prov, tier, chosen), specialist: specName, step: step, kind: kind, risk: risk, platforms: platforms)
         }

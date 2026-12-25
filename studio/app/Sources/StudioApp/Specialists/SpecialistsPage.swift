@@ -119,7 +119,7 @@ struct SpecialistTuner: View {
                 Text("On other providers (drag in to move)").font(.caption.weight(.semibold)).foregroundStyle(Theme.muted)
                 FlowRow(others.map { o in AnyView(chip(o).contextMenu { if pinned(o) { Button("Reset: inherit here") { set(o["name"].s, "", "", "") } } }) })
             }
-            if every {
+            if shown.count == all.count {                                   // also when none is left out, and there is no "Every version" to tick
                 HStack {
                     TextField("Add a model version for \(cur.capitalized), e.g. a newer release", text: $newModel).textFieldStyle(.roundedBorder).frame(maxWidth: 360)
                     Button("Add") { let mo = newModel.trimmingCharacters(in: .whitespaces); guard !mo.isEmpty else { return }; newModel = ""

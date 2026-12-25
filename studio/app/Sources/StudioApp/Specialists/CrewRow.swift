@@ -91,8 +91,8 @@ struct CrewRow: View {
             HStack(spacing: 8) {
                 let mine = pin, provider = mine["provider"].s, list = provider.isEmpty ? m["providers"].arr.flatMap { $0["models"].strings } : info(provider)["models"].strings
                 Text("Choose").foregroundStyle(Theme.muted)
-                Choice(label: "Provider", value: provider, options: [""] + m["providers"].arr.map { $0["name"].s }, none: "Any provider") { set($0, "", mine["effort"].s) }
-                Choice(label: "Model", value: mine["model"].s, options: [""] + list, none: "Model of the profile") { set(provider, $0, mine["effort"].s) }
+                Choice(label: "Provider", value: provider, options: [""] + m["providers"].arr.map { $0["name"].s }, none: "Any provider") { set($0, "", Models.fitting(mine["effort"].s, provider: $0, model: "")) }
+                Choice(label: "Model", value: mine["model"].s, options: [""] + list, none: "Model of the profile") { set(provider, $0, Models.fitting(mine["effort"].s, provider: provider, model: $0)) }
                 Choice(label: "Effort", value: mine["effort"].s, options: [""] + (provider.isEmpty ? info(Crew.target(n)["provider"].s) : info(provider))["efforts"].strings, none: "Effort of the profile") { set(provider, mine["model"].s, $0) }
                 if !mine.obj.values.allSatisfy(\.s.isEmpty) { Button("Reset") { set("", "", "") }.help("Inherit again here") }
             }.controlSize(.small).font(.callout)
