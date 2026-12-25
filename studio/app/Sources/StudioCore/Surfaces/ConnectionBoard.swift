@@ -28,7 +28,7 @@ extension Connections {
         return Providers.allNames().map { p in
             let cfg = Config.get("providers.\(p)"), t = title(p), look = last[agentKey(p)], keyed = Accounts.mode(p) == .key, room = (try? Quota.providerState(p)) ?? [:]
             var j: JSON = ["id": J(p), "kind": "agent", "name": J(t.name), "maker": J(t.maker), "active": .bool(on.contains(p)), "installed": .bool(!Config.findBin(p).isEmpty),
-                           "adapter": J(Providers.adapter(p)), "models": cfg["models"], "account": Accounts.info(p), "look": look, "room": room, "custom": .bool(!Providers.catalog.contains(p)),
+                           "adapter": J(Providers.adapter(p)), "models": cfg["models"], "model_list": J(Models.choices(p)), "account": Accounts.info(p), "look": look, "room": room, "custom": .bool(!Providers.catalog.contains(p)),
                            "runs": runs[p].map { ["n": $0["n"], "ok": $0["ok"], "at": $0["at"]] } ?? .null]
             if keyed { j["spent"] = Accounts.spent(p); j["used_pct"] = .double(Accounts.usedPct(p)) }
             else {
@@ -56,10 +56,11 @@ extension Connections {
         return chosen.sorted().first { m in m.contains("-") && !listed.contains(m) && !listed.contains { $0.hasPrefix(m) } }
     }
 
-    /// Asks each agent's command line for its version and login, and keeps the answers.
+    /// Asks each agent's command line for its version and login, and keeps the answers. `after`: only those not asked for so many seconds.
     @discardableResult
-    public static func lookAtAgents(_ only: [String]? = nil) -> JSON {
-        let names = only ?? Providers.allNames(), lock = NSLock()
+    public static func lookAtAgents(_ only: [String]? = nil, after age: Double = 0) -> JSON {
+        let last = age > 0 ? ConnectionCheck.last() : [:], names = (only ?? Providers.allNames()).filter { now() - last[agentKey($0)]["at"].dbl >= age }, lock = NSLock()
+        guard !names.isEmpty else { return [:] }
         var out: [String: JSON] = [:]
         DispatchQueue.concurrentPerform(iterations: names.count) { i in
             let r = Accounts.look(names[i])
@@ -101,9 +102,11 @@ extension Connections {
             + (offers.isEmpty ? [] : ["on this Mac and not connected: \(offers.joined(separator: ", ")) (connections on ID)"])
     }
 
-    /// What `studio connections` and the owner tool do: list, check, repair, on, off. Returns whether it went well, a headline and lines.
-    static func act(_ action: String, _ id: String) throws -> (ok: Bool, head: String, rows: [String]) {
-        let agents = Providers.allNames(), isAgent = agents.contains(id)
+    /// What `studio connections`, the owner tool and the page do: list, check, repair, on, off. Returns whether it went well, a headline and lines.
+    /// An app and an agent can have the same id: `app:codex` and `agent:codex` name one of them.
+    public static func act(_ action: String, _ named: String) throws -> (ok: Bool, head: String, rows: [String]) {
+        let parts = named.split(separator: ":", maxSplits: 1).map(String.init), only = parts.count > 1 && ["app", "agent"].contains(parts[0]) ? parts[0] : "", id = only.isEmpty ? named : parts[1]
+        let isAgent = only != "app" && Providers.allNames().contains(id), app = only == "agent" ? nil : get(id)
         switch action {
         case "", "list":
             let b = board(), n = b["attention"].arr.count
@@ -112,18 +115,19 @@ extension Connections {
             guard !id.isEmpty else {
                 async(lookAtAgents(), ConnectionCheck.runAll())
                 let b = board(), bad = b["attention"].arr
-                return (bad.isEmpty, bad.isEmpty ? "every connection in use answers" : "\(bad.count) of the connections in use \(bad.count == 1 ? "does" : "do") not work", text(b))
+                return (bad.isEmpty, bad.isEmpty ? "Every connection in use answers" : "\(bad.count) of the connections in use \(bad.count == 1 ? "does" : "do") not work", text(b))
             }
-            let app = get(id) != nil, look = isAgent ? lookAtAgents([id])[id] : .null, r = app ? ConnectionCheck.run(id) : .null
-            guard app || isAgent else { throw StudioError.value("no connection \(id); `list` shows them") }
-            let rows = (isAgent ? ["as an agent: \(look["say"].s)\(look["version"].s.isEmpty ? "" : ", version \(look["version"].s)")"] : []) + (app ? ["as a connection: \(r["say"].s) (\(r["ms"].int) ms)"] : [])
-            return ((look.isNull || look["ok"].truthy) && (r.isNull || r["ok"].truthy), "\(id) checked", rows)
+            guard app != nil || isAgent else { throw StudioError.value("no connection \(id); `list` shows them") }
+            let look = isAgent ? lookAtAgents([id])[id] : .null, r = app != nil ? ConnectionCheck.run(id) : .null
+            let said = (isAgent ? ["\(title(id).name), the agent: \(look["say"].s)\(look["version"].s.isEmpty ? "" : ", version \(look["version"].s)")"] : [])
+                + (app.map { ["\($0["name"].s)\($0["kind"].s == "client" ? ", the app" : ""): \(r["say"].s) (\(r["ms"].int) ms)"] } ?? [])
+            return ((look.isNull || look["ok"].truthy) && (r.isNull || r["ok"].truthy), said[0], Array(said.dropFirst()))
         case "repair", "on", "off":
             guard !id.isEmpty else { throw StudioError.value("\(action) needs the id of a connection; `list` shows them") }
-            let r = get(id) == nil && action != "off" ? addClient(preset: id) : setActive(id, action != "off")
-            guard r.hasPrefix("OK"), action != "off" else { return (r.hasPrefix("OK"), r.replacingOccurrences(of: #"^(OK|FAIL) "#, with: "", options: .regularExpression), []) }
-            let c = ConnectionCheck.run(id)
-            return (c["ok"].truthy, "\(id): \(c["say"].s)", [Harness.named(id).map { "\($0.again), so that \($0.name) reads it." } ?? ""].filter { !$0.isEmpty })
+            let r = get(id) == nil && action != "off" ? addClient(preset: id) : setActive(id, action != "off"), said = r.replacingOccurrences(of: #"^(OK|FAIL) "#, with: "", options: .regularExpression)
+            guard r.hasPrefix("OK"), action != "off" else { return (r.hasPrefix("OK"), said, []) }
+            let c = ConnectionCheck.run(id), h = Harness.named(id)
+            return (c["ok"].truthy, "\(get(id)?["name"].s ?? id): \(c["say"].s)", h.map { ["\($0.again), so that \($0.name) reads the entry"] } ?? [])
         default: throw StudioError.value("unknown action \(action): list, check, repair, on, off")
         }
     }

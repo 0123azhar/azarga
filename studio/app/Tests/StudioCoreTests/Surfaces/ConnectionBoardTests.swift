@@ -44,6 +44,8 @@ final class ConnectionBoardTests: Base {
         XCTAssertTrue(claude["trouble"].isNull)
         XCTAssertEqual(Connections.word(claude), "ready")
         XCTAssertTrue(agent("codex")["runs"].isNull)
+        XCTAssertEqual(Connections.lookAtAgents(after: 600), [:], "asked a moment ago")
+        XCTAssertEqual(Set(Connections.lookAtAgents(after: 0.000001).obj.keys), Set(Providers.allNames()))
         try fresh("claude_sub", 100)
         XCTAssertEqual(Connections.word(agent("claude")), "waits")
         XCTAssertTrue(Connections.line(agent("claude")).contains("100% used"), Connections.line(agent("claude")))
@@ -117,10 +119,14 @@ final class ConnectionBoardTests: Base {
         XCTAssertTrue(Connections.addServer(name: "Docs", target: "https://docs.example/mcp").hasPrefix("OK"))
         let one = try Connections.act("check", "docs")
         XCTAssertTrue(one.ok)
-        XCTAssertTrue(one.rows.first!.contains("answers with 2 tools"), "\(one.rows)")
+        XCTAssertTrue(one.head.hasPrefix("Docs: answers with 2 tools"), one.head)
         let both = try Connections.act("check", "claude")
         XCTAssertTrue(both.ok, "\(both)")
-        XCTAssertTrue(both.rows.first!.contains("Max plan, version 2.1.353"), "\(both.rows)")
+        XCTAssertTrue(both.head.contains("Max plan, version 2.1.353"), both.head)
+        XCTAssertTrue(Connections.setActive("codex", true, studio: "/gone", home: NSHomeDirectory() == home ? home : home).hasPrefix("OK"))
+        XCTAssertTrue(try Connections.act("check", "agent:codex").ok, "the agent alone")
+        XCTAssertFalse(try Connections.act("check", "app:codex").ok, "the app of the same name is not connected")
+        XCTAssertThrowsError(try Connections.act("check", "agent:docs"))
         signedIn(false)
         XCTAssertFalse(try Connections.act("check", "codex").ok, "an agent that is signed out does not work")
         XCTAssertTrue(try Connections.act("off", "docs").ok)
@@ -134,6 +140,40 @@ final class ConnectionBoardTests: Base {
             XCTAssertTrue(r.contains("unknown action"), "only the owner on the Mac sets a key: \(r)")
         }
         XCTAssertTrue(server.call("connections").contains("docs"))
+    }
+
+    /// Gemini's settings are written when it is switched on for the first time. A key that was given before must still pay then.
+    func testSwitchingAnAgentOnKeepsItsKey() throws {
+        Config.binOverride = { "/x/\($0)" }
+        try Config.unset("providers.gemini")
+        Accounts.http = { _, _ in (200, Data(#"{"models": [{"name": "models/gemini-3.5-flash"}]}"#.utf8)) }
+        try Accounts.use(key: "AIzaSy-google-1234", for: "gemini", limit: 5)
+        XCTAssertEqual(Providers.adapter("gemini"), "gemini")
+        try Models.onboard("gemini")
+        XCTAssertEqual(Accounts.mode("gemini"), .key)
+        XCTAssertEqual(Accounts.info("gemini")["limit"].dbl, 5)
+        XCTAssertTrue(agent("gemini")["active"].truthy)
+        XCTAssertFalse(Connections.isActive("gemini", home: home), "an agent of the studio is not yet an app that uses it")
+    }
+
+    /// What the page needs beside the words: the choices of models, the app's own icon, and whose rules apply.
+    func testWhatThePageShows() throws {
+        XCTAssertEqual(agent("claude")["model_list"].strings, Config.get("providers.claude.model_list").strings)
+        try Accounts.use(key: key, for: "claude")
+        XCTAssertTrue(agent("claude")["model_list"].strings.contains("claude-sonnet-5"), "what the key may use can be chosen")
+        try Models.choose("claude", "deep", "claude-sonnet-5")
+        XCTAssertEqual(Config.get("providers.claude.models.deep").s, "claude-sonnet-5")
+        XCTAssertThrowsError(try Models.choose("claude", "deep", "claude-nobody-has-this"))
+        let app = Files.join(home, "Applications", "Zed.app"), rules = Files.join(tmp, "requirements.toml"), before = Harness.rules
+        defer { Harness.rules = before }
+        try Files.mkdir(app); try Files.write(rules, "")
+        Harness.rules = { $0 == "codex" ? [rules] : [] }
+        XCTAssertTrue(Connections.addClient(preset: "zed", studio: "/x/studio", home: home).hasPrefix("OK"))
+        let rows = Dictionary(uniqueKeysWithValues: Connections.links([], home: home, github: "off", studio: "/x/studio").map { ($0["id"].s, $0) })
+        XCTAssertEqual(rows["zed"]?["app"].s, app)
+        XCTAssertEqual(rows["codex"]?["rules"].s, rules)
+        XCTAssertEqual(rows["zed"]?["rules"].s, "")
+        XCTAssertEqual(try AppState.state()["connections"]["agents"].arr.count, Providers.allNames().count, "the window has the board in its state")
     }
 
     func testAKeyByTheCommand() throws {

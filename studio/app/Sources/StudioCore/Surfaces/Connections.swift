@@ -61,7 +61,8 @@ public enum Connections {
         do { try store(c); return "OK \(c["name"].s)\(done)" } catch { return "FAIL \(c["name"].s): \(error)" }
     }
 
-    static func slug(_ s: String) -> String {
+    /// The id that a name gets.
+    public static func slug(_ s: String) -> String {
         String(s.lowercased().map { $0.isLetter || $0.isNumber ? $0 : "-" }).split(separator: "-").joined(separator: "-")
     }
 
@@ -317,6 +318,7 @@ public enum Connections {
                 let entry = launch(c, home: home), on = entry != nil, h = Harness.named(c["id"].s)
                 let installed = h.map { Harness.found($0, home) } ?? FileManager.default.fileExists(atPath: (expand(c["path"].s, home) as NSString).deletingLastPathComponent)
                 j["found"] = .bool(installed); j["maker"] = J(h?.maker ?? ""); j["again"] = J(h?.again ?? "Start it again"); j["live"] = J(live.count); j["file"] = J(file(c, home))
+                j["app"] = J(h.flatMap { Harness.app($0, home) } ?? ""); j["rules"] = J(Harness.rules(c["id"].s).first { Files.exists($0) } ?? "")
                 if let t = trouble(c, home: home, studio: studio), on || t.fix == "open" { j["trouble"] = ["say": J(t.say), "fix": J(t.fix)] }
                 j["active"] = .bool(on)
                 j["state"] = J(!live.isEmpty ? "on" : on ? "off" : "none")

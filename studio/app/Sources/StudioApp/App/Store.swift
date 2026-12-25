@@ -25,6 +25,10 @@ final class Store: ObservableObject {
     @Published private(set) var busy: Set<String> = []
     @Published var newApp = false
     @Published var vscodeSheet = false
+    /// The row that is open on the Connections page, as `kind:id`.
+    @Published var connection = ""
+    /// The install or sign-in that the owner is asked about.
+    @Published var providerSetup: ProviderSetupPlan?
     @Published var loaded = false
     /// How many answers of `fetch`, `background` and `refreshTriage` are still to come: a picture of a page waits for them.
     private(set) var fetching = 0
@@ -58,7 +62,39 @@ final class Store: ObservableObject {
 
     /// Off the worker of the window: a push to the phone can wait for the network.
     private func housekeeping() {
-        keeper.run("housekeeping") { if !Scheduler.isRunning() { try? Scheduler.housekeeping() } }
+        keeper.run("housekeeping") {
+            if !Scheduler.isRunning() { try? Scheduler.housekeeping() }
+            Connections.lookAtAgents(after: 3600)                       // Home says when an agent was signed out
+        }
+    }
+
+    /// Ask the agents' command lines who is signed in, unless they were asked a moment ago.
+    func lookAtAgents(after age: Double = 600) {
+        guard !quiet else { return }
+        keeper.run("agents") { [weak self] in if !Connections.lookAtAgents(after: age).obj.isEmpty { self?.refresh() } }
+    }
+
+    /// Prove a connection, or all in use (""), by using it. It can take half a minute, and the window goes on meanwhile.
+    func check(_ id: String = "", _ action: String = "check") {
+        let key = "check-\(id)"
+        guard busy.insert(key).inserted else { return }
+        keeper.run { [weak self] in
+            let r: JSON
+            do {
+                let a = try Connections.act(action, id)
+                r = ["ok": .bool(a.ok), "message": J(([a.head] + (id.isEmpty ? [] : a.rows)).joined(separator: ". "))]
+            } catch { r = ["ok": false, "message": J("\(error)")] }
+            DispatchQueue.main.async { self?.say(r) }
+            self?.refresh(shown: { _ = self?.busy.remove(key) })
+        }
+    }
+
+    /// Show what installing or signing in to an agent's command line will do. Finding npm takes a moment.
+    func setUp(_ provider: String, install: Bool) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let plan = ProviderSetupPlan(provider, install: install)
+            DispatchQueue.main.async { self?.providerSetup = plan }
+        }
     }
 
     /// Problems the diagnostics triage finds now (the sidebar badge on Diagnostics): every 5 minutes and whenever that page refreshes.

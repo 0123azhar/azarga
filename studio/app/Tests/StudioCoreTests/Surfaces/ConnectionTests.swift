@@ -125,6 +125,8 @@ final class ConnectionTests: Base {
         XCTAssertTrue(Connections.setActive("codex", true, studio: me, home: home).hasPrefix("OK"))
         XCTAssertTrue(ConnectionCheck.run("codex", studio: me, home: home)["say"].s.contains("blocked by requirements"))
         XCTAssertFalse(ConnectionCheck.run("nothing", studio: me, home: home)["ok"].truthy)
+        XCTAssertTrue(ConnectionCheck.refusal("Error: No MCP server named 'game-studio' found.", "Codex", "CODEX_HOME")!.contains("CODEX_HOME"))
+        XCTAssertEqual(ConnectionCheck.refusal("\n  blocked by your organisation\nmore", "Codex", "CODEX_HOME"), "blocked by your organisation")
     }
 
     /// The studio's own check is no app, and it must not wake Xcode.

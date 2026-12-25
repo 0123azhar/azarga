@@ -46,10 +46,17 @@ struct Harness {
     ]
     static func named(_ id: String) -> Harness? { all.first { $0.id == id } }
 
+    /// Its app on this Mac, for its icon.
+    static func app(_ h: Harness, _ home: String) -> String? { h.apps.flatMap { [Files.join("/Applications", $0), Files.join(home, "Applications", $0)] }.first(where: Files.isDir) }
+    /// Files in which an organisation says which servers an app may start. Whoever has them cannot always connect the studio. Test hook.
+    static var rules: (_ id: String) -> [String] = { id in
+        ["claude-code": ["/Library/Application Support/ClaudeCode/managed-mcp.json"], "codex": ["/etc/codex/requirements.toml"],
+         "gemini": ["/Library/Application Support/GeminiCli/settings.json"]][id] ?? []
+    }
+
     /// Whether the app is on this Mac: its app, its command or its config file. Test hook.
     static var found: (Harness, _ home: String) -> Bool = { h, home in
-        h.apps.contains { Files.isDir(Files.join("/Applications", $0)) || Files.isDir(Files.join(home, "Applications", $0)) }
-            || h.commands.contains { !Config.findBin($0).isEmpty } || h.files.contains { Files.exists(Connections.expand($0, home)) }
+        app(h, home) != nil || h.commands.contains { !Config.findBin($0).isEmpty } || h.files.contains { Files.exists(Connections.expand($0, home)) }
     }
 
     /// The registry's record of it.

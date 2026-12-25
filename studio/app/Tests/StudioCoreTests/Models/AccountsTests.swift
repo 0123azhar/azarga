@@ -167,6 +167,8 @@ final class AccountsTests: Base {
         let claude = Accounts.look("claude")
         XCTAssertEqual([claude["version"].s, claude["login"].s, claude["organisation"].s], ["2.1.353", "Max plan", "Acme"])
         XCTAssertFalse(claude.dump().contains("a@b.example"))
+        Accounts.cli = { _, _ in ShResult(code: 0, out: #"{"loggedIn": true, "authMethod": "claude.ai", "orgName": "a@b.example's Organization", "subscriptionType": "pro"}"#, err: "") }
+        XCTAssertFalse(Accounts.look("claude").dump().contains("a@b.example"), "an organisation of one person has that person's address as its name")
         Accounts.cli = { _, args in args.contains("--version") ? ShResult(code: 0, out: "codex-cli 0.169.0", err: "") : ShResult(code: 0, out: "", err: "Logged in using an API key - sk-proj-***ABCDE") }
         XCTAssertEqual([Accounts.look("codex")["version"].s, Accounts.look("codex")["login"].s], ["0.169.0", "API key of the command line"])
         XCTAssertFalse(Accounts.look("codex").dump().contains("ABCDE"))

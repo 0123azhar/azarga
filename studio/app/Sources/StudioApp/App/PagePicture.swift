@@ -21,10 +21,10 @@ struct PagePicture {
         let name = place.first ?? "", tabs = DiagnosticsPage.Tab.allCases.map(\.rawValue)
         guard Page.ids.contains(name) else { Self.refuse("no page \(name); there are \(Page.ids.joined(separator: ", "))") }
         let apps = name == "app" ? ((try? AppState.state()) ?? [:])["apps"].arr.map { $0["slug"].s } : []
-        guard place.count < 2 || name == "app" || (name == "diagnostics" && tabs.contains(place[1])) || (name == "specialists" && Experts.specialists.contains { $0.name == place[1] }) else { Self.refuse("no such tab; specialists has one for each specialist, diagnostics \(tabs.joined(separator: ", "))") }
+        guard place.count < 2 || ["app", "connections"].contains(name) || (name == "diagnostics" && tabs.contains(place[1])) || (name == "specialists" && Experts.specialists.contains { $0.name == place[1] }) else { Self.refuse("no such tab; specialists has one for each specialist, diagnostics \(tabs.joined(separator: ", "))") }
         guard name != "app" || place.count < 2 || apps.contains(place[1]) else { Self.refuse("no app \(place[1]); there are \(apps.joined(separator: ", "))") }
         page = Page.named(name, firstApp: place.count > 1 ? place[1] : apps.first)
-        tab = ["diagnostics", "specialists"].contains(name) && place.count > 1 ? place[1] : ""
+        tab = ["diagnostics", "specialists", "connections"].contains(name) && place.count > 1 ? place[1] : ""
         work = item.count > 1 && place.count > 1 ? Int(item[1]).map { (place[1], $0) } : nil
         self.place = whole.count > 1 ? Double(whole[1]).map { min(100, max(0, $0)) / 100 } : nil
         file = args[3]
@@ -38,7 +38,11 @@ struct PagePicture {
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
         let store = Store(quiet: true)
-        if page == .specialists { store.specialist = tab } else { store.diagnosticsTab = tab }
+        switch page {
+        case .specialists: store.specialist = tab
+        case .connections: store.connection = tab
+        default: store.diagnosticsTab = tab
+        }
         store.trackPlace = place
         if let work { store.watched[work.app] = work.id }
         let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -20_000, y: -20_000), size: size), styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)

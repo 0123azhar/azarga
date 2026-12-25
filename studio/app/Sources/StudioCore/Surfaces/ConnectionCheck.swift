@@ -25,18 +25,23 @@ public enum ConnectionCheck {
         guard NSClassFromString("XCTestCase") == nil, !bin.isEmpty else { return nil }
         if id == "codex" {
             let r = Sh.run([bin, "mcp", "get", Harness.entryName, "--json"], timeout: 20), j = JSON.parse(r.out)
-            if !r.ok { return r.text.lines.first { !$0.trimmed.isEmpty }?.trimmed.cut(200) }
+            if !r.ok { return refusal(r.text, "Codex", "CODEX_HOME") }
             return j?["enabled"] == false ? "Codex does not start it: " + firstNonEmpty(j?["disabled_reason"].s ?? "", "it is switched off there") : nil
         }
         guard id == "claude-code" else { return nil }
         let r = Sh.run([bin, "mcp", "get", Harness.entryName], cwd: NSHomeDirectory(), timeout: 30)
-        return r.ok ? nil : r.text.lines.first { !$0.trimmed.isEmpty }?.trimmed.cut(200)
+        return r.ok ? nil : refusal(r.text, "Claude Code", "CLAUDE_CONFIG_DIR")
+    }
+    /// The app's words, or what they mean when it does not see the entry that is in its usual file.
+    static func refusal(_ text: String, _ name: String, _ folder: String) -> String? {
+        if Rx("no mcp server named", ci: true).test(text) { return "\(name) does not see the entry: it seems to keep its settings in another folder (\(folder)). Choose Configure and give the file there." }
+        return text.lines.first { !$0.trimmed.isEmpty }?.trimmed.cut(200)
     }
 
     /// The last answer for each connection.
     public static func last() -> JSON { (try? DB.kvGet(key)) ?? [:] }
 
-    static func keep(_ id: String, _ answer: JSON) { try? DB.kvChange(key) { $0[id] = answer } }
+    private static func keep(_ answers: [String: JSON]) { try? DB.kvChange(key) { for (id, a) in answers { $0[id] = a } } }
 
     /// What an answer was given for: with another command or address it no longer counts.
     static func mark(_ c: JSON, _ launch: Connections.Entry?) -> String {
@@ -46,7 +51,14 @@ public enum ConnectionCheck {
     /// Checks one connection and keeps the answer: ok, say, at, ms, tools (how many), names. It can take half a minute, so never call it from a view.
     @discardableResult
     public static func run(_ id: String, studio: String = Config.studioBin(), home: String = NSHomeDirectory()) -> JSON {
-        guard let c = Connections.get(id) else { return ["ok": false, "say": J("no connection \(id)")] }
+        guard Connections.get(id) != nil else { return ["ok": false, "say": J("no connection \(id)")] }
+        let r = answer(id, studio, home)
+        keep([id: r])
+        return r
+    }
+
+    private static func answer(_ id: String, _ studio: String, _ home: String) -> JSON {
+        guard let c = Connections.get(id) else { return .null }
         let entry = c["kind"].s == "client" ? Connections.launch(c, home: home) : nil, began = now()
         var out: JSON = ["at": .double(began), "mark": J(mark(c, entry))]
         do {
@@ -58,7 +70,6 @@ public enum ConnectionCheck {
             out["say"] = J("answers with \(names.count) tool\(names.count == 1 ? "" : "s")")
         } catch { out["ok"] = false; out["say"] = J("\(error)".cut(300)) }
         out["ms"] = J(Int((now() - began) * 1000))
-        keep(id, out)
         return out
     }
 
@@ -92,9 +103,10 @@ public enum ConnectionCheck {
         var out: [String: JSON] = [:]
         let lock = NSLock()
         DispatchQueue.concurrentPerform(iterations: want.count) { i in
-            let r = run(want[i])
+            let r = answer(want[i], Config.studioBin(), NSHomeDirectory())
             lock.withLock { out[want[i]] = r }
         }
+        keep(out)
         return out
     }
 }

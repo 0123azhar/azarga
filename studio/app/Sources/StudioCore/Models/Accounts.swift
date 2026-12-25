@@ -230,7 +230,7 @@ public enum Accounts {
             let j = JSON.parse(cli(bin, ["auth", "status", "--json"]).out) ?? [:], clouds = ["bedrock": "Amazon Bedrock", "vertex": "Google Cloud", "foundry": "Microsoft Foundry"]
             ok = j["loggedIn"].truthy
             login = clouds[j["apiProvider"].s] ?? (!j["subscriptionType"].s.isEmpty ? "\(j["subscriptionType"].s.capitalized) plan" : j["authMethod"].s == "claude.ai" ? "Claude plan" : "API key of the command line")
-            out["organisation"] = j["orgName"]
+            if !j["orgName"].s.contains("@") { out["organisation"] = j["orgName"] }     // an organisation of one person is named after the address
         case "codex":
             let r = cli(bin, ["login", "status"])
             ok = r.ok && Rx("logged in", ci: true).test(r.text) && !Rx("not logged in", ci: true).test(r.text)

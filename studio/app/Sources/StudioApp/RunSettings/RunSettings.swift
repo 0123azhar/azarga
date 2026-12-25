@@ -38,7 +38,6 @@ struct RunSettings: View {
     @Binding var page: Page
     @Binding var scope: Scope                                    // of the Specialists page
     let place: Scope
-    @State private var manageProviders = false
     var body: some View {
         let m = store.state["models"], providers = m["providers"].arr, r = store.crew
         VStack(alignment: .leading, spacing: 0) {
@@ -73,7 +72,7 @@ struct RunSettings: View {
                                 }
                             }
                         }
-                        Button { manageProviders = true } label: { Label("Manage providers", systemImage: "cpu") }.buttonStyle(Pill())
+                        Button { page = .connections } label: { Label("Agents and accounts", systemImage: "point.3.connected.trianglepath.dotted") }.buttonStyle(Pill())
                     }.padding(.top, 8)
                 }.font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
                 DisclosureGroup("Local learning") { LocalLearningPanel().padding(.top, 8) }.font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
@@ -85,7 +84,6 @@ struct RunSettings: View {
             .controlSize(.small)
         }
         }
-        .sheet(isPresented: $manageProviders) { ProviderManager().environmentObject(store) }
     }
     private var about: String {
         let app = store.state["apps"].arr.first { $0["slug"].s == place.app }?["name"].s ?? place.app, os = osNames[place.os] ?? place.os

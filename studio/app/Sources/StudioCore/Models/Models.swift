@@ -170,6 +170,17 @@ public enum Models {
         try DB.audit("models.tier", ["provider": J(provider), "tier": J(tier), "model": J(model)])
     }
 
+    /// The models that can be chosen for a provider: those in its list, and those that its API key may use.
+    static func choices(_ provider: String) -> [String] {
+        let list = Config.get("providers.\(provider).model_list").strings
+        return list + (Accounts.mode(provider) == .key ? Accounts.info(provider)["models"].strings.filter { !list.contains($0) } : [])
+    }
+    /// Sets the model of a tier; one that the API key may use joins the provider's list.
+    public static func choose(_ provider: String, _ tier: String, _ model: String) throws {
+        if Accounts.mode(provider) == .key, Accounts.info(provider)["models"].strings.contains(model), !Config.get("providers.\(provider).model_list").strings.contains(model) { try add(provider, model) }
+        try setTier(provider, tier, model)
+    }
+
     public static func setTierEffort(_ tier: String, _ effort: String) throws {
         try check(tier: tier)
         try check(effort: effort)
@@ -224,6 +235,8 @@ public enum Models {
     @discardableResult public static func onboard(_ provider: String) throws -> JSON {
         guard Providers.catalog.contains(provider) || Config.get("providers").obj[provider] != nil else { throw StudioError.value("unknown provider \(provider)") }
         if provider == "gemini", Config.get("providers.gemini.models").isNull {
+            let account = Accounts.info("gemini")                       // its API key may be there already, and pays then
+            defer { if !account.isNull { try? Config.set("providers.gemini.account", account) } }
             try Config.set("providers.gemini", ["enabled": false, "adapter": "gemini", "bin": "", "pool": "gemini_local", "billing": "subscription",
                 "models": ["cheap": "gemini-3.1-flash-lite", "standard": "gemini-3.5-flash", "deep": "auto"],
                 "model_list": ["gemini-3.1-flash-lite", "gemini-3.5-flash", "auto"], "efforts": ["low", "medium", "high"]])

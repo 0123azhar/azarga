@@ -54,7 +54,7 @@ public struct Component: Sendable, Identifiable, Equatable {
 }
 
 public enum Components {
-    public static let pages = ["home", "app", "agent", "specialists", "restore", "chat", "remote", "knowledge", "usage", "diagnostics", "security",
+    public static let pages = ["home", "connections", "app", "agent", "specialists", "restore", "chat", "remote", "knowledge", "usage", "diagnostics", "security",
                                "guide", "settings"]
 
     public static let all: [Component] = [
@@ -81,7 +81,7 @@ public enum Components {
         .init("roles", "Agent roles and tools", .studio, "MCPServer.swift", impl: "MCPServer roles and catalogue",
               "Which tools each specialist role may call.", uses: ["mcp_server", "files", "terminal", "web", "rag"], pages: ["specialists"]),
         .init("providers", "Providers, models and quota", .studio, "Providers.swift, Models.swift, Quota.swift", impl: "StudioBackendHost",
-              "Provider setup, sign-in, models, effort and subscription quota.", uses: ["backends", "tracer"], pages: ["settings", "usage"]),
+              "Provider setup, sign-in, models, effort and subscription quota.", uses: ["backends", "tracer"], pages: ["connections", "settings", "usage"]),
         .init("adaptive", "Adaptive routing", .studio, "Adaptive.swift", impl: "Adaptive", "Learns which model tier each kind of step needs.",
               uses: ["tracer", "lessons"], pages: ["usage", "settings"], toggle: .setting("adaptive.enabled"),
               off: "Model tiers stay at their configured defaults."),
@@ -93,7 +93,7 @@ public enum Components {
         .init("owner_tools", "Owner tools", .studio, "OwnerMCP.swift", impl: "OwnerMCP catalogue",
               "The owner tools Claude Code, Codex, ChatGPT and the Studio agent call.", uses: ["mcp_server", "bridges"], pages: ["agent", "remote"]),
         .init("bridges", "GitHub, Xcode and VS Code bridges", .studio, "GitHubMCP.swift, XcodeMCP.swift, VSCodeMCP.swift", impl: "MCP bridges",
-              "Forwards github_*, xcode_* and vscode_* owner tools to their servers.", uses: ["mcp_client", "git", "xcode", "vscode"], pages: ["home"]),
+              "Forwards github_*, xcode_* and vscode_* owner tools to their servers.", uses: ["mcp_client", "git", "xcode", "vscode"], pages: ["connections"]),
         .init("remote", "Remote access", .studio, "Remote.swift", impl: "OAuth pairing and routes",
               "The /mcp, /a2a and /api endpoints for ChatGPT, phones and other agents.", uses: ["http", "owner_tools", "a2a", "cloudflared"],
               pages: ["remote"]),
@@ -155,7 +155,7 @@ public enum Components {
         .init("mcp_server", "MCP tool server", .swilchain, "SwilChainMCP", impl: "MCPToolServer",
               "Serves studio tools to agents and owner clients over MCP.", uses: ["core", "http"], pages: ["specialists", "remote"]),
         .init("mcp_client", "MCP client", .swilchain, "SwilChainMCP", impl: "MCPClient (stdio)", "Talks to other MCP servers for the bridges.",
-              uses: ["core"], pages: ["home"]),
+              uses: ["core"], pages: ["connections"]),
         .init("http", "HTTP server", .swilchain, "SwilChainHTTP", impl: "HTTPServer, HTTPListener", "The local web server behind remote access.",
               uses: ["core"], pages: ["remote"]),
         .init("a2a", "Agent-to-agent (A2A)", .swilchain, "SwilChainA2A", impl: "A2AServer", swap: "A2ATaskStore",
@@ -171,7 +171,7 @@ public enum Components {
               pages: ["knowledge"]),
         .init("xcode", "Xcode", .external, "xcodebuild, simctl, devicectl", impl: "Xcode", "Builds, simulators and devices.", pages: ["app"]),
         .init("git", "git and GitHub", .external, "git, gh", impl: "git", "Version control, restore points and repo hosting.", pages: ["restore", "home"]),
-        .init("vscode", "VS Code", .external, "VS Code extension", impl: "game-studio extension", "Editor bridge for vscode_* tools.", pages: ["home"]),
+        .init("vscode", "VS Code", .external, "VS Code extension", impl: "game-studio extension", "Editor bridge for vscode_* tools.", pages: ["connections"]),
         .init("cloudflared", "Cloudflare tunnel", .external, "cloudflared", impl: "cloudflared", "Gives remote access a public HTTPS address.",
               pages: ["remote"]),
     ]

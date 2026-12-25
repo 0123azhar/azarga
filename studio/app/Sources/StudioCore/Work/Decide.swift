@@ -520,7 +520,7 @@ public enum AppState {
         let remote = try Remote.status()
         s["models"] = Models.state()
         s["remote"] = remote
-        s["links"] = OwnerMCP.links(remote: remote)
+        s["connections"] = Connections.board(OwnerMCP.links(remote: remote).arr)
         s["unknown_clients"] = J(Connections.unmatched())
         s["usage"] = try usage()
         s["usage_ask"] = Quota.pendingAsks()
