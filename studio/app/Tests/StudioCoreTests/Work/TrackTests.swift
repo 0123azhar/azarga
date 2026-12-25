@@ -289,7 +289,7 @@ final class TrackTests: WorkflowBase {
             try DB.x("INSERT INTO evidence(ts,project,kind,check_name,target,device,result,summary) VALUES(?,'tide',?,?,?,'Sample',?,?)", now(), kind, check, target, result, summary)
         }
         try ran("mac", "test", "macOS", "fail", "95 passed, 2 failed, 0 skipped; TideTests.testTheClockRings()")
-        try ran("real-device", "build", "iPhone", "fail", "build failed | /Users/someone/work/Tide.xcodeproj: error: the device is not registered")
+        try ran("real-device", "build", "iPhone", "fail", "build failed | /Volumes/Work/apps/Tide.xcodeproj: error: the device is not registered")
         let p = try DB.project("tide")!, rows = try AppState.platforms(p), ios = rows.first { $0["family"].s == "ios" }!["steps"].arr
         XCTAssertEqual(ios.map { $0["short"].s }, ["Tests", "Compile", "Build for iPhone", "Run on iPhone"])
         XCTAssertEqual([ios[0]["passed"], ios[0]["failed"]], [95, 2])
