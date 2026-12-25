@@ -66,6 +66,28 @@ final class RosterTests: Base {
         XCTAssertNotEqual(try member("qa_debug", app: "demo")["next"]["provider"].s, builder)
     }
 
+    /// The builder's provider has no room, and the reviewer's has: only that one may review, and it avoids nobody without a name.
+    func testAReviewerWithoutAnAuthorAvoidsNobody() throws {
+        try project()
+        try fresh("claude_sub", 10); try Quota.markThrottled("codex", now() + 600, "test")
+        try Config.set("failover.enabled", false)
+        try Models.setSpecialist("apple_engineering", provider: "codex", model: nil, effort: nil)
+        let build = try member("apple_engineering", app: "demo")["next"], review = try member("qa_debug", app: "demo")["next"]
+        XCTAssertEqual([build["provider"].s, build["then"]["provider"].s], ["", "codex"])
+        XCTAssertFalse(build["failover"].truthy, "it waits, nobody stands in")
+        XCTAssertEqual(review["provider"].s, "claude")
+        XCTAssertTrue(review["why"].s.contains("independent of codex;") || review["why"].s.hasSuffix("independent of codex"), "the one that will build it: \(review["why"].s)")
+    }
+
+    func testAStandInIsNamedAsOne() throws {
+        try project()
+        try fresh("claude_sub", 10); try Quota.markThrottled("codex", now() + 600, "test")
+        try Models.setSpecialist("apple_engineering", provider: "codex", model: nil, effort: nil)
+        let next = try member("apple_engineering", app: "demo")["next"]
+        XCTAssertEqual(next["provider"].s, "claude")
+        XCTAssertTrue(next["failover"].truthy)
+    }
+
     func testAChoiceNamesWhereItWasMade() throws {
         try project()
         try fresh("claude_sub", 10); try fresh("codex_sub", 10)

@@ -30,7 +30,7 @@ public enum Roster {
         let roles = MCPServer.assignmentState()["roles"].arr
 
         let builder = try Experts.pickSpecialist("build", place["kind"].s, place["platforms"].strings).0
-        let author = try next(builder, place, os: os, avoid: nil)["provider"].str
+        let build = try next(builder, place, os: os, avoid: nil), author = [build["provider"].s, build["then"]["provider"].s].first { !$0.isEmpty }
         let order = { (s: Specialist) in steps.firstIndex { s.handles.contains($0.1) } ?? steps.count }
         return try Experts.specialists.enumerated().sorted { (order($0.element), $0.offset) < (order($1.element), $1.offset) }.map { _, s in
             let record = routes.filter { $0["specialist"].s == s.name }.map { r -> JSON in
@@ -74,7 +74,7 @@ public enum Roster {
             return ["provider": J(p), "why": J(why), "until": why == g.states[p]["reason"].s ? g.states[p]["until"] : .null]
         }
         let back = g.provider != nil ? nil : skipped.filter { $0["until"].dbl > 0 }.min { $0["until"].dbl < $1["until"].dbl }, later = back?["provider"].s ?? ""
-        return ["step": J(node), "provider": J(g.provider ?? ""), "model": J(g.model), "tier": J(g.tier), "effort": J(g.effort), "source": J(g.chosen.source), "failover": .bool(g.pinnedDown),
+        return ["step": J(node), "provider": J(g.provider ?? ""), "model": J(g.model), "tier": J(g.tier), "effort": J(g.effort), "source": J(g.chosen.source), "failover": .bool(g.provider != nil && g.pinnedDown),
                 "why": J(g.reason), "avoid": J(avoid), "candidates": .array(candidates), "skipped": .array(skipped),
                 "until": back?["until"] ?? .null,
                 "then": back == nil ? .null : ["provider": J(later), "model": J(Models.model(later, g.tier, g.chosen)), "effort": J(Models.effort(later, g.tier, g.chosen).0)]]

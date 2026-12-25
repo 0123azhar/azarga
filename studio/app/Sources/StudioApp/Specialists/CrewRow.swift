@@ -84,6 +84,10 @@ struct CrewRow: View {
                     Text(x["why"].s + (x["until"].dbl > now() ? ", until \(Crew.when(x["until"]))" : "")).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                 }.font(.callout)
             }
+            if ["engineer", "qa"].contains(s["role"].s) {
+                Text(s["role"].s == "qa" ? "A first review. A fault that was reported before gets a stronger model." : "A first try. A repair that fails, or a fault that was reported before, gets a stronger model.")
+                    .font(.caption).foregroundStyle(Theme.muted)
+            }
             HStack(spacing: 8) {
                 let mine = pin, provider = mine["provider"].s, list = provider.isEmpty ? m["providers"].arr.flatMap { $0["models"].strings } : info(provider)["models"].strings
                 Text("Choose").foregroundStyle(Theme.muted)
@@ -126,9 +130,7 @@ struct CrewRow: View {
                 }
             }
             if !s["verdict"].s.isEmpty { Text(s["verdict"].s).font(.callout).foregroundStyle(Theme.text) }
-            if s["role"].s == "engineer", rows.count > 1 {
-                Text("A repair that fails goes to a stronger model next, so stronger models get the harder work.").font(.caption).foregroundStyle(Theme.muted)
-            }
+            if s["role"].s == "engineer", rows.count > 1 { Text("Stronger models get the harder work, so compare with care.").font(.caption).foregroundStyle(Theme.muted) }
         }
     }
 
