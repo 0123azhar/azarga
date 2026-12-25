@@ -34,8 +34,8 @@ public enum Providers {
     /// Run a CLI, feed lines to onLine, enforce the timeout and honour cancellation. Returns (code, why, stderr tail).
     static func stream(_ args: [String], stdin: String, cwd: String, timeoutS: Double, workId: Int?,
                        onLine: (String) throws -> Void) throws -> (code: Int32, why: String, err: String) {
-        let paid = try Accounts.prepare(Accounts.running, args, childEnv())
-        return try CLIStream.run(paid.args, stdin: stdin, cwd: cwd, timeoutS: timeoutS, env: paid.env,
+        let secrets = try Connections.environment(args), paid = try Accounts.prepare(Accounts.running, args, childEnv())
+        return try CLIStream.run(paid.args, stdin: stdin, cwd: cwd, timeoutS: timeoutS, env: paid.env.merging(secrets) { mine, _ in mine },
                           activity: workId.map { w in { Activity.append(w, $0) } }, isCancelled: { try cancelled(workId) }, onLine: onLine)
     }
 

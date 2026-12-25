@@ -6,12 +6,12 @@ import Foundation
 public enum ConnectionCheck {
     /// What the check calls itself. The studio's own server takes it for no app and leaves Xcode and GitHub asleep.
     static let client = "game-studio-check", key = "connection_checks"
-    struct Launch { var command = "", args: [String] = [], env: [String: String] = [:], url = "" }
+    struct Launch { var command = "", args: [String] = [], env: [String: String] = [:], url = "", headers: [String: String] = [:] }
 
     /// Test hook: starts a server, or calls its URL, and returns the names of its tools.
     static var ask: (_ name: String, Launch) throws -> [String] = { name, l in
         if let url = URL(string: l.url), !l.url.isEmpty {
-            let c = MCPClient(name, client: client, url: url)
+            let headers = l.headers, c = MCPClient(name, client: client, url: url, headers: { headers })
             return try Blocking.wait { try await c.tools() }.map { $0["name"].s }
         }
         let server = StdioMCP(name, client: client) { (l.command, l.args, l.env) }
@@ -45,7 +45,7 @@ public enum ConnectionCheck {
 
     /// What an answer was given for: with another command or address it no longer counts.
     static func mark(_ c: JSON, _ launch: Connections.Entry?) -> String {
-        sha256Hex(launch.map { ([$0.command] + $0.args).joined(separator: "\n") } ?? Connections.target(c)).cut(12)
+        sha256Hex(launch.map { ([$0.command] + $0.args).joined(separator: "\n") } ?? Connections.target(c) + (c["secrets"].isNull ? "" : "\n\(c["secrets"].dump()) \(c["secrets_at"].dbl)")).cut(12)
     }
 
     /// Checks one connection and keeps the answer: ok, say, at, ms, tools (how many), names. It can take half a minute, so never call it from a view.
@@ -90,9 +90,14 @@ public enum ConnectionCheck {
             guard !r["windows"].arr.isEmpty else { throw StudioError.value(r["installed"].s.isEmpty ? r["head"].s : "no VS Code window is open") }
             return VSCodeBridge.tools(role: "owner", project: nil).map(\.name)
         default:
-            if !c["url"].s.isEmpty { return try ask(name, Launch(url: c["url"].s)) }
+            let secrets = try Connections.values(c)
+            // A server may repeat in its error what it was sent, and the answer is kept.
+            func asked(_ l: Launch) throws -> [String] {
+                do { return try ask(name, l) } catch { throw StudioError.value(secrets.values.reduce("\(error)") { $0.replacingOccurrences(of: $1, with: "•••") }) }
+            }
+            if !c["url"].s.isEmpty { return try asked(Launch(url: c["url"].s, headers: secrets)) }
             guard let exe = Sh.which(c["command"].s) else { throw StudioError.value("\(c["command"].s) was not found on this Mac") }
-            return try ask(name, Launch(command: exe, args: c["args"].strings, env: c["env"].obj.mapValues(\.s)))
+            return try asked(Launch(command: exe, args: c["args"].strings, env: c["env"].obj.mapValues(\.s).merging(secrets) { $1 }))
         }
     }
 
