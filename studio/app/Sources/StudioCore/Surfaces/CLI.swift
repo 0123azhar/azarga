@@ -570,7 +570,7 @@ public enum CLI {
             try MCPServer(role: role, project: proj, workId: try a.int("work"), actor: env("STUDIO_ACTOR") ?? "agent:\(role)").serve()
             o.head = ""                                          // stdout belongs to the protocol: print nothing
         },
-        Command(name: "connect", usage: "[claude-desktop|claude-code|codex|xcode|vscode|all] [--remove]",
+        Command(name: "connect", usage: "[claude-desktop|claude-code|codex|xcode|vscode|gemini|cursor|copilot|opencode|…|all] [--remove]",
                 help: "attach the studio to Claude, Codex, Xcode and VS Code chats (owner MCP tools; release approvals stay with you on the Mac)", pos: 0...1) { a, o in
             let exe = env("STUDIO_BIN") ?? ((try? FileManager.default.destinationOfSymbolicLink(atPath: "/opt/homebrew/bin/studio")).map { _ in "/opt/homebrew/bin/studio" }
                 ?? CommandLine.arguments[0])
