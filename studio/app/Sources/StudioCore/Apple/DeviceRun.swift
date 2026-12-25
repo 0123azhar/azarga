@@ -53,7 +53,7 @@ public enum DeviceRun {
     /// Record one hardware run as evidence: the run, each probe, and a crash. Returns its verdict.
     static func record(_ p: JSON, _ wid: Int, device: String, target: String, alive: Bool, seconds: Double, console: String,
                        probes: [JSON], crash: JSON?, log: String, os: String = "", sdk: String = "", prior: [Int] = []) throws -> JSON {
-        let slug = p["slug"].s, failed = probes.filter { !$0["pass"].truthy }
+        let probes = Proof.own(probes, wid), slug = p["slug"].s, failed = probes.filter { !$0["pass"].truthy }
         let up = alive && crash == nil
         let summary = up ? "ran \(Int(seconds))s on \(device) without a crash; \(probes.count) probe(s), \(failed.count) failed"
             : crash != nil ? "crashed on \(device): \(crash!["signature"].s.cut(240))"

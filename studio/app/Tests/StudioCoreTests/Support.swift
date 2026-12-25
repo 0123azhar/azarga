@@ -216,6 +216,11 @@ class WorkflowBase: GitEnvBase {
         return out
     }
 
+    /// The id under which the next work item's probe reports `id`: a simulated device run is queued before the item is.
+    func ofNextItem(_ id: String) throws -> JSON {
+        J("W\((try DB.one("SELECT COALESCE(MAX(id), 0) + 1 n FROM work")?["n"].int ?? 1)).\(id)")
+    }
+
     func assertBlocked(_ w: Int, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertThrowsError(try Workflow.run(w), file: file, line: line) { e in
             guard case StudioError.blocked = e else { return XCTFail("\(e)", file: file, line: line) }

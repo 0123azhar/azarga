@@ -460,7 +460,7 @@ final class WorkflowTests: WorkflowBase {
         let away = try run("Search finds nothing", ["result": "blocked", "blocker": "the tablet is locked"])
         XCTAssertTrue(away.asked.contains("the tablet is locked"), away.asked)
         for r in [starts, away] { XCTAssertEqual(r.keys.filter { $0.hasPrefix("debug") || $0.hasPrefix("audit") }, [], "no model step") }
-        let shown = try run("Menu closes too early", ["result": "pass", "probes": [["id": "AC1", "pass": true, "detail": "one device found"]]])
+        let shown = try run("Menu closes too early", ["result": "pass", "probes": [["id": try ofNextItem("AC1"), "pass": true, "detail": "one device found"]]])
         XCTAssertEqual(shown.state["verification"]["status"].s, "passed", shown.state.dump())
         XCTAssertTrue(shown.keys.contains { $0.hasPrefix("audit") }, "a probe is the agent's own proof: another one looks at it")
     }

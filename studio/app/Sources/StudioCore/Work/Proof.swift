@@ -271,8 +271,9 @@ public enum Proof {
         guard !ids.isEmpty else { return "" }
         return "RUNTIME PROOF: \(ids.joined(separator: ", "))\(ids.contains(reportedId) ? " (AC0 = the reported behavior)" : "") must be proven on real "
             + "hardware; after QA the studio runs the app on a device. Where the app itself can observe the outcome, call "
-            + "StudioProbe.check(\"<id>\", passed, \"what was observed\") at that point (App/StudioProbe.swift; inert unless the studio's run sets "
-            + "STUDIO_PROBE=1). Report only what the code observed; what only a person can perceive (sound, vibration, lock-screen UI) goes to the owner.\n\n"
+            + "StudioProbe.check(\"\(mark(w["id"].int))\(ids[0])\", passed, \"what was observed\") at that point (App/StudioProbe.swift; inert unless the "
+            + "studio's run sets STUDIO_PROBE=1). \(mark(w["id"].int)) names this work item: a probe without it is from an earlier one, whose AC1 was "
+            + "something else, and proves nothing here. Report only what the code observed; what only a person can perceive (sound, vibration, lock-screen UI) goes to the owner.\n\n"
             + (rows.contains { $0["capture"].truthy } ? "MICROPHONE AND CAMERA: a test that hands the app a finished file shows nothing "
                 + "of them, and the Simulator uses the Mac's. On an iPhone they can give silence or no picture without an error although permission is "
                 + "granted (a call, another app, iPhone Mirroring). The app has to notice: check record(), read averagePower while it records, keep no "
@@ -286,6 +287,20 @@ public enum Proof {
         guard !wd.isEmpty, !proj.isEmpty, Files.exists(Files.join(wd, "App")), !Files.exists(file),
               (Files.read(Files.join(wd, proj, "project.pbxproj")) ?? "").contains("PBXFileSystemSynchronizedRootGroup") else { return }
         try? Files.write(file, probeSource)
+    }
+
+    /// What a probe's id begins with: every item counts its criteria from AC1, and the probes of earlier items stay in the app.
+    static func mark(_ work: Int) -> String { "W\(work)." }
+
+    /// The probes of a run as this item's criteria name them. Those of other items keep a name that is no criterion: what they saw is
+    /// recorded, and repaired when it failed, but it proves nothing here.
+    static func own(_ probes: [JSON], _ work: Int) -> [JSON] {
+        probes.map { probe in
+            var out = probe
+            let id = probe["id"].s
+            out["id"] = J(id.hasPrefix(mark(work)) ? String(id.dropFirst(mark(work).count)) : id.hasPrefix("W") ? id : "unnumbered \(id)")
+            return out
+        }
     }
 
     /// Probe lines from console output or the app's probe file for one run: [{id, pass, detail}], newest result per id.
@@ -344,8 +359,8 @@ public enum Proof {
     import Foundation
 
     /// Runtime proof for the studio. Its device runs launch the app with STUDIO_PROBE=1; each `check` then prints one line,
-    /// `STUDIO_PROBE {"detail":"…","id":"AC2","pass":true,…}`, and appends it to Library/Caches/studio-probe.jsonl. The studio
-    /// records each line as evidence for that acceptance criterion on that hardware. Without STUDIO_PROBE it does nothing.
+    /// `STUDIO_PROBE {"detail":"…","id":"W12.AC2","pass":true,…}`, and appends it to Library/Caches/studio-probe.jsonl. The studio
+    /// records each line as evidence for that acceptance criterion of that work item on that hardware. Without STUDIO_PROBE it does nothing.
     /// Report only what the app itself observed (an authorization status, a scheduled request, a delivered callback, a measured
     /// frame time); never pass a check the code did not see happen.
     enum StudioProbe {

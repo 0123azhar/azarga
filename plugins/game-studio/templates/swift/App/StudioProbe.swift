@@ -1,8 +1,8 @@
 import Foundation
 
 /// Runtime proof for the studio. Its device runs launch the app with STUDIO_PROBE=1; each `check` then prints one line,
-/// `STUDIO_PROBE {"detail":"…","id":"AC2","pass":true,…}`, and appends it to Library/Caches/studio-probe.jsonl. The studio
-/// records each line as evidence for that acceptance criterion on that hardware. Without STUDIO_PROBE it does nothing.
+/// `STUDIO_PROBE {"detail":"…","id":"W12.AC2","pass":true,…}`, and appends it to Library/Caches/studio-probe.jsonl. The studio
+/// records each line as evidence for that acceptance criterion of that work item on that hardware. Without STUDIO_PROBE it does nothing.
 /// Report only what the app itself observed (an authorization status, a scheduled request, a delivered callback, a measured
 /// frame time); never pass a check the code did not see happen.
 enum StudioProbe {

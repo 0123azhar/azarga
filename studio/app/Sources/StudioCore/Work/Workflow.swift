@@ -734,7 +734,7 @@ public enum Workflow {
             "Audit the proof below for commit \(candidate.cut(10)). For each criterion id decide whether its recorded evidence actually "
             + "demonstrates the criterion, not merely that code ran: a probe that checks something weaker than the criterion (a request was "
             + "scheduled, but the criterion says it rings), a test that does not exercise it, or evidence from another device class does not prove "
-            + "it. Read only the code the evidence names (file_search for StudioProbe.check(\"<id>\" or the test name; at most ~150 lines each); do "
+            + "it. Read only the code the evidence names (file_search for StudioProbe.check(\"\(Proof.mark(wid))<id>\" or the test name; at most ~150 lines each); do "
             + "not build, run tests or change files. Owner-confirmed criteria are proven. Return one item per criterion id.\n\nPROOF LEDGER:\n"
             + Proof.lines(ledger).joined(separator: "\n"),
             Schemas.proofAudit, risk: Verification.risk(wid, kind: w["kind"].s), avoidProvider: s["build"]["provider"].str,

@@ -195,7 +195,7 @@ let found = Apple.errorsOf(log), ends = ["cannot find 'x' in scope", "Fatal erro
     }
 
     func testPassingProbeOnHardwareProvesTheCriterionWithoutTheOwner() throws {
-        try DB.kvSet("sim_device_run", [["result": "pass", "probes": [["id": "AC1", "pass": true, "detail": "preview frames at 30 fps"]]]])
+        try DB.kvSet("sim_device_run", [["result": "pass", "probes": [["id": try ofNextItem("AC1"), "pass": true, "detail": "preview frames at 30 fps"]]]])
         let w = try Projects.enqueue(slug, "feature", "Camera preview", payload: camera)
         let out = try Workflow.run(w)
         XCTAssertEqual(out["verification"]["status"].s, "passed", out.dump())
@@ -208,11 +208,31 @@ let found = Apple.errorsOf(log), ends = ["cannot find 'x' in scope", "Fatal erro
         XCTAssertTrue(lines.contains("AC1 proven") && lines.contains("real-device: probe"), lines)
     }
 
+    /// Pilot app #35: "AC1: a recorded note can be played" was proven by a probe that an item of the day before had left in the app under its own
+    /// "AC1": "Main screen shows No alarm is on".
+    func testAProbeOfAnEarlierItemProvesNothing() throws {
+        try Config.set("proof.audit", "off")
+        try DB.kvSet("sim_device_run", [["result": "pass", "probes": [["id": "AC1", "pass": true, "detail": "the main screen is empty"],
+                                                                      ["id": "W7000.AC1", "pass": true, "detail": "the list is sorted"]]]])
+        let w = try Projects.enqueue(slug, "feature", "Camera preview", payload: camera)
+        assertBlocked(w)
+        let l = try Proof.report(w)
+        XCTAssertEqual(l["items"][0]["missing"].strings, ["real-device"], l.dump())
+        XCTAssertEqual(try DB.q("SELECT check_name FROM evidence WHERE work_id=? AND kind='runtime' ORDER BY id", w).map { $0["check_name"].s }, ["unnumbered AC1", "W7000.AC1"], "what they saw is kept")
+        // Nor does it speak against this item's criterion, but what fails on hardware is still repaired.
+        let failed = try DeviceRun.record(try XCTUnwrap(DB.project(slug)), w, device: "Sample", target: "iphone (iPhone 17)", alive: true, seconds: 1, console: "",
+                                          probes: [["id": "AC1", "pass": false, "detail": "no list"], ["id": J("W\(w).AC1"), "pass": true, "detail": "frames"]], crash: nil, log: "")
+        XCTAssertEqual(failed["result"].s, "fail")
+        XCTAssertEqual(failed["probes"].arr.map { $0["id"].s }, ["unnumbered AC1", "AC1"])
+        XCTAssertEqual(DeviceRun.findings(failed).map { $0["title"].s }, ["Runtime probe unnumbered AC1 failed on Sample"])
+        XCTAssertTrue(Proof.probeHint(["id": 35], try XCTUnwrap(DB.project(slug)), camera["acceptance"].strings).contains("StudioProbe.check(\"W35.AC1\""))
+    }
+
     func testCrashOnHardwareIsDebuggedAndTheProvenFixBecomesALesson() throws {
         try Config.set("proof.audit", "off")
         try DB.kvSet("sim_device_run", [["result": "fail", "crash": "EXC_BAD_ACCESS SIGSEGV at App`CameraModel.start()",
-                                          "probes": [["id": "AC1", "pass": false, "detail": "capture session never started"]]],
-                                         ["result": "pass", "probes": [["id": "AC1", "pass": true, "detail": "frames arriving"]]]])
+                                          "probes": [["id": try ofNextItem("AC1"), "pass": false, "detail": "capture session never started"]]],
+                                         ["result": "pass", "probes": [["id": try ofNextItem("AC1"), "pass": true, "detail": "frames arriving"]]]])
         let w = try Projects.enqueue(slug, "feature", "Camera preview", payload: camera)
         let out = try Workflow.run(w)
         XCTAssertEqual(out["verification"]["status"].s, "passed", out.dump())
@@ -343,7 +363,7 @@ let found = Apple.errorsOf(log), ends = ["cannot find 'x' in scope", "Fatal erro
         let audit: JSON = ["audit": ["verdict": "not-proven", "summary": "a frame counter is not a visible preview",
                                      "items": [["id": "AC1", "proven": false, "next": "owner-check", "reason": "only a person can see the preview"]]]]
         try DB.kvSet("sim", ["claude": ["used_pct": 10, "data": audit], "codex": ["used_pct": 30, "data": audit]])
-        try DB.kvSet("sim_device_run", [["result": "pass", "probes": [["id": "AC1", "pass": true, "detail": "frames counted"]]]])
+        try DB.kvSet("sim_device_run", [["result": "pass", "probes": [["id": try ofNextItem("AC1"), "pass": true, "detail": "frames counted"]]]])
         let w = try Projects.enqueue(slug, "feature", "Camera preview", payload: camera)
         assertBlocked(w)
         let st = try state(w)
@@ -359,7 +379,7 @@ let found = Apple.errorsOf(log), ends = ["cannot find 'x' in scope", "Fatal erro
     func testBlockedDeviceRunAsksTheOwnerAndTryAgainRunsItAgain() throws {
         try Config.set("proof.audit", "off")
         try DB.kvSet("sim_device_run", [["result": "blocked", "blocker": "Unlock the device and keep it awake, then resume."],
-                                         ["result": "pass", "probes": [["id": "AC1", "pass": true, "detail": "frames arriving"]]]])
+                                         ["result": "pass", "probes": [["id": try ofNextItem("AC1"), "pass": true, "detail": "frames arriving"]]]])
         let w = try Projects.enqueue(slug, "feature", "Camera preview", payload: camera)
         assertBlocked(w)
         XCTAssertTrue((try DB.work(w)?["next_action"].s ?? "").contains("Unlock the device"))
