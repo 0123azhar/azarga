@@ -12,7 +12,7 @@ func reveal(_ path: String) { NSWorkspace.shared.activateFileViewerSelecting([UR
 @MainActor func relaunchStudio() {
     guard AppDelegate.settleEdits() else { return }              // before the new start is ordered: it would find this one still open
     ChatBot.markRestarted()
-    _ = Sh.detach(["/bin/sh", "-c", "sleep 1; /usr/bin/open \"$HOME/Applications/Game Studio.app\""])
+    _ = Sh.detach(["/bin/sh", "-c", "sleep 1; /usr/bin/open \"$0\"", AppBundle.installed()])
     NSApp.terminate(nil)
 }
 

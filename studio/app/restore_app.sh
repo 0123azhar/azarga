@@ -1,8 +1,11 @@
 #!/bin/bash
-# Put a saved Game Studio.app (and optionally code and data) back when the app itself is broken. Usage: restore_app.sh [list | NAME|latest|previous [--code] [--data]]
+# Put a saved Azarga.app (and optionally code and data) back when the app itself is broken. Usage: restore_app.sh [list | NAME|latest|previous [--code] [--data]]
 # Needs only bash, git and macOS tools. A copy is kept at ~/.game-studio/backups/restore_app.sh by build_app.sh --install.
 set -euo pipefail
-GS_HOME="${GAME_STUDIO_HOME:-$HOME/.game-studio}"; B="$GS_HOME/backups"; DEST="$HOME/Applications/Game Studio.app"
+GS_HOME="${GAME_STUDIO_HOME:-$HOME/.game-studio}"; B="$GS_HOME/backups"
+# The app was called Game Studio until December 2026. A download can also stand in /Applications.
+DEST="$HOME/Applications/Azarga.app"; if [ ! -d "$DEST" ] && [ -d "/Applications/Azarga.app" ] && [ -w /Applications ]; then DEST="/Applications/Azarga.app"; fi
+copy() { for n in "Azarga.app" "Game Studio.app"; do if [ -d "$B/$1/$n" ]; then echo "$B/$1/$n"; return; fi; done; }      # the app in a restore point
 meta() { plutil -extract "$2" raw -o - "$B/$1/meta.json" 2>/dev/null || true; }
 # The point has a complete copy of this part (app or data). The previous app has no meta.json; its data was copied before the install went on.
 holds() {
@@ -11,7 +14,7 @@ holds() {
 }
 points() { for d in "$B"/*/; do n="$(basename "$d")"; if [ -f "$B/$n/meta.json" ]; then echo "$n"; fi; done 2>/dev/null | sort -r; }
 if [ "${1:-list}" = "list" ]; then
-  [ -d "$B/previous-app/Game Studio.app" ] && echo "previous   the app replaced by the last install$(holds previous-app data && printf ', with its data')"
+  [ -n "$(copy previous-app)" ] && echo "previous   the app replaced by the last install$(holds previous-app data && printf ', with its data')"
   for n in $(points); do echo "$n   $(meta "$n" note)$(holds "$n" app || printf ' (no app copy)')"; done
   echo "OK: restore with: $0 NAME|latest|previous [--code] [--data]"; exit 0
 fi
@@ -23,7 +26,7 @@ SRC="$B/$NAME"
 [ -n "$NAME" ] && [ -d "$SRC" ] || { echo "FAIL: no restore point '$NAME' in $B ($0 list)"; exit 1; }
 if [ "$DATA" = 1 ]; then
   holds "$NAME" data && [ -f "$SRC/studio.db" ] || { echo "FAIL: '$NAME' has no studio data; nothing was restored"; exit 1; }
-  if pgrep -x StudioApp >/dev/null; then echo "FAIL: quit Game Studio before restoring data"; exit 1; fi
+  if pgrep -x StudioApp >/dev/null; then echo "FAIL: quit Azarga before restoring data"; exit 1; fi
   # The phone service and a running drain outlive the app, and copying over a database they have open corrupts it.
   OPEN="$(/usr/sbin/lsof -t -- "$GS_HOME/studio/studio.db" 2>/dev/null | tr '\n' ' ' || true)"
   if [ -n "$OPEN" ]; then echo "FAIL: studio.db is open in process ${OPEN% }; run studio phone stop, or let the current run end, first"; exit 1; fi
@@ -37,11 +40,12 @@ if [ "$DATA" = 1 ]; then
     || { echo "FAIL: could not prepare the saved studio.db (is the disk full?); nothing was restored"; exit 1; }
 fi
 STAMP="$(date +%Y%m%d-%H%M%S)"
-if [ -d "$SRC/Game Studio.app" ] && holds "$NAME" app; then
-  mkdir -p "$HOME/Applications"
+if [ -n "$(copy "$NAME")" ] && holds "$NAME" app; then
+  mkdir -p "$(dirname "$DEST")"
   # The app being replaced is kept, so this can be undone by hand.
   if [ -d "$DEST" ]; then rm -rf "$B/replaced-app"; mkdir -p "$B/replaced-app"; mv "$DEST" "$B/replaced-app/"; fi
-  ditto "$SRC/Game Studio.app" "$DEST"
+  ditto "$(copy "$NAME")" "$DEST"
+  LINK="$HOME/Applications/Game Studio.app"; if [ -L "$LINK" ]; then ln -sfn "$DEST" "$LINK"; fi
   echo "app: restored (the one it replaced is in $B/replaced-app); quit and reopen it"
 else
   echo "app: $NAME has no app copy; nothing changed"

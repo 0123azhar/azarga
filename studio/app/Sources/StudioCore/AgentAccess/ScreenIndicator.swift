@@ -81,7 +81,7 @@ public enum ScreenIndicator {
 
         func tick() {
             guard let s = Privacy.session() else { NSApp.terminate(nil); return }
-            let who = s["who"].s.isEmpty ? "An agent" : "Game Studio (\(s["who"].s))"
+            let who = s["who"].s.isEmpty ? "An agent" : "Azarga (\(s["who"].s))"
             model.text = s["mode"].s == "desktop" ? "\(who) is viewing and controlling this screen"
                 : "\(who) is testing \(firstNonEmpty(s["project"].s, "an app")) with the mouse and keyboard"
             model.pulse.toggle()

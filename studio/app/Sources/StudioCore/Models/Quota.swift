@@ -221,9 +221,11 @@ public enum Quota {
         return snap
     }
 
-    /// Store the `rate_limit_event` a headless Claude Code run emits. Returns true when the run was throttled.
-    public static func ingestClaude(_ info: JSON?, plan: String = "pro") throws -> Bool {
+    /// Store the `rate_limit_event` a headless Claude Code run emits. It does not name the plan, so the last known name stays.
+    /// Returns true when the run was throttled.
+    public static func ingestClaude(_ info: JSON?) throws -> Bool {
         guard let info = info, info.truthy else { return false }
+        let plan = PlanUsage.status()["claude"]["plan"]["name"].s
         var wins = info["unifiedWindows"].obj
         if wins.isEmpty, let t = info["rateLimitType"].str, !t.isEmpty, !info["utilization"].isNull {
             wins = [t: ["utilization": info["utilization"], "resetsAt": info["resetsAt"], "status": info["status"]]]
@@ -245,107 +247,33 @@ public enum Quota {
         return false
     }
 
-    /// What `refresh` answered, for the owner: "Claude read from Keychain, Codex not read (fallback off)".
+    /// What `refresh` answered, for the owner: "Claude read, Codex not read (it is not installed)".
     public static func said(_ r: JSON) -> String {
-        let say = ["keychain": "read from Keychain", "fallback": "fallback", "asked": "needs your choice", "off": "not read (fallback off)", "failed": "unavailable", "skipped": "not read"]
-        return "Claude \(say[r["claude"].s] ?? "?"), Codex \(say[r["codex"].s] ?? "?")"
+        [("claude", "Claude"), ("codex", "Codex")].map { p, name in r[p].s == "read" ? "\(name) read" : "\(name) not read (\(PlanUsage.why(p)))" }.joined(separator: ", ")
     }
 
-    /// Refresh provider-reported readings. First the free direct read (`DirectUsage`: Keychain login > usage endpoint);
-    /// when it fails, the owner's `usage_fallback.<provider>`: always | never | ask (the app pops up the question).
-    /// Per provider the result is keychain | fallback | asked | off | failed | skipped.
+    /// Reads how much of each plan is used, from the agents' own command lines (`PlanUsage`). Per provider the result is read | failed | off.
     @discardableResult
     public static func refresh(force: Bool = false) throws -> JSON {
         var out: JSON = [:]
-        for p in ["claude", "codex"] {
-            let r = DirectUsage.read(p, auto: !force)
-            if r.why == nil {
-                try clearAsk(p)
-                out[p] = "keychain"
-            } else {
-                out[p] = J(try fallback(p, r.why!, force: force))
-            }
-        }
+        for p in ["claude", "codex"] { out[p] = PlanUsage.off(p) != nil ? "off" : PlanUsage.read(p, again: force).why == nil ? "read" : "failed" }
         return out
     }
 
-    /// Reading after a Codex run: direct first; the app-server only when the owner chose to always fall back.
-    static func codexAfterRun() throws -> JSON? {
-        let r = DirectUsage.read("codex", auto: true)
-        if r.why == nil { return r.snap }
-        guard try fallback("codex", r.why!, force: false) == "fallback" else { return nil }
-        return try readCodex()
-    }
-
-    public static let fallbackModes = ["ask", "always", "never"]
-    public static func fallbackMode(_ p: String) -> String {
-        let m = Config.get("usage_fallback.\(p)").s
-        return fallbackModes.contains(m) ? m : "ask"
-    }
-    static func fallbackName(_ p: String) -> String {
-        p == "claude" ? "a tiny Claude run (~1.5k tokens)" : "the local Codex app-server (no tokens)"
-    }
-
-    static func fallback(_ p: String, _ why: String, force: Bool) throws -> String {
-        switch fallbackMode(p) {
-        case "never": return "off"
-        case "always": return try runFallback(p, force: force)
-        default:
-            let snoozed = try DB.kvGet("usage_ask_snooze")[p].dbl > now()
-            if force || !snoozed {
-                try DB.kvChange("usage_ask") { $0[p] = ["why": J(why), "ts": .double(now()), "fallback": J(fallbackName(p))] }
-            }
-            return "asked"
-        }
-    }
-
-    /// Claude's fallback is a paid probe, so unforced calls stay gated by staleness and `claude_probe_min_s`.
-    static func runFallback(_ p: String, force: Bool) throws -> String {
-        if p == "codex" { return try readCodex() != nil ? "fallback" : "failed" }
-        let age = try latest("claude_sub").values.map { now() - $0["ts"].dbl }.min() ?? 1e12
-        let lastProbe = try DB.kvGet("claude_probe_ts").dbl
-        guard force || (age > Config.get("quota_stale_s").dbl && now() - lastProbe > Config.get("claude_probe_min_s").dbl) else { return "skipped" }
-        try DB.kvSet("claude_probe_ts", .double(now()))
-        return try Providers.claudeProbe() ? "fallback" : "failed"
-    }
-
-    static func clearAsk(_ p: String) throws {
-        guard try !DB.kvGet("usage_ask")[p].isNull else { return }        // read on every refresh; nothing to clear takes no write lock
-        try DB.kvChange("usage_ask") { $0 = .object($0.obj.filter { $0.key != p }) }
-    }
-
-    /// Pending fallback questions for the app popup: provider -> why, ts, fallback.
-    public static func pendingAsks() -> JSON { (try? DB.kvGet("usage_ask")) ?? [:] }
-
-    /// The owner's answer to the popup (or a setting change). choice: once | always | never | ask | later.
-    @discardableResult
-    public static func answerFallback(_ p: String, _ choice: String) throws -> JSON {
-        guard ["claude", "codex"].contains(p), ["once", "always", "never", "ask", "later"].contains(choice) else {
-            throw StudioError.value("provider must be claude or codex; choice once|always|never|ask|later")
-        }
-        if ["always", "never", "ask"].contains(choice) { try Config.set("usage_fallback.\(p)", J(choice)) }     // first: not saved, it is asked again
-        try clearAsk(p)
-        try DB.audit("quota.fallback", actor: "owner", ["provider": J(p), "choice": J(choice)])
-        if choice == "later" {
-            try DB.kvChange("usage_ask_snooze") { $0[p] = .double(now() + Config.get("usage_ask_snooze_s").dbl) }
-        }
-        guard ["once", "always"].contains(choice) else {
-            return ["ok": true, "message": J("\(p == "claude" ? "Claude" : "Codex") fallback: \(choice == "later" ? "asked again later" : choice)")]
-        }
-        let r = try runFallback(p, force: true)
-        _ = try releaseWaits()
-        return ["ok": .bool(r == "fallback"), "message": J("\(p == "claude" ? "Claude" : "Codex") usage via \(fallbackName(p)): \(r == "fallback" ? "ok" : "unavailable")")]
+    /// What Codex says after a run on the plan.
+    static func codexAfterRun() -> JSON? {
+        guard Components.isOn("plan_usage"), Accounts.mode("codex") == .plan else { return nil }
+        return PlanUsage.read("codex").snap
     }
 
     private static let autoLock = NSLock()
     private static var autoBusy = false
 
-    /// Non-blocking periodic refresh for the app poll and scheduler ticks, at most every `usage_refresh_s`;
-    /// a paid Claude fallback stays gated by `claude_probe_min_s`. Overlapping calls are dropped.
+    /// Non-blocking periodic refresh for the app poll and scheduler ticks, at most every `usage_refresh_s`. Overlapping calls are dropped.
     public static func autoRefresh() {
         autoLock.lock()
         let last = (try? DB.kvGet("usage_refresh_ts").dbl) ?? 0
-        let paused = (try? DB.kvGet("paused_all").truthy) ?? false   // master pause: no background token spend either
+        let paused = (try? DB.kvGet("paused_all").truthy) ?? false   // master pause: nothing in the background either
         guard !paused, !autoBusy, now() - last >= Config.get("usage_refresh_s").dbl else { autoLock.unlock(); return }
         autoBusy = true
         autoLock.unlock()
@@ -428,7 +356,7 @@ public enum Quota {
         return try groups.map { (name, provider, pools) in
             let st = try providerState(provider)
             return ["name": J(name), "provider": J(provider), "can_start": st["eligible"], "reason": st["reason"], "headroom": st["headroom"],
-                    "keychain": DirectUsage.status()[provider], "fallback": J(fallbackMode(provider)),
+                    "reading": J(PlanUsage.how(provider)),
                     "rows": .array((Accounts.mode(provider) == .key ? [Accounts.row(provider)] : rows.filter { pools.contains($0["pool"].s) }).map(row))]
         }
     }

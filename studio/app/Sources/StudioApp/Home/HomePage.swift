@@ -138,7 +138,7 @@ struct HomePage: View {
         VStack(alignment: .leading, spacing: 22) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Welcome to Game Studio").font(.system(size: 30, weight: .medium))
+                    Text("Welcome to Azarga").font(.system(size: 30, weight: .medium))
                         .foregroundStyle(LinearGradient(colors: [Theme.accent, Theme.rgb(0xC58AF9)], startPoint: .leading, endPoint: .trailing))
                     Text(store.state["status"].s).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                 }
@@ -147,8 +147,13 @@ struct HomePage: View {
                     Label(setup["missing"].int == 0 ? "Setup: all installed" : "Setup checklist", systemImage: setup["missing"].int == 0 ? "checkmark.circle" : "checklist")
                 }.buttonStyle(Pill()).help("What this Mac needs for the studio to work, and how to install it")
             }
+            if !store.state["update"].isNull { UpdateBanner(update: store.state["update"]) }
             if setup["required_missing"].int + setup["recommended_missing"].int > 0 { SetupBanner(setup: setup) { setupSheet = true } }
-            section(store.decisions.isEmpty ? "Decisions" : "Needs your decision (\(store.decisions.count))") { DecisionsView() }
+            // Who has no app yet has nothing to decide on: the way to the first one is what counts.
+            if newcomer { section("Three steps to your first feature") { FirstSteps() } }
+            if !newcomer || !store.decisions.isEmpty || !store.state["waits"].arr.isEmpty {
+                section(store.decisions.isEmpty ? "Decisions" : "Needs your decision (\(store.decisions.count))") { DecisionsView() }
+            }
             section("Connections") { ConnectionsSummary() }
             .sheet(isPresented: $setupSheet) { SetupSheet().environmentObject(store) }
             .onReceive(store.$state) { s in         // a new Mac: open the checklist once per launch while something required is missing
@@ -156,9 +161,9 @@ struct HomePage: View {
                 setupOffered = true
                 if s["setup"]["required_missing"].int > 0 { setupSheet = true }
             }
-            section("Apps") {
+            if !newcomer { section("Apps") {
                 HStack {
-                    if apps.isEmpty { Text(store.known ? "No apps yet. Create one or add an existing repository." : Store.unknown).foregroundStyle(Theme.muted) }
+                    if apps.isEmpty { Text(Store.unknown).foregroundStyle(Theme.muted) }
                     Spacer()
                     Button { store.newApp = true } label: { Label("Add app", systemImage: "plus") }.buttonStyle(Pill(primary: true))
                 }
@@ -178,9 +183,12 @@ struct HomePage: View {
                         .buttonStyle(.plain)
                     }
                 }
-            }
+            } }
         }
     }
+
+    /// No app yet, and the state that says so is known.
+    private var newcomer: Bool { store.known && store.state["apps"].arr.isEmpty }
 
     func section<C: View>(_ title: String, @ViewBuilder _ c: () -> C) -> some View {
         VStack(alignment: .leading, spacing: 10) {

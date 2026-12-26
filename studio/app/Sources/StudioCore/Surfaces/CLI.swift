@@ -438,13 +438,19 @@ public enum CLI {
         Command(name: "models", usage: "[crew [<specialist>] | tier … | specialist … | limit … | add-provider <name> <adapter> <path> <cheap> <standard> <deep> | onboard <provider> | remove|logout <provider>] [--provider P] [--model M] [--effort E] [--clear] [--app SLUG] [--os ios|ipados|macos]",
                 help: "show or choose providers, models and effort (per tier, specialist or work item)", pos: 0...7) { a, o in try models(a, &o) },
         Command(name: "ui", usage: "", help: "open the Studio app: status, what waits for you and why, a button per choice", pos: 0...0) { _, o in
-            guard let app = Decide.appBundle() else { return o.set(false, "the Studio app is not built yet: run studio/app/build_app.sh") }
+            guard let app = AppBundle.any() else { return o.set(false, "the Studio app is not built yet: run studio/app/build_app.sh") }
             var e = environment()
             e["GAME_STUDIO_HOME"] = Config.gsHome()
             o.set(Sh.detach(["/usr/bin/open", app], env: e), "opening \(app)")
         },
+        Command(name: "update", usage: "[--install]", help: "is there a newer version of the app; --install puts it in place and keeps the one before it. For the signed download: a build from source is updated with git",
+                pos: 0...0) { a, o in
+            let found = try AppUpdate.check()
+            o.set(true, found)
+            if a.has("install"), AppUpdate.offer() != nil { o.set(true, try AppUpdate.install(), ["What is open, the window or the phone service, goes on with the old version until it is started again."]) }
+        },
         Command(name: "decide", usage: "[--dialogs]", help: "answer what the studio waits on (in the app, or with --dialogs one dialog per item)", pos: 0...0) { a, o in
-            if !a.has("dialogs"), let app = Decide.appBundle() {
+            if !a.has("dialogs"), let app = AppBundle.any() {
                 var e = environment()
                 e["GAME_STUDIO_HOME"] = Config.gsHome()
                 return o.set(Sh.detach(["/usr/bin/open", app], env: e), "opening the Studio app to decide")
@@ -468,6 +474,24 @@ public enum CLI {
         Command(name: "audit-verify", usage: "", help: "verify the audit hash chain", pos: 0...0) { _, o in
             let r = try DB.auditVerify()
             o.set(r.ok, "audit chain \(r.ok ? "intact" : "BROKEN at seq \(r.bad ?? 0)") (\(r.rows) rows verified)")
+        },
+        Command(name: "audit-export", usage: "FILE [--all]",
+                help: "add the audit entries that FILE does not have yet, as JSON lines for a log collector (--all: from the first one, for an empty file)", pos: 1...1) { a, o in
+            let n = try AuditLog.export(to: Workbench.whole(a.pos[0]), all: a.has("all"))
+            o.set(true, "\(n) new audit \(n == 1 ? "entry" : "entries") in \(a.pos[0])")
+        },
+        Command(name: "managed", usage: "[--example FILE]",
+                help: "the settings that your organisation fixed for this Mac; --example writes a configuration profile with every rule, for your device management", pos: 0...0) { a, o in
+            if let f = a["example"] {
+                let path = Workbench.whole(f)
+                guard !Files.exists(path) else { throw StudioError.value("\(path) is there already") }
+                try Files.write(path, Managed.example())
+                return o.set(true, "wrote \(path): take out what you do not want to fix, then send it with your device management")
+            }
+            if let why = Managed.policy().trouble { throw StudioError.value(why) }
+            let rows = Managed.rows(), unknown = Managed.unknown()
+            o.set(unknown.isEmpty, rows.isEmpty ? "no organisation manages the settings on this Mac" : "your organisation manages \(rows.count) \(rows.count == 1 ? "setting" : "settings")",
+                  rows.map { "\($0.name): \($0.value.dump())" + (unknown.contains($0.name) ? " · Azarga does not know this name" : "") })
         },
         Command(name: "rag", usage: "[--scope S] [--query Q] [--keyword] [--add URL]", help: "refresh the index (and embed new passages), search a scope (--keyword skips semantic ranking), or add a page of an approved site to the shared sources", pos: 0...0) { a, o in
             if let url = a["add"] {
@@ -663,7 +687,7 @@ public enum CLI {
             }
         },
         Command(name: "vscode-ext", usage: "[status|install|remove|reload] [--window PID]",
-                help: "the Game Studio MCP extension (VS Code language tools for the studio and VS Code chat): report it, install or update it, remove it, reload windows", pos: 0...1) { a, o in
+                help: "the Azarga MCP extension (VS Code language tools for the studio and VS Code chat): report it, install or update it, remove it, reload windows", pos: 0...1) { a, o in
             let (head, lines) = try VSCodeBridge.manage(a.pos.first ?? "install", window: try a.int("window"))
             o.set(true, head, lines)
         },

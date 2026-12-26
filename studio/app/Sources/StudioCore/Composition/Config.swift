@@ -11,16 +11,17 @@ public enum Config {
     static let defaultsText = """
     {"max_parallel": 2, "research_parallel": 3, "tick_s": 5, "vscode": {"auto_update": true, "check_s": 300},
      "reserve": {"five_hour": 20, "seven_day": 10},
-     "quota_stale_s": 1800, "usage_refresh_s": 300, "claude_probe_min_s": 1800, "usage_sign_in": true, "usage_fallback": {"claude": "ask", "codex": "ask"}, "usage_ask_snooze_s": 21600, "unknown_quota_runs_per_hour": 2,
+     "quota_stale_s": 1800, "usage_refresh_s": 300, "plan_usage": true, "updates": true, "unknown_quota_runs_per_hour": 2,
      "max_attempts": 3, "call_retry": {"attempts": 2, "base_s": 5, "max_s": 60}, "capture": {"max_events": 2000, "keep_per_work": 20, "keep_fixtures": 10, "safe_names": ["sim_tool", "Read", "Write", "Edit", "MultiEdit", "Bash", "Glob", "Grep", "LS", "WebFetch", "WebSearch", "TodoWrite"]}, "failover": {"enabled": true, "on_failure": true}, "debug_rounds": 3, "small_fix": {"enabled": true, "max_chars": 600, "max_files": 6, "timeout_s": 180, "fails_to_escalate": 2}, "work_token_budget": 1500000, "node_token_budget": {"qa": 400000}, "xcode_stall_s": 600, "xcode_test_s": 120, "lessons": {"k": 3, "max_chars": 900, "ttl_days": 60}, "board": {"k": 8, "max_chars": 1500, "max_notes": 8, "max_entries": 300, "keep_days": 60}, "proof": {"device": true, "device_tests": true, "run_seconds": 20, "audit": "auto"},
      "learn": {"needs": {"enabled": true, "device": 0.75, "owner": 0.8}, "routing": {"enabled": true, "min_samples": 40, "min_support": 8, "escalate_below": 0.35}}, "adaptive": {"enabled": true, "min_samples": 40, "max_rows": 10000, "lambda_tokens": 0.000001, "lambda_wall": 0.0001, "lambda_owner": 0.1}, "repair": {"session_max_fresh": 90000, "deep_after_round": 3}, "lease_ttl_s": 1800, "factory": {"poll_s": 60, "max_rounds": 3, "watch_s": 3600}, "approval_ttl_s": 86400, "batch_interval_s": 14400,
      "providers": {
        "claude": {"bin": "", "pool": "claude_sub", "billing": "subscription", "models": {"cheap": "haiku", "standard": "sonnet", "deep": "opus"},
-                  "model_list": ["haiku", "claude-haiku-4-5-20251001", "claude-haiku-5-5", "sonnet", "claude-sonnet-4-5-20250929", "claude-sonnet-4-6", "claude-sonnet-5", "claude-sonnet-5-5", "opus", "claude-opus-4-5-20251101", "claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-opus-5-5", "fable", "claude-fable-5", "claude-fable-5-1", "claude-fable-5-2"], "efforts": ["low", "medium", "high", "xhigh", "max"]},
+                  "model_list": ["haiku", "claude-haiku-4-5-20251001", "claude-haiku-5-5", "sonnet", "claude-sonnet-4-5-20250929", "claude-sonnet-4-6", "claude-sonnet-5", "claude-sonnet-5-5", "claude-sonnet-5-6", "opus", "claude-opus-4-5-20251101", "claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-opus-5-5", "claude-opus-5-6", "fable", "claude-fable-5", "claude-fable-5-1", "claude-fable-5-2"], "efforts": ["low", "medium", "high", "xhigh", "max"]},
        "codex": {"bin": "", "pool": "codex_sub", "billing": "subscription",
                  "models": {"cheap": "gpt-5.6-luna", "standard": "gpt-5.6-terra", "deep": "gpt-5.6-sol"},
                  "model_list": ["gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol"], "efforts": ["minimal", "low", "medium", "high", "xhigh"]}},
-     "security": {"desktop_control": {"enabled": false}, "remote": {"approvals": true, "diagnostics": false}, "provider_install": {"registry": "https://registry.npmjs.org/", "npm_path": "", "providers": {
+     "security": {"providers": [], "sign_in": "any", "audit_file": "", "desktop_control": {"enabled": false}, "phone": {"allowed": true},
+       "remote": {"allowed": true, "approvals": true, "diagnostics": false}, "provider_install": {"registry": "https://registry.npmjs.org/", "npm_path": "", "providers": {
        "codex": {"package": "@openai/codex", "version": "0.169.0", "integrity": "sha512-KhzYlkKPxoNssR8CEm45IjqnFWn7UtlF4CiD3tOJPea51xBs7MaHy0UQG9GSbCqk6Lrjn5QdJDV0QD1/FgWlGw==", "repository": "github.com/openai/codex", "publisher": "GitHub Actions"},
        "claude": {"package": "@anthropic-ai/claude-code", "version": "2.1.325", "integrity": "sha512-OUxCb0sx734zJh9zGTP9oF01gZ44DCGFaw7hgD4byepjRRGyvHzgUOwC7dlCgVIljV6CiEVDjq+anY3GUvKFQw==", "repository": "github.com/anthropics/claude-code", "publisher": "GitHub Actions"},
        "gemini": {"package": "@google/gemini-cli", "version": "0.68.0", "integrity": "sha512-eq7AWY+YCijNGKVwyiRjN+GuOdXU/djuOZhX18p+HDmNyUqFdqH7C5V6vDJLl1uffhRPhGijePV+YvY8lymrbQ==", "repository": "github.com/google-gemini/gemini-cli", "publisher": "google-wombot"}}}},
@@ -67,7 +68,7 @@ public enum Config {
     }
 
     /// config.json as it was last read, with the settings that it gives over the built-in ones. `valid` is false when it is not JSON.
-    private struct Stored { let file: String, text: Data?, valid: Bool, settings: JSON }
+    private struct Stored { let file: String, text: Data?, policy: Managed.Policy, valid: Bool, settings: JSON }
     private static var last: Stored?
     private static let lock = NSLock()
     /// Tests: how often the file was parsed.
@@ -76,12 +77,12 @@ public enum Config {
     /// The window, the commands and the agents' servers all change this file, and what one stores holds for all at once. So it is read for
     /// each setting, which costs next to nothing, and parsed only when its content is another: its size and times can stay the same.
     private static func stored() -> Stored {
-        let file = Files.join(home(), "config.json"), text = FileManager.default.contents(atPath: file)
+        let file = Files.join(home(), "config.json"), text = FileManager.default.contents(atPath: file), policy = Managed.policy()
         return lock.withLock {
-            if let last, last.file == file, last.text == text { return last }
+            if let last, last.file == file, last.text == text, last.policy == policy { return last }
             parsed += 1
             let own = text.flatMap { JSON.parse(String(decoding: $0, as: UTF8.self)) }
-            let new = Stored(file: file, text: text, valid: own != nil, settings: merge(builtIn, own ?? [:]))
+            let new = Stored(file: file, text: text, policy: policy, valid: own != nil, settings: merge(merge(builtIn, own ?? [:]), policy.settings))
             last = new
             return new
         }
@@ -95,9 +96,10 @@ public enum Config {
     }
 
     /// Set when config.json cannot be read or is not JSON: a comma too many after an edit by hand, or empty after a full disk. No stored setting
-    /// applies then, also none that switched a provider or remote approvals off, so no work starts.
+    /// applies then, also none that switched a provider or remote approvals off, so no work starts. The same holds for an organisation's profile.
     static func damage() -> String? {
         let s = stored(), f = s.file
+        if let why = s.policy.trouble { return why }
         guard s.text != nil else {
             return Files.exists(f) ? "\(f) cannot be read, so every setting has its default value and none can be changed. Correct its permissions." : nil
         }
@@ -115,6 +117,7 @@ public enum Config {
 
     /// Persist one dotted key into config.json (only overrides are stored). Throws when it was not saved.
     public static func set(_ path: String, _ value: JSON) throws {
+        if let why = Managed.refusal(path) { throw StudioError.value(why) }
         func put(_ node: JSON, _ keys: ArraySlice<Substring>) -> JSON {
             var n: JSON = .object(node.obj)
             let k = String(keys.first!)
@@ -139,6 +142,7 @@ public enum Config {
 
     /// Remove one persisted override. Defaults become visible again after the removal.
     public static func unset(_ path: String) throws {
+        if let why = Managed.refusal(path) { throw StudioError.value(why) }
         func drop(_ node: JSON, _ keys: ArraySlice<Substring>) -> JSON {
             var object = node.obj
             let key = String(keys.first!)

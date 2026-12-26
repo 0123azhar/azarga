@@ -24,7 +24,7 @@ struct UsagePage: View {
                         return ["ok": true, "message": J("Usage refreshed (\(Quota.said(r)))")]
                     }) { _ in load() }
                 } label: { Label(busy ? "Reading…" : "Read now", systemImage: "arrow.clockwise") }.buttonStyle(Pill()).disabled(busy)
-                    .help("Asks Claude and Codex now, through your sign-ins in the macOS Keychain. It costs no tokens. The open app does it every five minutes")
+                    .help("Asks Claude Code and Codex on this Mac now. It costs no tokens. The open app does it every five minutes")
             }
             if burn.isNull { ProgressView().frame(maxWidth: .infinity) } else {
                 NextWork(next: burn["next"], plans: burn["plans"].arr)

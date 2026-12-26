@@ -9,7 +9,9 @@ import SwiftUI
 struct ContentView: View {
     @EnvironmentObject var store: Store
     @State private var page: Page
-    @AppStorage("runSettingsShown") private var settings = true
+    /// nil until somebody has chosen: then it is there as soon as there is an app that it can be about.
+    @AppStorage("runSettingsShown") private var chosen: Bool?
+    private var settings: Bool { chosen ?? !store.state["apps"].arr.isEmpty }
     @State private var width: CGFloat = 1440
     /// A narrow window keeps its room for the page: with Run settings beside it, titles and buttons were cut.
     private var settingsFit: Bool { width >= Self.settingsWidth }
@@ -34,7 +36,7 @@ struct ContentView: View {
         } detail: {
             detail(s, app)
                 .navigationTitle(app?["name"].s ?? page.title)
-                .inspector(isPresented: Binding(get: { settings && settingsFit }, set: { if settingsFit { settings = $0 } })) {
+                .inspector(isPresented: Binding(get: { settings && settingsFit }, set: { if settingsFit, $0 != settings { chosen = $0 } })) {
                     RunSettings(page: $page, scope: $scope, place: place).inspectorColumnWidth(min: 220, ideal: 270, max: 480)
                 }
                 .toolbar { toolbar(s) }
@@ -48,7 +50,6 @@ struct ContentView: View {
             if case .app = page, app == nil { page = .home }
         }
         .modifier(CrewPlace(place: place, shown: page == .specialists || (settings && settingsFit)))
-        .modifier(UsageFallbackAsk())
         .environment(\.openComponent) { id in focus = id; page = .components }
         .environment(\.openPage) { page = $0 }
     }
@@ -129,7 +130,7 @@ struct ContentView: View {
                 .help("Debug export: a triage, the whole database (secrets redacted), logs, traces and a replay script in one folder for an outside AI agent; shows it in Finder and copies a prompt")
             Toggle(isOn: $originsShown) { Label("Origins", systemImage: "square.stack.3d.up") }
                 .help(originsShown ? "Hide where each part comes from (Studio, SwilChain, plugin, outside tool)" : "Show where each part comes from (Studio, SwilChain, plugin, outside tool)")
-            Button { settings.toggle() } label: { Label("Run settings", systemImage: "sidebar.trailing") }
+            Button { chosen = !settings } label: { Label("Run settings", systemImage: "sidebar.trailing") }
                 .disabled(!settingsFit)
                 .help(!settingsFit ? "Make the window wider to see Run settings beside the page" : settings ? "Hide Run settings" : "Show Run settings")
         }
@@ -190,35 +191,7 @@ struct DeviceLight: View {
     }
 }
 
-/// Popup when the free Keychain usage read failed and the owner's fallback setting is "ask".
-struct UsageFallbackAsk: ViewModifier {
-    @EnvironmentObject var store: Store
-    @State private var answered: Set<String> = []
-
-    func body(content: Content) -> some View {
-        let asks = store.state["usage_ask"].obj
-        let p = asks.keys.sorted().first { !answered.contains("\($0):\(asks[$0]!["ts"].dbl)") }
-        let a = p.map { asks[$0]! } ?? .null
-        let name = p == "claude" ? "Claude" : "ChatGPT (Codex)"
-        let off = p != nil && !Components.isOn("usage_sign_in")
-        return content.alert(off ? "Read \(name) usage another way?" : "\(name) usage couldn't be read from the Keychain", isPresented: Binding(get: { p != nil }, set: { _ in })) {
-            if let p {
-                let answer = { (c: String) in
-                    answered.insert("\(p):\(a["ts"].dbl)")
-                    store.act { try Quota.answerFallback(p, c) }
-                }
-                Button("Fall back this time") { answer("once") }
-                Button("Always fall back") { answer("always") }
-                Button("Never fall back") { answer("never") }
-                Button("Not now", role: .cancel) { answer("later") }
-            }
-        } message: {
-            Text("\(a["why"].s)\n\nFall back to \(a["fallback"].s)? You can change this later on the Usage page.")
-        }
-    }
-}
-
-/// Master switch: stops new work, halts running work at its next step and stops background usage probes. ⇧⌘P.
+/// Master switch: stops new work, halts running work at its next step and stops the background readings of the usage. ⇧⌘P.
 struct MasterPause: View {
     @ObservedObject var store: Store
     var toolbar = false

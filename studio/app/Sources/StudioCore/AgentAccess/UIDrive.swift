@@ -27,7 +27,7 @@ public enum UIDrive {
     public static func trusted(prompt: Bool = false) -> Bool {
         AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt] as CFDictionary)
     }
-    static let needAX = "Accessibility permission missing: the owner must allow Game Studio (or the terminal running studio) in "
+    static let needAX = "Accessibility permission missing: the owner must allow Azarga (or the terminal running studio) in "
         + "System Settings > Privacy & Security > Accessibility"
 
     /// While the Mac's screen is locked, macOS shows no program the windows of another, and keys go to the login window.
@@ -58,13 +58,13 @@ public enum UIDrive {
             let sem = DispatchSemaphore(value: 0)
             NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: app), configuration: cfg) { ra, e in pid = ra?.processIdentifier ?? 0; err = e.map { "\($0)" } ?? ""; sem.signal() }
             _ = sem.wait(timeout: .now() + 30)
-            guard pid > 0 else { throw StudioError.value("could not launch Game Studio QA: \(err)") }
+            guard pid > 0 else { throw StudioError.value("could not launch Azarga QA: \(err)") }
             var record: JSON = ["platform": "macos", "own": true, "qa_home": J(home)]
             StoredProcess.remember(pid, in: &record)
             try Files.write(session, record.dump())
             Thread.sleep(forTimeInterval: 3)
             guard alive(project) else { return ["result": "fail", "summary": "the QA app exited right after launch"] }
-            return ["result": "pass", "summary": "launched isolated Game Studio QA instance"]
+            return ["result": "pass", "summary": "launched isolated Azarga QA instance"]
         }
         guard let p = try DB.project(project) else { throw StudioError.value("unknown project \(project)") }
         var sim = JSON.null
@@ -345,7 +345,7 @@ public enum UIDrive {
               let wid = w[kCGWindowNumber as String] as? Int else { return ("", "no visible window") }
         let r = Apple.sh(["screencapture", "-x", "-o", "-l\(wid)", path], timeout: 30)
         if r.0 != 0 || !Files.exists(path) {
-            return ("", "screenshot failed; the owner may need to allow Screen Recording for Game Studio in System Settings > Privacy & Security")
+            return ("", "screenshot failed; the owner may need to allow Screen Recording for Azarga in System Settings > Privacy & Security")
         }
         _ = Apple.sh(["sips", "-Z", "1200", path], timeout: 30)          // bound image tokens
         return (path, "")

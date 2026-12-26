@@ -67,7 +67,7 @@ enum Workbench {
         guard let m = Rx("^(\\d{3,4})x(\\d{3,4})$").first(size), let w = Int(m[1]), let h = Int(m[2]), (900...4000).contains(w), (400...6000).contains(h) else {
             throw StudioError.value("--size is WIDTHxHEIGHT, from 900x400 to 4000x6000")
         }
-        let program = windowProgram(), file = save.hasPrefix("/") ? save : Files.join(FileManager.default.currentDirectoryPath, save)
+        let program = windowProgram(), file = whole(save)
         guard Files.exists(program) else { throw StudioError.value("no window program at \(program): swift build --product StudioApp") }
         let r = Sh.run([program, "--picture", page, file, size], timeout: 90)
         return r.ok && Files.exists(file) ? "OK: \(file)" : "FAIL: no picture: \(Rx("^FAIL: ").sub(r.text.trimmed.tail(400), ""))"
@@ -83,6 +83,12 @@ enum Workbench {
     nonisolated(unsafe) static var say: (String) -> Void = { try? FileHandle.standardOutput.write(contentsOf: Data(($0 + "\n").utf8)) }
 
     // MARK: Code
+
+    /// A path as somebody typed it, from the folder they are in.
+    static func whole(_ path: String) -> String {
+        let p = (path as NSString).expandingTildeInPath
+        return p.hasPrefix("/") ? p : Files.join(FileManager.default.currentDirectoryPath, p)
+    }
 
     static func outline(_ path: String, _ symbol: String = "", from cwd: String = FileManager.default.currentDirectoryPath) throws -> String {
         let here = Files.resolve(cwd), full = Files.resolve(path.hasPrefix("/") ? path : Files.join(cwd, path))
@@ -252,7 +258,7 @@ enum Workbench {
         return good
     }
 
-    /// The driver of `app_ui` on an app that is no app of the studio, such as Game Studio itself. It works on whatever a session names.
+    /// The driver of `app_ui` on an app that is no app of the studio, such as Azarga itself. It works on whatever a session names.
     private static func window(_ a: CLI.Args) throws -> String {
         let who = a.pos[0], what = a.pos.count > 2 ? a.pos[2] : "", into = a["in"] ?? "", s = "window"
         let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy != .prohibited }

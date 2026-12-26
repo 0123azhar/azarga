@@ -268,13 +268,11 @@ final class AccountsTests: Base {
         XCTAssertThrowsError(try Accounts.use(key: secret, for: "nobody"))
     }
 
-    private static let ask = Accounts.cli
-    override class func setUp() { super.setUp(); _ = ask }                              // as it is before a test takes its place
     /// A key in the shell that started the studio does not reach a run, so it must not count when the page asks who is signed in.
     func testItIsAskedInTheEnvironmentOfARun() {
         setenv("ANTHROPIC_API_KEY", "from-the-shell", 1)
         defer { unsetenv("ANTHROPIC_API_KEY") }
-        let said = Self.ask("/usr/bin/env", []).out
+        let said = Accounts.start("/usr/bin/env", []).out
         XCTAssertTrue(said.contains("PATH="))
         XCTAssertFalse(said.contains("from-the-shell"))
     }

@@ -26,6 +26,15 @@ public enum Security {
         let loose = [Config.home(), Config.dbPath(), Files.join(Config.home(), "config.json")].filter { Files.exists($0) && mode($0) & 0o077 != 0 }
         rows.append(loose.isEmpty ? row("files", "Studio data is private", "ok", "Only your macOS account can read the studio database, settings and logs.")
             : row("files", "Studio data is readable by other accounts", "bad", "Too-open permissions on: " + loose.joined(separator: ", ")))
+        let fixed = Managed.rows(), unknown = Managed.unknown()
+        if let why = Managed.policy().trouble { rows.append(row("managed", "Your organisation's settings cannot be followed", "bad", why)) }
+        else if !fixed.isEmpty {
+            let list = fixed.map { "\($0.name): \($0.value.dump())" }.joined(separator: ", ")
+            rows.append(unknown.isEmpty
+                ? row("managed", "Your organisation manages \(fixed.count) \(fixed.count == 1 ? "setting" : "settings")", "ok", "They cannot be changed on this Mac. " + list)
+                : row("managed", "Your organisation's profile has names that Azarga does not know", "warn", "Not known: \(unknown.joined(separator: ", ")). In effect: " + list))
+        }
+        if let f = AuditLog.check() { rows.append(row("audit_file", f.state == "bad" ? "The audit log cannot be written to its file" : "The audit log goes to a file", f.state, f.detail)) }
         if verifyAudit {
             if let v = try? DB.auditVerify() {
                 rows.append(v.ok ? row("audit", "Audit log is intact", "ok", "\(v.rows) entries verified; each one is chained to the one before it.")
@@ -35,7 +44,8 @@ public enum Security {
         if let r = try? Remote.status() {
             let apps = r["clients"].arr.filter { $0["signed_in"].truthy }.count
             let appsText = apps == 1 ? "1 app is signed in" : "\(apps) apps are signed in"
-            rows.append(!r["running"].truthy ? row("remote", "Remote access is off", "ok", "Nothing outside this Mac can reach the studio. \(appsText).")
+            rows.append(Remote.barred() != nil ? row("remote", "Remote access is not allowed", "ok", "Nothing outside this Mac can reach the studio (security.remote.allowed).")
+                : !r["running"].truthy ? row("remote", "Remote access is off", "ok", "Nothing outside this Mac can reach the studio. \(appsText).")
                 : row("remote", "Remote access is on", "warn", "\(appsText). Signed-in apps can control the studio over the internet."))
         } else { rows.append(row("remote", "Remote access could not be checked", "bad", "The studio database did not answer, so it may be on.")) }
         rows.append(Config.get("security.remote.approvals").truthy

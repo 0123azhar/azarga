@@ -96,7 +96,7 @@ public enum Remote {
 
     /// Show a sign-in code to the owner: a Mac notification (the app also shows it).
     static var announce: (String, String) -> Void = { code, client in
-        _ = Sh.run(["osascript", "-e", "display notification \"Code \(code) — enter it to let \(client.replacingOccurrences(of: "\"", with: "")) control the studio\" with title \"Game Studio sign-in\""], timeout: 10)
+        _ = Sh.run(["osascript", "-e", "display notification \"Code \(code) — enter it to let \(client.replacingOccurrences(of: "\"", with: "")) control the studio\" with title \"Azarga sign-in\""], timeout: 10)
     }
 
     /// Headers every answer carries: no sniffing, no framing (clickjacking), no referrer leaks, HTTPS only.
@@ -112,7 +112,10 @@ public enum Remote {
 
     /// Answer a request as the running server does. The published address decides which Host is allowed and where an app signs in, so
     /// nothing is served while the database cannot say what it is.
-    static func serve(_ r: Request, mcp: OwnerMCP) -> Response { handle(r, base: (try? load())?["base"].s, mcp: mcp) }
+    static func serve(_ r: Request, mcp: OwnerMCP) -> Response {
+        if let why = barred() { return Response(status: 403, headers: ["Content-Type": "application/json"], body: Data((["error": J(why)] as JSON).dump().utf8)) }      // a profile can arrive while this runs
+        return handle(r, base: (try? load())?["base"].s, mcp: mcp)
+    }
 
     /// Store the address the tunnel got. Remote apps are refused until it is stored, so a failure is reported.
     static func publish(_ url: String, log: (String) -> Void) {
@@ -148,10 +151,10 @@ public enum Remote {
         switch (r.method, r.path) {
         case ("GET", "/.well-known/oauth-protected-resource"), ("GET", "/.well-known/oauth-protected-resource/mcp"):
             return .json(["resource": J(issuer + "/mcp"), "authorization_servers": [J(issuer)], "bearer_methods_supported": ["header"],
-                          "resource_name": "Game Studio"])
+                          "resource_name": "Azarga"])
         case ("GET", "/.well-known/oauth-protected-resource/a2a"):
             return .json(["resource": J(issuer + "/a2a"), "authorization_servers": [J(issuer)], "bearer_methods_supported": ["header"],
-                          "resource_name": "Game Studio (A2A)"])
+                          "resource_name": "Azarga (A2A)"])
         case ("GET", "/.well-known/agent-card.json"), ("GET", "/.well-known/agent.json"): return A2A.cardResponse(r, issuer: issuer)
         case ("POST", "/a2a"): return signedIn(r, issuer, "/a2a") { A2A.rpc(r, client: $0, mcp: mcp) }
         case ("GET", "/a2a"): return Response(status: 405, headers: ["Allow": "POST"], body: Data())
@@ -166,7 +169,7 @@ public enum Remote {
         case ("POST", "/token"): return token(form(r.body))
         case ("POST", "/mcp"): return mcpCall(r, issuer: issuer, mcp: mcp)
         case ("GET", "/mcp"), ("DELETE", "/mcp"): return Response(status: 405, headers: ["Allow": "POST"], body: Data())
-        case ("GET", "/"): return .html(page("Game Studio", "<p>This is the remote endpoint for Game Studio. Add <code>\(esc(issuer))/mcp</code> as a connector in ChatGPT; A2A agents start from <code>\(esc(issuer))/.well-known/agent-card.json</code>.</p>"))
+        case ("GET", "/"): return .html(page("Azarga", "<p>This is the remote endpoint for Azarga. Add <code>\(esc(issuer))/mcp</code> as a connector in ChatGPT; A2A agents start from <code>\(esc(issuer))/.well-known/agent-card.json</code>.</p>"))
         default: return .json(["error": "not found"], 404)
         }
     }
@@ -220,9 +223,9 @@ public enum Remote {
     }
 
     static func codeForm(_ login: String, _ client: String, _ err: String) -> String {
-        page("Sign in to Game Studio", """
+        page("Sign in to Azarga", """
         <p><b>\(esc(client))</b> wants to control your studio, including digest-bound release, signing and upload approvals.</p>
-        <p>Enter the 6-digit code shown in the <b>Game Studio</b> app on your Mac (Remote access) or in its notification.</p>
+        <p>Enter the 6-digit code shown in the <b>Azarga</b> app on your Mac (Remote access) or in its notification.</p>
         \(err.isEmpty ? "" : "<p class=err>\(esc(err))</p>")
         <form method=post action="/authorize"><input type=hidden name=login value="\(esc(login))">
         <input name=code inputmode=numeric autocomplete=one-time-code pattern="[0-9]{6}" maxlength=6 required autofocus placeholder="000000">
@@ -373,9 +376,15 @@ public enum Remote {
     /// Serve on 127.0.0.1:port and open the tunnel; blocks until SIGTERM/SIGINT. Prints the public URL when known. Why it could not start, or
     /// ended by itself, stays in `status()`: the window starts it in the background, where nobody sees what it prints.
     public static func run(port: UInt16 = defaultPort, tunnel: String? = nil, hostname: String? = nil, log: @escaping (String) -> Void = { print($0) }) throws {
+        if let why = barred() { throw StudioError.value(why) }
         let st = try status()
         if st["running"].truthy { throw StudioError.value("remote access is already running (\(st["url"].s))") }
         do { try start(port: port, tunnel: tunnel, hostname: hostname, log: log) } catch { ended("\(error)"); throw error }
+    }
+
+    /// Why this Mac may not be reached from outside, by `security.remote.allowed`, which an organisation can fix (Managed).
+    static func barred() -> String? {
+        Config.get("security.remote.allowed") == false ? "remote access is not allowed on this Mac (security.remote.allowed)" : nil
     }
 
     /// This process does not serve remote access any more: because of `why`, or "" when the owner stopped it.
@@ -442,6 +451,10 @@ public enum Remote {
             src.resume()
             sources.append(src)
         }
+        let watch = DispatchSource.makeTimerSource(queue: q)
+        watch.schedule(deadline: .now() + 30, repeating: 30)
+        watch.setEventHandler { if let why = barred() { stop(why) } }
+        watch.resume()
         proc.terminationHandler = { p in
             q.asyncAfter(deadline: .now() + 0.3) {               // what it said last may still be on its way
                 let why = "cloudflared stopped (exit \(p.terminationStatus))" + (said.text.isEmpty ? "" : ": \(said.text)")

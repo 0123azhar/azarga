@@ -32,7 +32,7 @@ class Base: XCTestCase {
         for p in ["claude", "codex"] { try Config.set("providers.\(p).sim", true) }
     }
 
-    /// Nothing outside the tests answers: no Xcode, GitHub, VS Code, Keychain, auth.json or network, and the studio's data is below `home`. It also
+    /// Nothing outside the tests answers: no Xcode, GitHub, VS Code, command line of an agent or network, and the studio's data is below `home`. It also
     /// holds after the test, because a thread can outlive it.
     private static func offline(home: String) {
         setenv("GAME_STUDIO_HOME", Files.join(home, "gshome"), 1)
@@ -45,11 +45,11 @@ class Base: XCTestCase {
         VSCodeBridge.transport = nil
         Projects.gh = { args, _ in ShResult(code: 1, out: "", err: "no GitHub in tests: gh \(args.joined(separator: " "))") }
         Setup.ghSignedIn = { false }
-        DirectUsage.keychain = { _ in ("not found", nil, "test") }
+        Accounts.cli = { _, _ in ShResult(code: 1, out: "", err: "no command line in tests") }
+        Managed.read = { nil }                                          // the rules of this Mac's organisation, if it has one
+        Managed.holds = 0
         TrialSimulator.ctl = { _ in ShResult(code: 1, out: "", err: "no simctl in tests") }
         Setup.simulator = { ["state": "ready", "devices": []] }         // no simctl in tests
-        DirectUsage.codexFile = { nil }
-        DirectUsage.http = { url, _ in throw StudioError.transport("no network in tests: \(url)") }
     }
 
     @discardableResult
@@ -329,7 +329,6 @@ class ContractBase: Base {
         let kit = Files.join(tmp, "toolkit")
         try Files.mkdir(kit)
         setenv("GAME_STUDIO_TOOLKIT", kit, 1)
-        try Config.set("usage_fallback.codex", "always")             // post-run Codex readings come from the (stubbed) app-server
         Quota.rpc = { calls, _ in calls.count == 2 ? [["account": ["planType": "plus"]], Fixtures.codexLimits] : [Fixtures.codexLimits] }
     }
 

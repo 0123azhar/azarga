@@ -1,0 +1,39 @@
+# The same checks as on a Mac of your own (studio/app/check.sh), for every pull request and for main. Nothing is signed or published here.
+name: Checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  check:
+    name: ${{ matrix.check }}
+    runs-on: xcode-27
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [pinned, toolkit, private]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0                  # `private` compares with the last release
+      - name: What this Mac has
+        run: sw_vers; xcodebuild -version; swift --version; python3 --version
+      - name: studio/app/check.sh ${{ matrix.check }}
+        run: |
+          git config --global user.name "azarga checks"
+          git config --global user.email "checks@example.com"
+          TMPDIR="$RUNNER_TEMP" studio/app/check.sh ${{ matrix.check }}
+      - name: Keep the log of a failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: log-${{ matrix.check }}
+          path: ${{ runner.temp }}/gs-check-*.log
+          if-no-files-found: ignore

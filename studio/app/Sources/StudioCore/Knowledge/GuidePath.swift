@@ -32,6 +32,8 @@ extension Guide {
         "connections": ("Connect Claude Code, Codex, VS Code, Xcode and other tools.", "point.3.connected.trianglepath.dotted"),
         "devtools": ("What agents use to read, change and run an app's code.", "wrench.and.screwdriver"),
         "health": ("Check that everything is ready and safe.", "checkmark.shield"),
+        "updates": ("Get the newest version with one click, and keep the one before.", "arrow.down.circle"),
+        "organisation": ("Fix the rules for a company's Macs, and collect the audit log.", "building.2"),
         "apple": ("Sign in to App Store Connect for TestFlight and releases.", "key"),
         "privacy": ("See when an agent uses the screen, and stop it.", "eye"),
     ]
@@ -41,6 +43,8 @@ extension Guide {
     /// Words that people use for something that the catalogue calls by another name.
     private static let also: [String: [String]] = [
         "demo": ["try", "trial", "tour", "example", "sample", "free", "first"],
+        "updates": ["update", "upgrade", "latest", "download", "install"],
+        "organisation": ["company", "enterprise", "mdm", "policy", "profile", "admin", "siem", "compliance", "managed", "organization"],
         "work": ["feature", "bug", "fix", "task", "change", "build", "stop", "queue"], "decisions": ["approve", "approval", "waiting", "answer", "question"], "proof": ["test", "evidence", "done", "iphone", "ipad", "device"],
         "specialists": ["model", "review", "reviews", "reviewer", "opus", "sonnet", "haiku", "effort", "budget", "cheaper", "tokens"], "usage": ["limit", "limits", "quota", "cost", "price", "money", "tokens", "week", "reserve", "reset", "plan"],
         "debug": ["error", "broken", "fail", "failing", "stuck", "slow", "crash", "log", "logs", "disk"], "phone": ["push", "notification", "notifications", "iphone", "imessage", "telegram"], "restore": ["undo", "backup", "snapshot", "back"],

@@ -17,7 +17,7 @@ public enum A2A {
     static var server = Wiring.a2a
 
     static let studioCard = A2ACard(
-        name: "Game Studio",
+        name: "Azarga",
         description: "Autonomous product studio on the owner's Mac that plans, builds, tests and ships Apple-platform apps and games.",
         skills: [
             ["id": "studio-agent", "name": "Studio agent", "tags": ["studio", "apps", "games", "xcode", "godot"],

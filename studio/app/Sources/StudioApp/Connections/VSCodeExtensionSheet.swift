@@ -1,4 +1,4 @@
-// The Game Studio MCP extension in each VS Code window.
+// The Azarga MCP extension in each VS Code window.
 @_spi(Internal) import SwilChainCore
 import AppKit
 import StudioCore
@@ -26,7 +26,7 @@ struct VSCodeExtensionSheet: View {
                 Spacer()
                 if !busy.isEmpty { ProgressView().controlSize(.small); Text(busy).font(.caption).foregroundStyle(Theme.muted) }
             }
-            Text("Game Studio MCP gives the studio and its agents VS Code's language tools (errors, symbols, definitions, references) from every open window.")
+            Text("Azarga MCP gives the studio and its agents VS Code's language tools (errors, symbols, definitions, references) from every open window.")
                 .font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
             Card {
                 HStack(spacing: 8) {

@@ -38,7 +38,7 @@ final class HermeticTests: XCTestCase {
         XCTAssertEqual(try GitHubBridge.transport?([:])["result"]["tools"].arr, [], "GitHub")
         XCTAssertFalse(Projects.gh(["auth", "token"], "/").ok, "the owner's gh")
         XCTAssertFalse(Setup.ghSignedIn(), "the owner's gh")
-        XCTAssertThrowsError(try DirectUsage.http("https://example.com", [:]), "network") { XCTAssertTrue("\($0)".contains("no network in tests"), "\($0)") }
+        XCTAssertEqual(Accounts.cli("claude", PlanUsage.question).err, "no command line in tests", "the owner's plan")
         XCTAssertFalse(Config.gsHome() == Files.join(NSHomeDirectory(), ".game-studio"), "the owner's studio")
     }
 }
@@ -52,6 +52,7 @@ final class StubbedTest: Base {
         GitHubBridge.transport = nil
         Projects.gh = { _, _ in ShResult(code: 0, out: "a real token", err: "") }
         Setup.ghSignedIn = { true }
+        Accounts.cli = Accounts.start
         unsetenv("GAME_STUDIO_HOME")
     }
 }

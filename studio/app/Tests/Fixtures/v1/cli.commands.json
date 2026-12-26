@@ -207,6 +207,15 @@
     "usage": ""
   },
   {
+    "help": "is there a newer version of the app; --install puts it in place and keeps the one before it. For the signed download: a build from source is updated with git",
+    "name": "update",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": "[--install]"
+  },
+  {
     "help": "answer what the studio waits on (in the app, or with --dialogs one dialog per item)",
     "name": "decide",
     "pos": [
@@ -241,6 +250,24 @@
       0
     ],
     "usage": ""
+  },
+  {
+    "help": "add the audit entries that FILE does not have yet, as JSON lines for a log collector (--all: from the first one, for an empty file)",
+    "name": "audit-export",
+    "pos": [
+      1,
+      1
+    ],
+    "usage": "FILE [--all]"
+  },
+  {
+    "help": "the settings that your organisation fixed for this Mac; --example writes a configuration profile with every rule, for your device management",
+    "name": "managed",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": "[--example FILE]"
   },
   {
     "help": "refresh the index (and embed new passages), search a scope (--keyword skips semantic ranking), or add a page of an approved site to the shared sources",
@@ -459,7 +486,7 @@
     "usage": "save [REPO] [--note TEXT] [--push] [--no-app] | list | back NAME [--no-code] [--no-app] [--data]"
   },
   {
-    "help": "the Game Studio MCP extension (VS Code language tools for the studio and VS Code chat): report it, install or update it, remove it, reload windows",
+    "help": "the Azarga MCP extension (VS Code language tools for the studio and VS Code chat): report it, install or update it, remove it, reload windows",
     "name": "vscode-ext",
     "pos": [
       0,

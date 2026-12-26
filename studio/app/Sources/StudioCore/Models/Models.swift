@@ -233,6 +233,7 @@ public enum Models {
 
     /// Enable a built-in adapter after confirming its local desktop/CLI installation. No credential enters Studio.
     @discardableResult public static func onboard(_ provider: String) throws -> JSON {
+        if let why = Providers.barred(provider) { throw StudioError.value(why) }
         guard Providers.catalog.contains(provider) || Config.get("providers").obj[provider] != nil else { throw StudioError.value("unknown provider \(provider)") }
         if provider == "gemini", Config.get("providers.gemini.models").isNull {
             let account = Accounts.info("gemini")                       // its API key may be there already, and pays then
@@ -274,6 +275,7 @@ public enum Models {
 
     /// Register a locally installed CLI that follows one of Studio's supported streaming/MCP contracts.
     @discardableResult public static func addProvider(_ name: String, adapter: String, bin: String, models: [String]) throws -> JSON {
+        if let why = Providers.barred(name) { throw StudioError.value(why) }
         guard Rx("^[a-z][a-z0-9_-]{1,31}$").test(name), !Providers.catalog.contains(name) else {
             throw StudioError.value("provider name must be a new 2–32 character lowercase slug")
         }

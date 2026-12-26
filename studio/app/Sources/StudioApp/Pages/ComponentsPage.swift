@@ -33,8 +33,8 @@ extension EnvironmentValues {
 /// The owner's "Show origins" switch (toolbar and Components page).
 enum Origins {
     static let key = "showOrigins"
-    /// Until somebody has chosen: a demo is for people who do not know the parts yet.
-    static let atFirst = !DemoNote.shown
+    /// Until somebody has chosen: what a page is built from is of use to those who change the studio.
+    static let atFirst = false
 }
 
 /// A component's origin tag: coloured capsule with origin icon, module and type. Click opens it on the Components page.
@@ -243,7 +243,7 @@ struct ComponentsPage: View {
                 HStack {
                     Toggle(on ? "On" : "Off", isOn: Binding(get: { on }, set: { v in
                         if !v && c.risky { confirm = c } else { set(c, v) }
-                    })).toggleStyle(.switch)
+                    })).toggleStyle(.switch).managed(Components.setting(c.id))
                     Text(on ? "Off would mean: \(c.offEffect)" : c.offEffect).font(.callout).foregroundStyle(on ? Theme.muted : Theme.warn)
                     if c.risky { Chip(text: "lowers safety", color: Theme.bad) }
                 }

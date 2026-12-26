@@ -1,4 +1,4 @@
-// Game Studio MCP: this VS Code window's language features as an MCP server (JSON-RPC, one message per line) on a private Unix
+// Azarga MCP: this VS Code window's language features as an MCP server (JSON-RPC, one message per line) on a private Unix
 // socket ~/.game-studio/vscode/<pid>.sock (dir 700). <pid>.json lists the socket and workspace folders so the studio picks the
 // window holding an app, with the extension version so the studio can tell which windows need a reload after an update.
 // Read-only except open_file (shows a file) and reload_window (owner only). Every path must be inside a workspace folder.
@@ -126,7 +126,7 @@ function activate(ctx) {
   // VS Code's own chat (Copilot agent mode) gets the same tools through `nc -U <socket>`.
   if (vscode.lm?.registerMcpServerDefinitionProvider) {
     ctx.subscriptions.push(vscode.lm.registerMcpServerDefinitionProvider('game-studio.vscode', {
-      provideMcpServerDefinitions: () => [new vscode.McpStdioServerDefinition('VS Code (Game Studio)', '/usr/bin/nc', ['-U', sock])],
+      provideMcpServerDefinitions: () => [new vscode.McpStdioServerDefinition('VS Code (Azarga)', '/usr/bin/nc', ['-U', sock])],
     }));
   }
 }

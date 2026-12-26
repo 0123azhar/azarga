@@ -154,3 +154,25 @@ final class DemoTests: Base {
         XCTAssertEqual(try tests(), "5 passed, 0 failed, 0 skipped")
     }
 }
+
+/// The demo from the window, for somebody who has no terminal open, and what the studio says while nothing waits.
+final class FirstStepsTests: Base {
+    private let started = Demo.start
+    override func tearDownWithError() throws { Demo.start = started; try super.tearDownWithError() }
+
+    func testTheWindowStartsTheDemoOnceAndSaysWhatComes() throws {
+        var starts = 0
+        Demo.start = { starts += 1; return true }
+        XCTAssertTrue(try Demo.launch().contains("needs no account and costs nothing"))
+        XCTAssertEqual(starts, 1)
+        Demo.start = { false }
+        XCTAssertThrowsError(try Demo.launch()) { XCTAssertTrue("\($0)".contains("could not be started"), "\($0)") }
+        let said = AppState.change("Demo") { _ = try Demo.launch() }
+        XCTAssertFalse(said["ok"].truthy, "the button says it, too")
+    }
+
+    /// "Scheduler stopped" was the first thing that a new owner read, and sounded like a fault.
+    func testAnEmptyStudioDoesNotSoundLikeAFault() throws {
+        XCTAssertEqual(try Decide.statusLine(), "Nothing is waiting. The studio starts by itself when there is work to do.")
+    }
+}

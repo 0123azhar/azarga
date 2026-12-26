@@ -25,7 +25,7 @@ body:
     id: version
     attributes:
       label: Version
-      description: From "About Game Studio", or from `git rev-parse --short HEAD`
+      description: From "About Azarga", or from `git rev-parse --short HEAD`
     validations:
       required: true
   - type: markdown

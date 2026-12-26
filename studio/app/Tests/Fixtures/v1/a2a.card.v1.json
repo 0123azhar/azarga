@@ -12,7 +12,7 @@
     "text/plain"
   ],
   "description": "Autonomous product studio on the owner's Mac that plans, builds, tests and ships Apple-platform apps and games.",
-  "name": "Game Studio",
+  "name": "Azarga",
   "securityRequirements": [
     {
       "schemes": {

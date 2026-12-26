@@ -28,21 +28,11 @@ public enum Decide {
 
     public static func tell(_ title: String, _ text: String) { Sh.run(["osascript", "-e", tellScript, title, text], timeout: 86400) }
 
-    /// The Studio app bundle, when one is installed or built.
-    public static func appBundle() -> String? {
-        let me = Bundle.main.bundlePath
-        var cands = [env("STUDIO_APP") ?? "", me.hasSuffix(".app") ? me : "", "/Applications/Game Studio.app",
-                     Files.join(NSHomeDirectory(), "Applications", "Game Studio.app")]
-        let t = Config.toolkit()
-        if !t.isEmpty { cands.append(Files.join(((t as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent, "studio", "app", "dist", "Game Studio.app")) }
-        return cands.first { !$0.isEmpty && Files.isDir($0) }
-    }
-
     /// Bring the decisions to the owner: open the Studio app, or fall back to the dialogs (`studio decide --dialogs`).
     public static func launch() {
         var e = environment()
         e["GAME_STUDIO_HOME"] = Config.gsHome()
-        if let app = appBundle() { Sh.detach(["/usr/bin/open", app], env: e) } else { Sh.detach([Config.studioBin(), "decide", "--dialogs"], env: e) }
+        if let app = AppBundle.any() { Sh.detach(["/usr/bin/open", app], env: e) } else { Sh.detach([Config.studioBin(), "decide", "--dialogs"], env: e) }
     }
 
     /// Start the scheduler as its own process; it runs until no work is left that it can do, and survives the app being closed.
@@ -62,6 +52,7 @@ public enum Decide {
         if let why = Config.damage() { return "No work starts: \(why)" }
         let n = try DB.one("SELECT COUNT(*) n FROM work WHERE state='running'")!["n"].int
         if Scheduler.isRunning() { return "The studio is running now (\(n) item(s) in progress)." }
+        if try left() == 0, try items().isEmpty { return "Nothing is waiting. The studio starts by itself when there is work to do." }
         return "The studio is NOT running: nothing is working in the background. After you choose, it starts by itself if there is work to do."
     }
 
@@ -518,7 +509,7 @@ public enum AppState {
                 "decisions": .array(dec.map { ["work": $0["work"]["id"], "app": $0["work"]["project"], "text": $0["text"], "options": $0["options"],
                                              "key": J(Decide.key($0))] }),
                 "waits": .array((Config.damage().map { [J("Settings: \($0)")] } ?? []) + lost + (try Notify.waiting()).filter { !ids.contains(Int($0["key"].s.split(separator: ":").first ?? "") ?? -1) }.map { $0["line"] }),
-                "apps": .array(apps)]
+                "apps": .array(apps), "update": AppUpdate.offer() ?? .null]
     }
 
     public static func state() throws -> JSON {
@@ -531,7 +522,6 @@ public enum AppState {
         s["connections"] = Connections.board(OwnerMCP.links(remote: remote).arr)
         s["unknown_clients"] = J(Connections.unmatched())
         s["usage"] = try usage()
-        s["usage_ask"] = Quota.pendingAsks()
         s["reserve"] = Config.get("reserve")
         s["setup"] = setup.value
         s["chat"] = chat.value

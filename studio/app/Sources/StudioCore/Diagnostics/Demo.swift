@@ -13,6 +13,8 @@ public enum Demo {
     nonisolated(unsafe) static var pace = 1.0
     /// The app's own check. A test puts something quicker in its place.
     nonisolated(unsafe) static var check = ["swift", "test"]
+    /// How many seconds a demo without a terminal waits for the answer in its window.
+    nonisolated(unsafe) static var patience = 1800.0
     /// Is there somebody at a terminal who can answer?
     nonisolated(unsafe) static var terminal = { isatty(0) == 1 }
     /// The program as the visitor started it, `.build/debug/studio` perhaps: the commands that the demo names begin with it.
@@ -35,11 +37,24 @@ public enum Demo {
 
     static func command(_ a: CLI.Args, _ o: inout CLI.Out) throws {
         guard !here else { return try play(window: !a.has("no-window"), &o) }
+        try canCompile()
+        try goOn(try home(), ["demo"] + (a.has("no-window") ? ["--no-window"] : []))
+    }
+
+    private static func canCompile() throws {
         guard Sh.run(["swift", "--version"], timeout: 60).ok else {
             throw StudioError.value("the demo compiles and tests a small Swift package, and there is no Swift here. Install Xcode, or: xcode-select --install")
         }
-        try goOn(try home(), ["demo"] + (a.has("no-window") ? ["--no-window"] : []))
     }
+
+    /// The same for somebody who sits at the window and not at a terminal: another process plays it, in a window of its own.
+    public static func launch() throws -> String {
+        try canCompile()
+        guard !runs(Files.join(Scratch.dir(), name)) else { throw StudioError.value("The demo runs already, in a window of its own.") }
+        guard start() else { throw StudioError.runtime("The demo could not be started.") }
+        return "The demo opens in a window of its own. The agents in it follow a script, so it needs no account and costs nothing."
+    }
+    nonisolated(unsafe) static var start: () -> Bool = { Sh.detach([Config.studioBin(), "demo"], env: environment()) }
 
     /// An empty home. The demo before this one goes: there is nothing in it that anybody made.
     static func home() throws -> String {
@@ -116,6 +131,8 @@ public enum Demo {
                     }
                     say("           " + (seen ? "Answer in the window" + (here ? ", or here: " : ".") : "Your answer: ") + (here ? "y (yes), n (no), q (quit)" : ""))
                 }
+                // With nobody at a terminal the answer comes in the window, which goes on by itself; this process does not wait for it for ever.
+                if !here, now() - asked > patience { return o.set(true, "the demo waits for your answer in its window") }
                 guard let key = typed(0.5)?.trimmed.lowercased() else { continue }
                 if key.hasPrefix("q") { return o.set(true, "the demo waits for your answer; \(me) demo begins anew", ["delete it:  \(me) scratch remove \(name)"]) }
                 guard let yes = key.hasPrefix("y") ? true : key.hasPrefix("n") ? false : nil else { continue }
@@ -134,7 +151,7 @@ public enum Demo {
     }
 
     /// Shows the app's page of this home. false: there is no window program.
-    private static func shows() -> Bool {
+    nonisolated(unsafe) static var shows: () -> Bool = {
         Files.exists(Workbench.windowProgram()) && Sh.detach([Workbench.windowProgram()], env: ProcessInfo.processInfo.environment.merging(["STUDIO_PAGE": "app/\(app)"]) { $1 })
     }
 

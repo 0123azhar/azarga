@@ -262,7 +262,7 @@ public enum Patterns {
         var found = try find(days: days).first { $0.id == id }
         if found == nil { found = try find(days: 30).first { $0.id == id } }
         guard let p = found else { throw StudioError.value("no failure pattern \(id); `studio diag patterns` lists them") }
-        var out = ["# Fix a failure that keeps happening in Game Studio: \(impersonal(p.title))", "",
+        var out = ["# Fix a failure that keeps happening in Azarga: \(impersonal(p.title))", "",
                    "In \(p.days.count) days: \(impersonal(p.extent)) \(Diag.count(p.works.count, "work item")); the \(p.days.count) days before: \(p.before)×. Cause: \(p.cause.label.lowercased()). \(p.means)",
                    "Suggested: \(p.todo)", "", "## How it looks (secrets and names removed)"]
         for e in p.examples {

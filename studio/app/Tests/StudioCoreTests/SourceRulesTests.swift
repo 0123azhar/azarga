@@ -16,7 +16,6 @@ enum SourceRules {
         "monitor: \"vscode_ext_tried\"": "the version that was tried, not computed from the stored one",
         "monitor: \"vscode_ext_issues\"": "the current issues, not computed from the stored ones",
         "autoRefresh: \"usage_refresh_ts\"": "the current time, not computed from the stored one",
-        "runFallback: \"claude_probe_ts\"": "the current time, not computed from the stored one",
         "toolchain: \"toolchain\"": "a cache of what xcodebuild reports",
         "all: key": "the device attempts of one work item, whose steps run one at a time",
         "inject: \"sim\"": "the soak run is alone in its scratch home",

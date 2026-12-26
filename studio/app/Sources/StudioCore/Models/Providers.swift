@@ -63,7 +63,19 @@ public enum Providers {
     }
 
     public static func names() -> [String] {
-        Config.get("providers").obj.filter { $0.value["enabled"].optBool != false }.keys.sorted()
+        Config.get("providers").obj.filter { $0.value["enabled"].optBool != false && barred($0.key) == nil }.keys.sorted()
+    }
+
+    /// Why this agent may not run here, by `security.providers` and `security.sign_in`, which an organisation can fix (Managed). A simulated one uses nobody's service.
+    public static func barred(_ name: String) -> String? {
+        guard !Config.get("providers.\(name).sim").truthy else { return nil }
+        let allowed = Config.get("security.providers").strings, who = Managed.holds("security") ? "Your organisation allows" : "The security settings allow"
+        if !allowed.isEmpty, !allowed.contains(name) { return "\(who) only these agents on this Mac: \(allowed.joined(separator: ", "))." }
+        switch (Config.get("security.sign_in").s, Accounts.mode(name)) {
+        case ("key", .plan): return "\(who) agents only on an API key, so \(name) needs one."
+        case ("plan", .key): return "\(who) agents only on a subscription, so \(name) cannot run on an API key."
+        default: return nil
+        }
     }
 
     /// Local-only readiness for onboarding. Provider credentials remain owned by the desktop app/CLI.
@@ -145,19 +157,6 @@ public enum Providers {
 
 extension Providers {
 
-    /// Smallest possible headless run (about 1.5k tokens on the cheap model) to refresh the Claude quota reading.
-    public static func claudeProbe() throws -> Bool {
-        let before = try DB.one("SELECT MAX(id) m FROM quota WHERE pool='claude_sub'")!["m"].int
-        var spec = RunSpec(prompt: "Reply with the single word OK", cwd: Config.home())
-        spec.system = "You are a connectivity probe. Answer in one word."
-        spec.tier = "cheap"
-        spec.timeoutS = 90
-        spec.persist = false
-        let r = try Claude().run(spec, onSession: nil)
-        let after = try DB.one("SELECT MAX(id) m FROM quota WHERE pool='claude_sub'")!["m"].int
-        return r.ok && after > before
-    }
-
     /// Smallest value that satisfies a strict JSON schema (used by the simulated provider).
     static func simFill(_ schema: JSON) -> JSON { SimBackend.fill(schema) }
 
@@ -224,7 +223,7 @@ final class StudioBackendHost: BackendHost, RunObserver {
 
     func rateLimit(_ backend: String, _ info: JSON) throws -> Bool { try Quota.ingestClaude(info) }
     func throttled(_ backend: String, resetsAt: Double?, _ why: String) throws { try Quota.markThrottled(backend, resetsAt, why) }
-    func afterRun(_ backend: String) throws -> JSON? { try Quota.codexAfterRun() }
+    func afterRun(_ backend: String) throws -> JSON? { Quota.codexAfterRun() }
 
     func simulatedPool(_ pool: String, backend: String) {
         Quota.addPool(pool, ["provider": J(backend), "billing": "subscription", "auto": true, "members": "simulated", "check": "simulated"])

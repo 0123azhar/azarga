@@ -19,7 +19,7 @@ extension Factory {
         try agreed()
         try update(row, ["asked": 1, "onto": base])                                           // before the call: its answer can get lost
         do {
-            try Hub.merge(repo, n, how, head: head, title: publicTitle(row, p), body: row["issue"].optInt.map { "Closes #\($0)" } ?? "Work #\(row["work_id"].int) of Game Studio")
+            try Hub.merge(repo, n, how, head: head, title: publicTitle(row, p), body: row["issue"].optInt.map { "Closes #\($0)" } ?? "Work #\(row["work_id"].int) of Azarga")
         } catch {
             guard try Hub.view(repo, n).state == "MERGED" else {
                 try update(row, ["asked": 0])                                                 // refused; whoever merges it later answers for it
@@ -146,7 +146,7 @@ extension Factory {
         undo["next"] = J(tip)
         try update(row, ["undo": undo.dump()])
         try Hub.git(cwd, ["push", "-q", "--force-with-lease=refs/heads/\(branch):\(there)", "origin", "\(tip):refs/heads/\(branch)"])
-        let pull = try Hub.pull(repo, head: branch, base: Sync.base(p), title: "Revert “\(publicTitle(row, p))”", body: "\(why).\n\nWork #\(row["work_id"].int) of Game Studio.\n")
+        let pull = try Hub.pull(repo, head: branch, base: Sync.base(p), title: "Revert “\(publicTitle(row, p))”", body: "\(why).\n\nWork #\(row["work_id"].int) of Azarga.\n")
         // From here on this one pull request is followed. A second try would make a second one.
         try move(row, "reverting", ["note": why, "undo": (["pr": .int(pull.number), "url": J(pull.url), "head": J(tip), "was": J(there), "branch": J(branch), "why": J(why), "checks": J(checks)] as JSON).dump()])
         if let row = try DB.one("SELECT * FROM deliveries WHERE id=?", row["id"]) { try takeBack(p, repo, row) }

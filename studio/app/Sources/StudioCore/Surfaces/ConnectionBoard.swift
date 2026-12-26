@@ -39,7 +39,8 @@ extension Connections {
                 })
             }
             func wrong(_ say: String, _ fix: String) { j["trouble"] = ["say": J(say), "fix": J(fix)] }
-            if on.contains(p) {
+            if Config.get("providers.\(p).enabled") != false, let why = Providers.barred(p) { wrong(why, "account") }
+            else if on.contains(p) {
                 if !j["installed"].truthy { wrong("\(t.name) is not installed, so the studio cannot run it.", "install") }
                 else if keyed, look["ok"] == false || room["reason"].s.contains("not in the Keychain") { wrong("Its API key is not in the Keychain.", "account") }
                 else if look["ok"] == false { wrong("\(t.name) is not signed in.", "signin") }

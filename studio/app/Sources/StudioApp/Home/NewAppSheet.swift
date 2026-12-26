@@ -37,6 +37,7 @@ struct NewAppSheet: View {
             }
         }
         .padding(22).frame(width: 520)
+        .onAppear { if store.state["setup"]["items"].arr.contains(where: { $0["id"].s == "gh" && !$0["ok"].truthy }) { github = "none" } }
         .onChange(of: name) { if mode == "existing" { runCheck() } }
         .onChange(of: base) { if mode == "existing" { runCheck() } }
     }

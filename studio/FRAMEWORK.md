@@ -123,7 +123,7 @@ Globals named below: `DB` (SQLite through `Config.dbPath()`), `Cfg` (`Config.get
 - **Projects and work:** Projects, Studio scheduling policy, Experts specialist selection and budgets, Workflow nodes, Verification, Proof,
   RepairBrief, Board and Lessons policy, Prefs, Learn, Adaptive, Suggest, Diagnose, Decide (`AppState`), Approvals, Notify, Activity log, Bench,
   Soak, Replay, RunDump, Diag
-- **Models and quota:** Models, Quota, DirectUsage, Setup, Security, Config, the rest of DB (schema, audit chain, leases)
+- **Models and quota:** Models, Quota, PlanUsage, Setup, Security, Config, the rest of DB (schema, audit chain, leases)
 - **Apple, release and devices:** Apple, Simulator, DeviceRun, InfoPlistAudit, AppStoreConnect, Release, Restore, Sync, Git, SelfUpdateBatch
 - **UI drive and privacy:** UIDrive, DesktopDrive, Privacy, ScreenIndicator, WorkTerminal
 - **Surfaces:** CLI, OwnerMCP catalogue, MCPServer roles and catalogue, Remote OAuth and routes, ChatBot, StudioAgent, Guide, Connections,

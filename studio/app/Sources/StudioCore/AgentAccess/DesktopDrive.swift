@@ -5,7 +5,7 @@ import ApplicationServices
 import AppKit
 
 public enum DesktopDrive {
-    static let needAX = "Accessibility permission missing: allow Game Studio (or the terminal running studio) in System Settings > Privacy & Security > Accessibility"
+    static let needAX = "Accessibility permission missing: allow Azarga (or the terminal running studio) in System Settings > Privacy & Security > Accessibility"
 
     static func ready() throws {
         guard !UIDrive.locked() else { throw StudioError.value(UIDrive.lockedScreen) }
@@ -40,7 +40,7 @@ public enum DesktopDrive {
         let path = Files.join(Config.artifacts(project, workId), "desktop-\(fmtTime(now(), "HHmmss"))-\(Int.random(in: 100...999)).png")
         let r = Sh.run(["/usr/sbin/screencapture", "-x", path], timeout: 30)
         guard r.ok, Files.exists(path) else {
-            return ("", "screenshot failed; allow Screen Recording for Game Studio in System Settings > Privacy & Security")
+            return ("", "screenshot failed; allow Screen Recording for Azarga in System Settings > Privacy & Security")
         }
         _ = Sh.run(["/usr/bin/sips", "-Z", "1600", path], timeout: 30)
         return (path, "")

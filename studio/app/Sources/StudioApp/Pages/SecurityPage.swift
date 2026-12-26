@@ -71,7 +71,7 @@ struct SecurityPage: View {
                 })) {
                     settingLabel("Let remote apps approve releases",
                                  "When off, release, signing and upload approvals can only be given on this Mac. Remote apps can still see status and queue work.")
-                }.toggleStyle(.switch)
+                }.toggleStyle(.switch).managed("security.remote.approvals")
                 Divider().overlay(Theme.line)
                 Toggle(isOn: Binding(get: { remoteDiagnostics }, set: { on in
                     remoteDiagnostics = on
@@ -79,7 +79,7 @@ struct SecurityPage: View {
                 })) {
                     settingLabel("Let remote apps query the database and read logs",
                                  "Read-only SQL on every table and the studio's logs, secrets redacted. When off, remote apps still get the diagnostics triage, traces and diagnoses.")
-                }.toggleStyle(.switch)
+                }.toggleStyle(.switch).managed("security.remote.diagnostics")
                 Divider().overlay(Theme.line)
                 HStack {
                     settingLabel(signedIn == 1 ? "1 app is signed in" : "\(signedIn) apps are signed in",
@@ -102,7 +102,7 @@ struct SecurityPage: View {
                     settingLabel("Whole-desktop control",
                                  "Off by default. Engineer and QA agents can take screenshots and use the mouse and keyboard across all visible apps. Typed text is redacted from audit logs."
                                  + (privacy["desktop_expires"].optDbl.map { " Turns itself off at \(Date(timeIntervalSince1970: $0).formatted(date: .omitted, time: .shortened))." } ?? ""))
-                }.toggleStyle(.switch)
+                }.toggleStyle(.switch).managed("security.desktop_control.enabled")
                 if desktopControl {
                     permission("Accessibility", granted: accessibilityGranted) { _ = DesktopDrive.requestAccessibility(); refreshDesktopPermissions() }
                     permission("Screen Recording", granted: screenRecordingGranted) { _ = DesktopDrive.requestScreenRecording(); refreshDesktopPermissions() }

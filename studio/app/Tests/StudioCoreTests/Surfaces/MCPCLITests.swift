@@ -895,6 +895,8 @@ final class SoakTests: GitEnvBase {
 
 final class CLICommandsContractTests: ContractBase {
     func testCLICommands() {
+        let names = CLI.commands.map(\.name)
+        XCTAssertEqual(names.count, Set(names).count, "of two commands with one name only the first can be reached")
         assertGolden("cli.commands", .array(CLI.commands.map {
             ["name": J($0.name), "usage": J($0.usage), "help": J($0.help), "pos": [.int($0.pos.lowerBound), .int($0.pos.upperBound)]]
         }))

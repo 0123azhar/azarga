@@ -64,8 +64,8 @@ public enum Guide {
               commands: ["models"], tools: ["models_overview", "set_specialist", "set_work_model", "set_tier", "set_profile", "add_model", "onboard_provider",
                                             "add_provider", "remove_provider", "sign_out_provider", "set_reliability", "set_token_limit"]),
         .init(id: "usage", area: "Models and usage", title: "Usage, quota and run health", page: "usage",
-              what: "Plan usage per provider (read free through your Claude Code and Codex logins in the macOS Keychain, with each Keychain permission shown; if that fails you choose whether to fall back), the reserve kept for your own use, and failure rate, retries and tokens per step.",
-              commands: ["usage", "quota-set", "runs"], tools: ["usage_status", "set_quota_reserve", "refresh_usage", "usage_fallback", "set_usage"]),
+              what: "Plan usage per provider (Claude Code and Codex on this Mac are asked, which costs no tokens), the reserve kept for your own use, and failure rate, retries and tokens per step.",
+              commands: ["usage", "quota-set", "runs"], tools: ["usage_status", "set_quota_reserve", "refresh_usage", "set_usage"]),
         .init(id: "debug", area: "Models and usage", title: "Diagnostics and debug bundle", page: "diagnostics",
               what: "Find out why the studio misbehaves and fix it, or hand it to an outside agent. On the Diagnostics page, Health says what "
                   + "stops work now, what to do, and does the safe repairs with one click. Patterns groups the failures that keep happening by cause, so "
@@ -126,6 +126,14 @@ public enum Guide {
         .init(id: "health", area: "Safety", title: "Health and safety checks", page: "security",
               what: "Readiness checks, the security checkup (private data files, remote access, agent permissions), the tamper-evident audit log, tests on connected devices and fault-injection soak runs.",
               commands: ["doctor", "security", "audit-verify", "device-check", "soak"]),
+        .init(id: "organisation", area: "Safety", title: "Rules of an organisation", page: "security",
+              what: "A company fixes settings for its Macs with a configuration profile from any device management: which agents may run and who pays for them, remote access, phone chat, desktop control, the "
+                  + "sandbox and updates. Nobody can change them in the studio. The audit log can go to a file as JSON lines, which a log collector (SIEM) reads.",
+              commands: ["managed", "audit-export"]),
+        .init(id: "updates", area: "Safety", title: "New versions of the app", page: "home",
+              what: "The signed download asks GitHub once a day whether there is a newer version, says so on Home, and installs it with one click. It takes only an app with the same "
+                  + "signature and Apple's ticket, and keeps the version before it with a copy of your data. A build from source is updated with git pull and build_app.sh --install.",
+              commands: ["update"]),
         .init(id: "apple", area: "Safety", title: "Apple Developer account", page: "security",
               what: "Sign in to App Store Connect once with a team API key. The key is checked with Apple and stored for your macOS account only. Studio releases remain dry runs while automatic TestFlight upload is deferred for later validation; explicitly run gs release scripts use the same sign-in.",
               commands: ["apple"]),

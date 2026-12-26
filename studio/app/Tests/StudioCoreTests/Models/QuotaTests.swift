@@ -67,18 +67,10 @@ final class SharedQuotaStateTests: Base {
         XCTAssertEqual(try DB.kvGet("throttle").obj.keys.sorted(), names.sorted())      // a lost one would be started again at once
     }
 
-    func testUsageQuestionsAskedAndAnsweredAtOnce() throws {
+    func testPlansReadAtOnceAreAllRemembered() {
         let names = names
-        atOnce { _ = try Quota.fallback(names[$0], "no login", force: true) }
-        XCTAssertEqual(Quota.pendingAsks().obj.keys.sorted(), names.sorted())
-        atOnce { try Quota.clearAsk(names[$0]) }
-        XCTAssertEqual(Quota.pendingAsks().obj.keys.sorted(), [])                       // an answered question does not come back
-    }
-
-    func testKeychainReadsNotedAtOnceAreAllKept() {
-        let names = names
-        atOnce { DirectUsage.note(names[$0], keychain: "allowed", read: "ok") }
-        XCTAssertEqual(DirectUsage.status().obj.keys.sorted(), names.sorted())
+        atOnce { PlanUsage.note(names[$0]) { $0["read"] = "ok" } }
+        XCTAssertEqual(PlanUsage.status().obj.keys.sorted(), names.sorted())
     }
 
     func testFollowUpsFromReviewsThatEndAtOnceAreAllOffered() throws {
@@ -90,9 +82,10 @@ final class SharedQuotaStateTests: Base {
 
 /// A plan can change its windows: Codex's paid plans report five hours and a week, its free plan one window of 30 days ("43200m").
 final class PlanChangeTests: Base {
-    private func codexAnswers(_ windows: String) {
-        DirectUsage.keychain = { _ in ("allowed", #"{"tokens":{"access_token":"tok-c","account_id":"acc"}}"#, "") }
-        DirectUsage.http = { _, _ in (200, Data(#"{"plan_type":"free","rate_limit":{"allowed":true,"limit_reached":false,\#(windows)}}"#.utf8)) }
+    private func codexAnswers(_ window: JSON) {
+        let rpc = Quota.rpc
+        addTeardownBlock { Quota.rpc = rpc }
+        Quota.rpc = { _, _ in [nil, ["rateLimits": ["planType": "free", "primary": window]]] }
     }
 
     private func spend(_ tokens: Int, ago: Double) throws {
@@ -104,8 +97,8 @@ final class PlanChangeTests: Base {
         try Quota.record("codex_sub", "five_hour", 24, now() - 90_000, "provider-reported", "test")
         try Quota.record("codex_sub", "seven_day", 21, now() + 300_000, "provider-reported", "test")
         try DB.x("UPDATE quota SET ts=?", now() - 100_000)
-        codexAnswers(#""primary_window":{"used_percent":0,"limit_window_seconds":2592000,"reset_after_seconds":2592000}"#)
-        XCTAssertNil(DirectUsage.read("codex", auto: true).why)
+        codexAnswers(["usedPercent": 0, "windowDurationMins": 43200, "resetsAt": .double(now() + 2_592_000)])
+        XCTAssertNil(PlanUsage.read("codex").why)
         XCTAssertEqual(try Quota.latest("codex_sub").keys.sorted(), ["43200m"])
         XCTAssertEqual(try Quota.report().filter { $0["pool"].s == "codex_sub" }.map { $0["win"].s }, ["43200m"])
     }
@@ -113,8 +106,8 @@ final class PlanChangeTests: Base {
     /// One answer without a window does not prove that it is gone: work must not start on a week that was nearly used up minutes ago.
     func testAWindowMissingFromOneAnswerIsKeptForNow() throws {
         try Quota.record("codex_sub", "seven_day", 95, now() + 300_000, "provider-reported", "test")
-        codexAnswers(#""primary_window":{"used_percent":5,"limit_window_seconds":18000,"reset_after_seconds":18000}"#)
-        XCTAssertNil(DirectUsage.read("codex", auto: true).why)
+        codexAnswers(["usedPercent": 5, "windowDurationMins": 300, "resetsAt": .double(now() + 18000)])
+        XCTAssertNil(PlanUsage.read("codex").why)
         XCTAssertEqual(try Quota.latest("codex_sub").keys.sorted(), ["five_hour", "seven_day"])
         XCTAssertFalse(try Quota.providerState("codex")["eligible"].truthy)
     }
