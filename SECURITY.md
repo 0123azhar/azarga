@@ -16,7 +16,7 @@ The maintainer aims to acknowledge a report within 7 days and to agree a disclos
 
 ## Supported versions
 
-This is a source preview. Only the latest revision of `main` receives security fixes.
+This is a source preview. Only the latest release and the latest revision of `main` receive security fixes.
 
 ## Scope
 

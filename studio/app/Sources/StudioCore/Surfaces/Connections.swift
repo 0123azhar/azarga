@@ -17,7 +17,7 @@ public enum Connections {
         ["id": "xcode-tools", "kind": "server", "name": "Xcode tools", "builtin": true, "active": true, "pair": "xcode",
          "how": "Studio starts xcrun mcpbridge (stdio) on first use", "users": "studio + agents"],
         ["id": "vscode-tools", "kind": "server", "name": "VS Code tools", "builtin": true, "active": true, "pair": "vscode",
-         "how": "Game Studio MCP extension serves each VS Code window (studio vscode-ext)", "users": "studio + agents"],
+         "how": "Azarga MCP extension serves each VS Code window (studio vscode-ext)", "users": "studio + agents"],
     ]
 
     /// Apps that can be added (presets); deleted built-in clients come back through this list too.

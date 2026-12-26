@@ -112,7 +112,7 @@ public enum DB {
     static func damage(_ why: String) -> String? {
         guard why.contains("not a database") || why.contains("malformed") else { return nil }
         let script = Files.join(Config.gsHome(), "backups", "restore_app.sh")
-        return "studio.db is damaged (\(why)). To put a saved copy back, quit Game Studio and run in Terminal: \(script) list, then again with NAME --data instead of list"
+        return "studio.db is damaged (\(why)). To put a saved copy back, quit Azarga and run in Terminal: \(script) list, then again with NAME --data instead of list"
     }
 
     static func bind(_ st: OpaquePointer?, _ args: [JSONable?], from: Int32 = 1) { SQLiteDatabase.bind(st, args, from: from) }
@@ -160,7 +160,7 @@ public enum DB {
 
     public static func redact(_ s: String) -> String { Redactor.standard.redact(s) }
 
-    private static func auditBody(_ ts: JSON, _ actor: JSON, _ event: JSON, _ project: JSON, _ work: JSON, _ ref: JSON, _ data: JSON) -> String {
+    static func auditBody(_ ts: JSON, _ actor: JSON, _ event: JSON, _ project: JSON, _ work: JSON, _ ref: JSON, _ data: JSON) -> String {
         JSON.object(["ts": ts, "actor": actor, "event": event, "project": project, "work": work, "ref": ref, "data": data]).dump()
     }
 

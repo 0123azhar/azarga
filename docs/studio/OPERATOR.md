@@ -1,6 +1,6 @@
 # Studio operator guide
 
-`studio …` is the command line inside the app (`~/Applications/Game Studio.app/Contents/MacOS/studio`), or `studio/app/.build/release/studio` in a checkout; `studio help` lists every command. Each command prints one `OK:` or `FAIL:` line, then at most 20 lines.
+`studio …` is the command line inside the app (`~/Applications/Azarga.app/Contents/MacOS/studio`), or `studio/app/.build/release/studio` in a checkout; `studio help` lists every command. Each command prints one `OK:` or `FAIL:` line, then at most 20 lines.
 
 ## Start and stop
 
@@ -85,7 +85,7 @@ Repeat both modes for `device` and `feature`. Run queued Studio items with `stud
 | Item `failed` after 3 attempts | `studio status` shows the reason, the `failures` table of the database the whole record. Fix the cause, then `studio resume --work N` |
 | The studio process died | Start `studio serve` again; the work resumes from its checkpoint and reuses finished agent steps |
 | Pause or cancel | `studio pause|resume|cancel --work N`, `--project P`, or `pause --all` |
-| Integrity check | `studio audit-verify` (hash-chained audit log) |
+| Integrity check | `studio audit-verify` (hash-chained audit log); `studio audit-export FILE` writes it as JSON lines |
 
 ## 6. Authorize a release
 

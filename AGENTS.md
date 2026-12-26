@@ -3,7 +3,7 @@
 Read this first. It holds what earlier sessions had to find out, so that you need neither the whole source nor your own helper scripts.
 [CONTRIBUTING.md](CONTRIBUTING.md) has the rules for a change, [studio/README.md](studio/README.md) the parts and the settings.
 
-`studio` below is the command line of the app: `~/Applications/Game Studio.app/Contents/MacOS/studio`, or `studio/app/.build/debug/studio` after
+`studio` below is the command line of the app: `~/Applications/Azarga.app/Contents/MacOS/studio`, or `studio/app/.build/debug/studio` after
 `swift build --product studio` in `studio/app`. Every command prints `OK:` or `FAIL:` first and exits with 0 or 1.
 
 ## Begin and end a session
@@ -30,7 +30,7 @@ Read this first. It holds what earlier sessions had to find out, so that you nee
 | know how an earlier session did something, or where its time went | `studio session` lists them, `studio session ID` sums one up, `--search TEXT` finds the command, `--calls 40-45` shows calls in full |
 | wait for work | `studio watch 29`: returns when the item needs somebody, or after 9 minutes with FAIL; then run it again |
 | try something without touching the owner's data | `studio scratch new APP` (copy) or `studio scratch new --simulator iphone` (sample app, own simulator), then `studio scratch remove NAME` |
-| use the window of a Mac app | `studio window "Game Studio" tap "Settings" --save FILE`; impossible while the Mac's screen is locked |
+| use the window of a Mac app | `studio window Azarga tap "Settings" --save FILE`; impossible while the Mac's screen is locked |
 
 Never write to `studio.db` yourself, and never answer an approval or an owner's check for the owner.
 

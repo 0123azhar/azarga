@@ -1,4 +1,4 @@
-// Game Studio: the owner's window onto the studio, laid out like an AI-studio workspace: a navigation rail (home, each app,
+// Azarga: the owner's window onto the studio, laid out like an AI-studio workspace: a navigation rail (home, each app,
 // usage), a centre workspace with a prompt-style composer for new work, and a "Run settings" panel for providers, models and
 // effort. All data and actions come from StudioCore.AppState (see Store.swift). Folders follow the window: App (window, sidebar,
 // store), Design (shared look and helpers), then one folder per area; Pages holds the screens that need only one file.
@@ -25,10 +25,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ n: Notification) {
         NSApp.setActivationPolicy(.regular)                  // also when run as a bare binary, outside the .app bundle
         NSApp.activate(ignoringOtherApps: true)
+        if AppBundle.misplaced { offerToMove() }
         if let port = CaptureLive.requestedPort() {
             do { AppDelegate.captureLive = try CaptureLive.start(port: port).listener }
             catch { NSLog("live capture route not started: \(error)") }
         }
+    }
+
+    /// The settings of Claude Code, Codex and the phone service name the `studio` command inside the app. Where a downloaded app first runs from, that path is
+    /// gone with the next start.
+    @MainActor private func offerToMove() {
+        let ask = NSAlert()
+        ask.messageText = "Move \(AppBundle.name) to your Applications folder?"
+        ask.informativeText = "It still runs from the place it was downloaded to. Claude Code, Codex and your phone reach the studio through the app, and lose it from there."
+        for title in ["Move and Reopen", "Not Now"] { ask.addButton(withTitle: title) }
+        guard ask.runModal() == .alertFirstButtonReturn else { return }
+        do { Self.reopen(try AppBundle.move()) } catch { NSAlert(error: error).runModal() }
+    }
+
+    /// Quits, and opens the app at this path once this process has ended.
+    @MainActor static func reopen(_ app: String) {
+        guard settleEdits() else { return }
+        Sh.detach(["/bin/sh", "-c", "for i in $(seq 100); do kill -0 \(getpid()) 2>/dev/null || break; sleep 0.1; done; exec /usr/bin/open \"$0\"", app], env: ProcessInfo.processInfo.environment)
+        NSApp.terminate(nil)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }   // stays in the menu bar
@@ -49,7 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard !failed.isEmpty else { return true }
             let sorry = NSAlert()
             sorry.alertStyle = .warning
-            sorry.messageText = "Not saved, so Game Studio stays open."
+            sorry.messageText = "Not saved, so Azarga stays open."
             sorry.informativeText = failed.map(\.file.note).joined(separator: "\n")
             sorry.runModal()
             return false
@@ -68,12 +87,17 @@ struct StudioApp: App {
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
-        Window("Game Studio", id: "main") {
+        Window("Azarga", id: "main") {
             ContentView(page: Self.first).environmentObject(store)
         }
         .windowToolbarStyle(.unified)
         .defaultSize(width: 1440, height: 900)
         .windowResizability(.contentMinSize)
+        .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { store.background({ ["ok": true, "message": J(try AppUpdate.check())] }) { store.say($0); store.refresh() } }
+            }
+        }
         WindowGroup("Platform", id: "platform", for: PlatformRef.self) { $ref in     // one window per app + OS
             if let ref { PlatformWindow(ref: ref).environmentObject(store) }
         }
@@ -90,7 +114,7 @@ struct StudioApp: App {
             Text(store.state["status"].s)
             if !store.decisions.isEmpty { Text("\(store.decisions.count) item(s) need your decision") }
             Divider()
-            Button("Open Game Studio") {
+            Button("Open Azarga") {
                 openWindow(id: "main")
                 NSApp.activate(ignoringOtherApps: true)
             }

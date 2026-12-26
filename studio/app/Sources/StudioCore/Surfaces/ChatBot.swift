@@ -115,6 +115,7 @@ public enum ChatBot {
     /// Handle one Telegram update; returns the replies sent (for tests and the log).
     @discardableResult
     static func handle(_ u: JSON) throws -> [String] {
+        guard barred() == nil else { return [] }
         let m = u["message"]
         guard !m.isNull, let text = m["text"].str else { return [] }
         let chat = m["chat"]["id"].int, user = m["from"]["id"].int
@@ -128,23 +129,23 @@ public enum ChatBot {
         if s["user_id"].int == 0 {                                      // not paired yet: only /pair CODE
             let words = text.split(separator: " ")
             guard words.first == "/pair" || words.first == "/start", words.count == 2 else {
-                return try reply("This bot is not paired yet. Send /pair followed by the 6-digit code shown in the Game Studio app on your Mac.")
+                return try reply("This bot is not paired yet. Send /pair followed by the 6-digit code shown in the Azarga app on your Mac.")
             }
             let outcome = try? change { s -> String in
                 var p = s["pair"]
-                guard s["user_id"].int == 0, p["exp"].dbl > now() else { return "No pairing is open. Start one in the Game Studio app (Phone chat)." }
+                guard s["user_id"].int == 0, p["exp"].dbl > now() else { return "No pairing is open. Start one in the Azarga app (Phone chat)." }
                 if String(words[1]) == p["code"].s {
                     s["user_id"] = .int(user)
                     s["chat_id"] = .int(chat)
                     s["username"] = J(m["from"]["username"].str ?? m["from"]["first_name"].s)
                     s["pair"] = nil
                     _ = try? DB.audit("chat.paired", ["user": .int(user)])
-                    return "Paired. This chat now controls your Game Studio. Ask anything, e.g. “what is the studio doing?”. /status is instant, /new starts a fresh conversation."
+                    return "Paired. This chat now controls your Azarga. Ask anything, e.g. “what is the studio doing?”. /status is instant, /new starts a fresh conversation."
                 }
                 p["tries"] = .int(p["tries"].int + 1)
                 if p["tries"].int >= 5 { s["pair"] = nil } else { s["pair"] = p }
                 _ = try? DB.audit("chat.pair_failed", ["user": .int(user)])
-                return p["tries"].int >= 5 ? "Too many wrong codes. Start a new pairing in the Game Studio app." : "Wrong code."
+                return p["tries"].int >= 5 ? "Too many wrong codes. Start a new pairing in the Azarga app." : "Wrong code."
             }
             return try reply(outcome ?? "The studio database did not answer, so this chat is not paired. Send the code again.")
         }
@@ -225,12 +226,18 @@ public enum ChatBot {
     }
 
     /// The loop the login item runs. Backs off on network errors; exits when the token is gone or rejected.
+    /// Why the phone chat may not run, by `security.phone.allowed`, which an organisation can fix (Managed).
+    static func barred() -> String? {
+        Config.get("security.phone.allowed") == false ? "phone chat is not allowed on this Mac (security.phone.allowed)" : nil
+    }
+
     public static func run(log: (String) -> Void = { print($0); fflush(stdout) }) throws {
         guard !(tokenStore.get() ?? "").isEmpty else { throw StudioError.value("no Telegram bot token (run `studio phone setup`)") }
         _ = try? api("deleteWebhook", [:], 20)                       // polling and webhooks are exclusive
         log("OK: phone chat running as @\(load()["bot"].s)")
         var backoff = 2.0
         while true {
+            if let why = barred() { return log("OK: ended, \(why)") }                // a good end, so that the login item does not start it again
             do {
                 _ = try pollOnce()
                 backoff = 2
@@ -250,6 +257,7 @@ public enum ChatBot {
     static var plistPath: String { Files.join(NSHomeDirectory(), "Library", "LaunchAgents", "\(label).plist") }
 
     public static func start() throws -> String {
+        if let why = barred() { throw StudioError.value(why) }
         guard !load()["bot"].s.isEmpty else { throw StudioError.value("set up the bot first (`studio phone setup`)") }
         let logf = Files.join(Config.gsHome(), "logs", "chat.log")
         try Files.mkdir((logf as NSString).deletingLastPathComponent)

@@ -38,7 +38,8 @@ They showed what was configured, not whether it worked:
 ## What others allow
 
 - Anthropic asks products that are built on Claude to use API keys. People may sign in to the unmodified Claude Code with a plan of their own, and that is all the studio starts. Whoever
-  offers the studio to others should have them use a key. The free reading of the plan's usage (`DirectUsage`) uses Claude Code's own sign-in: leave it out of such a product.
+  offers the studio to others should have them use a key. No product may keep or pass on a sign-in to Claude, so the studio never opens one: how much of a plan is used it asks of Claude Code and Codex
+  themselves (`PlanUsage`: `claude -p /usage`, the app-server of Codex). Until December 2026 it read their sign-ins from the Keychain and asked undocumented addresses with them.
 - Google does not allow other software to use the sign-in of Gemini CLI, so a product uses a key there too.
 - The page names other makers' products and shows the icon of an app that is installed. It uses no logos of its own accord.
 

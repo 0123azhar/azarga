@@ -244,7 +244,7 @@ public enum VSCodeBridge {
                 return (w, root)
             }
         }
-        throw StudioError.value("no VS Code window has \(p["slug"].s) open with the Game Studio MCP extension (`studio workspace \(p["slug"].s)`, `studio vscode-ext`)")
+        throw StudioError.value("no VS Code window has \(p["slug"].s) open with the Azarga MCP extension (`studio workspace \(p["slug"].s)`, `studio vscode-ext`)")
     }
 
     static func tools(role: String, project: JSON?) -> [MCPServer.Tool] {

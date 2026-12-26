@@ -45,9 +45,9 @@ Proof   ✓ 3 of 3 goals are proven
    ./build_app.sh --install      # in azarga/studio/app; runs all tests first, which takes some minutes
    ```
    Does a test fail on your Mac? That is worth an [issue](https://github.com/0123azhar/azarga/issues). `./build_app.sh` alone still makes the app, in `dist/`.
-3. Open **Game Studio** and choose **Add app › Use existing repo**, or do it in Terminal:
+3. Open **Azarga** and choose **Add app › Use existing repo**, or do it in Terminal:
    ```sh
-   alias studio="$HOME/Applications/Game\ Studio.app/Contents/MacOS/studio"
+   alias studio="$HOME/Applications/Azarga.app/Contents/MacOS/studio"
    studio doctor                                   # is everything there that it needs?
    studio adopt ~/Developer/MyApp MyApp --check    # what it finds in your repository; changes nothing
    studio adopt ~/Developer/MyApp MyApp
@@ -84,14 +84,15 @@ Does it do better than a single agent, for the tokens it takes? Measure it on yo
 tokens, time and whether the result held.
 
 **For a company:** [Your code, your accounts, your data](docs/studio/TRUST.md) says what leaves the Mac, what agents may do, where that ends, and what
-is missing.
+is missing. [Azarga on the Macs of a company](docs/studio/MANAGED.md) shows how to fix its settings with your device management and how to collect its
+audit log.
 
 ## Good to know
 
 - **It is a preview** and changes often. Update with `git pull` and `studio/app/build_app.sh --install`; your data stays, and the
   previous version is kept ([more](studio/README.md#updating)).
-- **The names.** azarga is the project. The app is called **Game Studio**, its command `studio`, and its data is in `~/.game-studio`. They are older than
-  the name azarga and stay, so that installed copies go on working.
+- **The names.** azarga is the project and Azarga the app. Until December 2026 the app was called Game Studio, and its command `studio`, its data in
+  `~/.game-studio` and the toolkit `game-studio` keep their names, so that everything set up with them goes on working.
 - **What it is built on.** [SwilChain](https://github.com/0123azhar/swilchain-public), the Swift framework for agents, for Mac and iPhone apps. It is by
   the same author, has no dependencies and can be used in your own app.
 - **Only the toolkit?** Its agents, skills and scripts for Claude Code and Codex, for games with Godot too, work without the app:

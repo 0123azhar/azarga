@@ -82,10 +82,13 @@ public enum Components {
               "Which tools each specialist role may call.", uses: ["mcp_server", "files", "terminal", "web", "rag"], pages: ["specialists"]),
         .init("providers", "Providers, models and quota", .studio, "Providers.swift, Models.swift, Quota.swift", impl: "StudioBackendHost",
               "Provider setup, sign-in, models, effort and subscription quota.", uses: ["backends", "tracer"], pages: ["connections", "settings", "usage"]),
-        .init("usage_sign_in", "Usage from your sign-ins", .studio, "DirectUsage.swift", impl: "DirectUsage",
-              "Asks Claude and ChatGPT how much of your plans is used, with the sign-ins that Claude Code and Codex keep. The providers do not document these addresses.",
-              uses: ["providers"], pages: ["usage"], toggle: .setting("usage_sign_in"),
-              off: "The studio opens neither sign-in. It learns the usage from the agents' own commands if you allow that on the Usage page, or from the numbers you enter."),
+        .init("plan_usage", "Usage of your plans", .studio, "PlanUsage.swift", impl: "PlanUsage",
+              "Asks Claude Code and Codex on this Mac how much of your plans is used. That costs no tokens, and the studio opens no sign-in for it.",
+              uses: ["providers"], pages: ["usage"], toggle: .setting("plan_usage"),
+              off: "The studio knows only what Claude Code reports during its own runs, and the numbers you enter."),
+        .init("updates", "New versions", .studio, "AppUpdate.swift, AppBundle.swift", impl: "AppUpdate",
+              "Asks GitHub once a day whether there is a newer version, and installs it when you say so. Only the signed download does: a build from source is updated with git.",
+              pages: ["home"], toggle: .setting("updates"), off: "Nothing asks for new versions. You download them yourself."),
         .init("adaptive", "Adaptive routing", .studio, "Adaptive.swift", impl: "Adaptive", "Learns which model tier each kind of step needs.",
               uses: ["tracer", "lessons"], pages: ["usage", "settings"], toggle: .setting("adaptive.enabled"),
               off: "Model tiers stay at their configured defaults."),
@@ -206,6 +209,15 @@ public enum Components {
         case .setting(let key)?: return Config.get(key) != .bool(false)
         case .listed?: return !Config.get("components.off").strings.contains(id)
         case nil: return true
+        }
+    }
+
+    /// The setting that holds this switch, for a component that has one.
+    public static func setting(_ id: String) -> String? {
+        switch byId[id]?.toggle {
+        case .setting(let key)?: return key
+        case .listed?: return "components.off"
+        case nil: return nil
         }
     }
 

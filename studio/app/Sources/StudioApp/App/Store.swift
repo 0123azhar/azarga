@@ -156,7 +156,7 @@ final class Store: ObservableObject {
                 Task { @MainActor in
                     while self?.answering == true { try? await Task.sleep(for: .milliseconds(200)) }      // the restart would lose the answer
                     relaunchStudio()
-                    self?.say(["ok": true, "message": "Rebuilt Game Studio. This window is still the earlier version: quit it and open it again when you are ready."])
+                    self?.say(["ok": true, "message": "Rebuilt Azarga. This window is still the earlier version: quit it and open it again when you are ready."])
                 }
             }
         }
@@ -222,7 +222,7 @@ final class Store: ObservableObject {
     /// Show the state as it is now. A round of the timer reads it only when there can be news. `shown` runs once it is on screen.
     func refresh(byTimer: Bool = false, shown: (() -> Void)? = nil) {
         worker.run(byTimer ? "timer" : shown == nil ? "refresh" : "") { [weak self, quiet] in
-            if !quiet { Quota.autoRefresh(); Factory.autoRound() }       // these two look into the database whether it is time
+            if !quiet { Quota.autoRefresh(); Factory.autoRound(); AppUpdate.autoCheck() }       // these look into the database whether it is time
             if byTimer, self?.watch.due() != true { return }
             if !quiet { try? AppState.resumeFolders() }                  // a disk that was connected again
             do {
@@ -277,7 +277,7 @@ final class Store: ObservableObject {
     var known: Bool { state["error"].s.isEmpty }
     static let unknown = "Not known while the studio database cannot be read."
 
-    /// The bundled `studio` command (inside Game Studio.app), else the installed one.
+    /// The bundled `studio` command (inside Azarga.app), else the installed one.
     static var studioBin: String {
         let inBundle = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/studio").path
         return FileManager.default.isExecutableFile(atPath: inBundle) ? inBundle : "/opt/homebrew/bin/studio"

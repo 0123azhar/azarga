@@ -53,7 +53,7 @@
 		},
 		{
 			"label": "Build the app",
-			"detail": "Game Studio.app in studio/app/dist, against the pinned release; the installed app stays as it is",
+			"detail": "Azarga.app in studio/app/dist, against the pinned release; the installed app stays as it is",
 			"type": "process",
 			"command": "/usr/bin/env",
 			"args": ["-u", "SWILCHAIN_PATH", "${workspaceFolder}/studio/app/build_app.sh"],

@@ -57,7 +57,7 @@ enum Secrets {
     /// The line that keeps a secret. `security` cuts a line after 4,096 bytes without a word, and a key in hex is twice as long.
     static func command(_ account: String, _ value: String) throws -> String {
         let plain = Rx("^[A-Za-z0-9._~+/=:-]+$").test(value) && !value.hasPrefix("-")
-        let line = "add-generic-password -U -s \(service) -a \(account) -l \"Game Studio: API key for \(account)\" " + (plain ? "-w \(value)" : "-X " + value.utf8.map { String(format: "%02x", $0) }.joined()) + "\n"
+        let line = "add-generic-password -U -s \(service) -a \(account) -l \"Azarga: API key for \(account)\" " + (plain ? "-w \(value)" : "-X " + value.utf8.map { String(format: "%02x", $0) }.joined()) + "\n"
         guard line.utf8.count <= 4000 else { throw StudioError.value("this key is too long for the Keychain (\(value.utf8.count) characters; about \(plain ? 3800 : 1900) fit)") }
         return line
     }
@@ -84,7 +84,8 @@ public enum Accounts {
     }
 
     /// Test hook: one short question to a provider's own command line, in the environment that a run has.
-    static var cli: (_ bin: String, _ args: [String]) -> ShResult = { Sh.run([$0] + $1, env: Providers.childEnv(), timeout: 20) }
+    static var cli: (_ bin: String, _ args: [String]) -> ShResult = start
+    static func start(_ bin: String, _ args: [String]) -> ShResult { Sh.run([bin] + args, env: Providers.childEnv(), timeout: 20) }
 
     // ------------------------------------------------------------ what is set
 
@@ -101,6 +102,7 @@ public enum Accounts {
     /// Checks `key` with the provider, which costs nothing, keeps it in the Keychain and pays the provider's runs with it from now on.
     public static func use(key: String, for provider: String, url: String = "", limit: Double = 0) throws {
         guard Providers.allNames().contains(provider) else { throw StudioError.value("unknown provider \(provider)") }
+        try permit(.key)
         let key = key.trimmed, base = try address(url)
         guard key.utf8.count >= 12, key.utf8.count <= 4096, key.utf8.allSatisfy({ $0 > 0x20 && $0 < 0x7F }) else { throw StudioError.value("that is no API key: a key is one word of plain letters, digits and signs, and not longer than about 3,800 of them") }
         guard limit >= 0, limit.isFinite else { throw StudioError.value("a limit is a number from 0 (none) up") }
@@ -143,7 +145,15 @@ public enum Accounts {
         _ = try? Quota.releaseWaits("\(provider) has another limit")
     }
 
+    /// `security.sign_in` can allow only one of the two.
+    private static func permit(_ mode: Mode) throws {
+        guard [mode.rawValue, "any", ""].contains(Config.get("security.sign_in").s) else {
+            throw StudioError.value(mode == .key ? "agents may run only on a subscription here (security.sign_in)" : "agents may run only on an API key here (security.sign_in)")
+        }
+    }
+
     private static func switchTo(_ mode: Mode, _ provider: String) throws {
+        try permit(mode)
         try save(provider, Connections.merged(info(provider), ["mode": J(mode.rawValue)]))
         try DB.audit("provider.account", actor: "owner", ["provider": J(provider), "mode": J(mode.rawValue)])
         _ = try? Quota.releaseWaits("\(provider) is paid in another way")

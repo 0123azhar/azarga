@@ -419,14 +419,14 @@ public enum Projects {
         if Files.exists(studioBuild) {
             selfUpdates.enqueue {
                 let r = Sh.run([studioBuild, "--install"], cwd: Files.join(p["repo"].s, "studio", "app"), timeout: 2400)
-                guard r.ok else { throw StudioError.runtime("Could not rebuild Game Studio: \(r.text.trimmed.tail(500))") }
+                guard r.ok else { throw StudioError.runtime("Could not rebuild Azarga: \(r.text.trimmed.tail(500))") }
             }
             do {
                 _ = try selfUpdates.flush(saveRestorePoint: {
                     _ = try Restore.save(repo: p["repo"].s, note: "before studio self-update", auto: true)
                 }, relaunch: {})
-                return ["ok": true, "message": "Rebuilt Game Studio; relaunching…", "relaunch_studio": true]
-            } catch { return ["ok": false, "message": J("Could not rebuild Game Studio: \(error)")] }
+                return ["ok": true, "message": "Rebuilt Azarga; relaunching…", "relaunch_studio": true]
+            } catch { return ["ok": false, "message": J("Could not rebuild Azarga: \(error)")] }
         }
         let families = p["platforms"].strings.map(Projects.family)
         let platform = families.contains("macos") ? "macos" : families.contains(where: { ["ios", "ipados"].contains($0) }) ? "ios-sim" : ""

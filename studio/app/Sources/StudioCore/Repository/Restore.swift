@@ -1,7 +1,7 @@
 // Restore points: a guard rail for the studio improving itself (and any repo the owner wants to protect).
 //
 // A restore point = (1) the repo's working tree, uncommitted and untracked files included, saved as a commit under
-// tag `restore/<name>` without touching the checkout, index or branch; (2) a copy of the installed Game Studio.app;
+// tag `restore/<name>` without touching the checkout, index or branch; (2) a copy of the installed app;
 // (3) a consistent copy of studio.db (VACUUM INTO) and config.json. Kept in $GAME_STUDIO_HOME/backups/<name>/.
 // Restoring first saves the current state as a new point, so every restore can itself be undone; if that save misses something
 // the restore would replace, nothing is restored. The database goes back through SQLite's backup API, never as a file copy: this
@@ -16,7 +16,6 @@ import SQLite3
 public enum Restore {
     static let keepAuto = 5
     static func dir() -> String { Files.join(Config.gsHome(), "backups") }
-    static func installedApp() -> String { Files.join(NSHomeDirectory(), "Applications", "Game Studio.app") }
 
     /// The studio's own source repo (the toolkit), so changes to it are protected before they happen.
     /// An app without a folder is not: the path would then mean the folder that this process runs in.
@@ -41,14 +40,14 @@ public enum Restore {
         try Git.check(root, "tag", tag, open == all ? commit : try Git.snapshot(root, message, open))
         if open != all { try Git.check(root, "update-ref", ownRef(name), commit) }
 
-        let d = Files.join(dir(), name), appCopy = Files.join(d, "Game Studio.app"), dataCopy = Files.join(d, "studio.db")
+        let d = Files.join(dir(), name), appCopy = Files.join(d, AppBundle.file), dataCopy = Files.join(d, "studio.db")
         try Files.mkdir(d)
         var saved: [String] = ["code"]
         /// A copy that stopped half way (a full disk) is removed: `saved` lists only what can be restored.
         func keep(_ part: String, _ copy: String, _ complete: Bool) {
             if complete { saved.append(part) } else { try? FileManager.default.removeItem(atPath: copy) }
         }
-        if withApp, Files.exists(installedApp()) { keep("app", appCopy, Sh.run(["ditto", installedApp(), appCopy]).ok) }
+        if withApp, Files.exists(AppBundle.installed()) { keep("app", appCopy, Sh.run(["ditto", AppBundle.installed(), appCopy]).ok) }
         keep("data", dataCopy, (try? DB.x("VACUUM INTO ?", dataCopy)) != nil)
         if let c = Files.read(Files.join(Config.home(), "config.json")) { try Files.write(Files.join(d, "config.json"), c); saved.append("config") }
         let sent = push ? Sh.run(["git", "-C", root, "push", "-q", "origin", "refs/tags/\(tag)"]) : nil
@@ -58,9 +57,17 @@ public enum Restore {
         if let sent, !sent.ok { meta["push_error"] = J(sent.err.trimmed.cut(200)) }
         for (flag, paths) in Git.leftAlone(root) where !paths.isEmpty { meta["left_alone"][flag] = J(paths.joined(separator: "\n")) }    // one text: restore_app.sh reads it
         try Files.write(Files.join(d, "meta.json"), meta.dump(indent: 1))
+        keepScript(from: Files.join(Config.toolkit(), "..", ".."))
         _ = try? DB.audit("restore.saved", project: nil, ["name": J(name), "repo": J(root), "auto": .bool(auto)])
         if auto { prune(root) }
         return meta
+    }
+
+    /// restore_app.sh needs no working app, so it stands beside the points. `tree`: the repository, or the parts of it that an app carries.
+    static func keepScript(from tree: String) {
+        let script = Files.join(tree, "studio", "app", "restore_app.sh"), place = Files.join(dir(), "restore_app.sh")
+        guard let text = Files.read(script), text != Files.read(place), (try? Files.write(place, text)) != nil else { return }
+        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: place)
     }
 
     public static func list() -> [JSON] {
@@ -160,10 +167,10 @@ public enum Restore {
 
     private static func putBack(_ m: JSON, code: Bool, app: Bool, data: Bool) throws -> (JSON, [String]) {
         let d = Files.join(dir(), m["name"].s), repo = m["repo"].s, has = m["saved"].strings
-        let savedDB = Files.join(d, "studio.db"), app = app && has.contains("app") && Files.exists(Files.join(d, "Game Studio.app"))
+        let savedDB = Files.join(d, "studio.db"), installed = AppBundle.installed(), copy = AppBundle.copy(in: d) ?? "", app = app && has.contains("app") && !copy.isEmpty
         if data, !has.contains("data") || !Files.exists(savedDB) { throw StudioError.value("restore point \(m["name"].s) has no studio data; nothing was restored") }
         let before = try save(repo: repo, note: "before restoring \(m["name"].s)", withApp: app)
-        for part in (app && Files.exists(installedApp()) ? ["app"] : []) + (data ? ["data"] : []) where !before["saved"].strings.contains(part) {
+        for part in (app && Files.exists(installed) ? ["app"] : []) + (data ? ["data"] : []) where !before["saved"].strings.contains(part) {
             throw StudioError.runtime("the current \(part) could not be saved first (is the disk full?); nothing was restored")
         }
         var prepared: Conn?
@@ -181,10 +188,10 @@ public enum Restore {
             done.append("code: \(repo) at \(m["head"].s.isEmpty ? m["commit"].s : m["head"].s)\(m["dirty"].truthy ? " + uncommitted edits" : "")")
         }
         if app {
-            _ = Sh.run(["rm", "-rf", installedApp()])
+            _ = Sh.run(["rm", "-rf", installed])
             try Files.mkdir(Files.join(NSHomeDirectory(), "Applications"))
-            guard Sh.run(["ditto", Files.join(d, "Game Studio.app"), installedApp()]).ok else { throw StudioError.runtime("could not copy the app back") }
-            done.append("app: \(installedApp()) restored (quit and reopen it)")
+            guard Sh.run(["ditto", copy, installed]).ok else { throw StudioError.runtime("could not copy the app back") }
+            done.append("app: \(installed) restored (quit and reopen it)")
         }
         if let prepared {
             try replaceDatabase(with: prepared)

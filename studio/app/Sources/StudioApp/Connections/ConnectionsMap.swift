@@ -68,7 +68,7 @@ struct ConnectionsMap: View {
     private var studio: some View {
         VStack(spacing: 4) {
             Image(systemName: "gamecontroller.fill").font(.title2).foregroundStyle(Theme.accent)
-            Text("Game Studio").font(.callout.weight(.semibold)).foregroundStyle(Theme.text)
+            Text("Azarga").font(.callout.weight(.semibold)).foregroundStyle(Theme.text)
             Text(store.state["running"].truthy ? "at work" : "ready").font(.caption).foregroundStyle(Theme.muted)
         }
         .frame(width: hub.width, height: hub.height)

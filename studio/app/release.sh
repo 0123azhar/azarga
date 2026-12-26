@@ -1,7 +1,8 @@
 #!/bin/bash
 # Releases the version in plugins/game-studio/.claude-plugin/plugin.json from your Mac. Usage: studio/app/release.sh NOTES.md [--install]
 # NOTES.md holds only what is new, for the people who use azarga; the script adds the rest of the text. Run it on main after the merge.
-# The release is made only after every check passed for exactly the commit it names. --install then builds and installs the app.
+# The release is made only after every check passed for exactly the commit it names. With a "Developer ID Application" certificate in the keychain and
+# STUDIO_NOTARY_PROFILE set, it carries the signed and notarized app, and installed copies find it there. --install then builds and installs the app.
 set -euo pipefail
 NOTES="${1:-}"; case "$NOTES" in ""|/*) ;; *) NOTES="$PWD/$NOTES" ;; esac
 cd "$(dirname "$0")"
@@ -25,21 +26,34 @@ OK=1; wait $A || OK=0; wait $B || OK=0
 cat "$OUT/pinned" "$OUT/toolkit"
 [ $OK = 1 ] || fail "v$V is not released"
 
+# The app is packaged before the release is made: when Apple refuses it, nothing has been published yet.
+FILES=()
+if [ -n "${STUDIO_NOTARY_PROFILE:-}" ]; then
+  ./build_app.sh --package > "$OUT/package" 2>&1 || { tail -15 "$OUT/package"; fail "v$V is not released: the app could not be packaged"; }
+  [ -s dist/update.json ] || { tail -15 "$OUT/package"; fail "v$V is not released: the app is not signed with a Developer ID and notarized"; }
+  FILES=("dist/Azarga-$V.dmg" "dist/Azarga-$V.zip" "dist/Azarga-$V.cdx.json" dist/SHA256SUMS dist/azarga.rb dist/update.json)
+  KIND="The Azarga Mac app with its \`studio\` CLI, signed and notarized: open \`Azarga-$V.dmg\` and drag it to Applications. The source has the game-studio toolkit for Claude Code and OpenAI Codex, too."
+  UPDATE="Azarga shows the new version on Home; one click installs it. From source: pull, then \`studio/app/build_app.sh --install\`."
+else
+  KIND="A public source release of azarga: the Azarga Mac app and \`studio\` CLI, plus the game-studio toolkit for Claude Code and OpenAI Codex. It is source only: no signed or notarized app is published. Try it without an account, then build the app: [README](https://github.com/0123azhar/azarga/blob/v$V/README.md#see-it-in-a-minute-without-an-account)."
+  UPDATE="pull and rebuild from source with \`studio/app/build_app.sh --install\`."
+fi
+
 SW="$(python3 -c 'import json; print([p for p in json.load(open("Package.resolved"))["pins"] if p["identity"]=="swilchain-public"][0]["state"]["version"])')"
 AT="https://github.com/0123azhar/azarga/blob/v$V"
 {
-  echo "A public source release of azarga: the Game Studio Mac app and \`studio\` CLI, plus the game-studio toolkit for Claude Code and OpenAI Codex. It is source only: no signed or notarized app is published. Try it without an account, then build the app: [README]($AT/README.md#see-it-in-a-minute-without-an-account)."
+  echo "$KIND"
   echo; echo "**Requirements:** Xcode 26 or later to build it, macOS 14 or later to run it, and Python 3.11 or later for the toolkit check. Built on [SwilChain $SW](https://github.com/0123azhar/swilchain-public/releases/tag/$SW)."
   echo; cat "$NOTES"
   echo; echo "**Checks**, on the maintainer's Mac ($(sw_vers -productName) $(sw_vers -productVersion), $(xcodebuild -version 2> /dev/null | head -1 || echo "Command Line Tools")): $(grep -o '[0-9]* tests passed' "$OUT/pinned" | head -1) against the pinned SwilChain; \`check.sh toolkit\`."
-  echo; echo "**Updating:** pull and rebuild from source with \`studio/app/build_app.sh --install\`. This preview has no automatic updater."
+  echo; echo "**Updating:** $UPDATE"
   echo; echo "**Licence:** MIT ([LICENSE.txt]($AT/LICENSE.txt)). The azarga name and icon are covered by [TRADEMARKS.md]($AT/TRADEMARKS.md)."
   echo; echo "**Security:** report vulnerabilities privately through this repository's Security tab ([SECURITY.md]($AT/SECURITY.md)). The maintainer aims to acknowledge reports within 7 days."
 } > "$OUT/notes.md"
-gh release create "v$V" --target "$C" --title "azarga $V: source preview" --notes-file "$OUT/notes.md" > /dev/null || fail "GitHub did not make the release v$V"
+gh release create "v$V" ${FILES[@]+"${FILES[@]}"} --target "$C" --title "azarga $V$([ ${#FILES[@]} -gt 0 ] || echo ": source preview")" --notes-file "$OUT/notes.md" > /dev/null || fail "GitHub did not make the release v$V"
 echo "OK: released v$V (${C:0:7})"
 
 [ "${2:-}" = --install ] || exit 0
 # A scheduler or an MCP server of the installed app would lose its program in the middle of its work.
-if pgrep -f "Game Studio.app/Contents/MacOS/studio (run|mcp)" > /dev/null; then fail "not installed: the studio is working (studio watch says when it has ended); then run studio/app/build_app.sh --install"; fi
+if pgrep -f "(Azarga|Game Studio).app/Contents/MacOS/studio (run|mcp)" > /dev/null; then fail "not installed: the studio is working (studio watch says when it has ended); then run studio/app/build_app.sh --install"; fi
 ./build_app.sh --install

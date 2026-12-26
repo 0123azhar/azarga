@@ -27,11 +27,11 @@ public enum Apple {
         let built = sh(["swift", "build", "-c", "debug", "--product", "StudioApp", "--build-path", out] + pinnedResolution, timeout: 2400, cwd: packageRoot)
         guard built.0 == 0 else { throw StudioError.value("SwiftPM QA build failed: \(built.1.trimmed.tail(600))") }
         let bin = Files.join(out, "debug", "StudioApp")
-        let app = Files.join(out, "Game Studio QA.app")
+        let app = Files.join(out, "Azarga QA.app")
         let macos = Files.join(app, "Contents", "MacOS")
         try Files.mkdir(macos)
         try FileManager.default.copyItem(atPath: bin, toPath: Files.join(macos, "StudioApp"))
-        try Files.write(Files.join(app, "Contents", "Info.plist"), "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleName</key><string>Game Studio QA</string><key>CFBundleDisplayName</key><string>Game Studio QA</string><key>CFBundleIdentifier</key><string>local.game-studio.qa.\(UUID().uuidString)</string><key>CFBundleExecutable</key><string>StudioApp</string><key>CFBundlePackageType</key><string>APPL</string><key>LSMinimumSystemVersion</key><string>14.0</string></dict></plist>")
+        try Files.write(Files.join(app, "Contents", "Info.plist"), "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleName</key><string>Azarga QA</string><key>CFBundleDisplayName</key><string>Azarga QA</string><key>CFBundleIdentifier</key><string>local.game-studio.qa.\(UUID().uuidString)</string><key>CFBundleExecutable</key><string>StudioApp</string><key>CFBundlePackageType</key><string>APPL</string><key>LSMinimumSystemVersion</key><string>14.0</string></dict></plist>")
         return (app, out)
     }
     // (pattern, what the owner has to do). Checked in order.

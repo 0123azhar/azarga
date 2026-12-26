@@ -99,7 +99,7 @@ private struct ShareLine: View {
     }
 }
 
-/// The part that is kept for the owner, the reading and what to do when it fails.
+/// The part that is kept for the owner, the reading and how it is made.
 private struct PlanDetails: View {
     @EnvironmentObject var store: Store
     let window: JSON, account: JSON
@@ -107,7 +107,7 @@ private struct PlanDetails: View {
     private var kept: Double { Quota.reserveKey(window["win"].s).flatMap { store.keeping[$0] } ?? window["kept"].dbl }
 
     var body: some View {
-        let k = account["keychain"], p = account["provider"].s, pool = Quota.pool(window["pool"].s) ?? .null
+        let pool = Quota.pool(window["pool"].s) ?? .null
         Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 9) {
             if !window.isNull {
                 LinkFact("Kept for you", "") {
@@ -119,24 +119,9 @@ private struct PlanDetails: View {
                 LinkFact("Counts toward it", pool["members"].s)
                 LinkFact("Where to compare", pool["check"].s)
             }
-            LinkFact("Sign-in", Self.signIn(k, p))
-            LinkFact("If that fails", "") {
-                Picker("If the reading fails", selection: Binding(get: { account["fallback"].s }, set: { c in store.act { try Quota.answerFallback(p, c) } })) {
-                    Text("Ask me").tag("ask"); Text("Read it another way").tag("always"); Text("Do without").tag("never")
-                }.labelsHidden().fixedSize()
-                Text(p == "claude" ? "The other way is a tiny run of Claude, about 1.5k tokens." : "The other way is Codex itself on this Mac. It costs no tokens.").foregroundStyle(Theme.muted)
-            }
+            LinkFact("How it is read", account["reading"].s)
         }
         .padding(.leading, 18)
-    }
-
-    /// The permission of the macOS Keychain and what the last reading through it gave.
-    private static func signIn(_ k: JSON, _ provider: String) -> String {
-        let kc = k["keychain"].s, item = firstNonEmpty(k["item"].s, DirectUsage.items[provider] ?? "")
-        if kc == "off" { return "not used: you switched off Usage from your sign-ins on the Components page" }
-        let perm = ["allowed": "allowed", "not found": "no saved sign-in found", "denied": "access denied", "no answer": "the question for permission was not answered", "error": "error", "": "not asked yet"][kc] ?? kc
-        let fix = kc == "denied" || kc == "no answer" ? ". Press Read now and choose Always Allow, or allow it in Keychain Access › \(item) › Access Control" : ""
-        return "\(item) in the Keychain: \(perm)" + (k["ts"].dbl > 0 ? ", \(Crew.when(k["ts"]))" : "") + (k["read"].s == "ok" ? ", read from \(k["source"].s)" : k["read"].s.isEmpty ? "" : ", \(k["read"].s)") + fix
     }
 }
 

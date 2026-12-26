@@ -33,7 +33,7 @@ extension Factory {
         return out.lines.filter { !localPath.test($0) }.joined(separator: "\n").trimmed
     }
 
-    static func publicTitle(_ row: JSON, _ p: JSON) -> String { firstNonEmpty(publicText(row["title"].s, p), "Work #\(row["work_id"].int) of Game Studio") }
+    static func publicTitle(_ row: JSON, _ p: JSON) -> String { firstNonEmpty(publicText(row["title"].s, p), "Work #\(row["work_id"].int) of Azarga") }
 
     /// What the pull request says.
     static func body(_ row: JSON, _ w: JSON, _ p: JSON) throws -> String {
@@ -49,7 +49,7 @@ extension Factory {
         let open = try findings(p, row, row["built"].s).count
         if open > 0 { proof.append("The review left \(open) finding\(open == 1 ? "" : "s") open.") } else if row["seen"].s == row["built"].s { proof.append("Reviewed by an agent that did not write it.") }
         out.append(proof.joined(separator: " "))
-        out.append("Work #\(w["id"].int) of Game Studio.")
+        out.append("Work #\(w["id"].int) of Azarga.")
         return out.filter { !$0.isEmpty }.joined(separator: "\n\n") + "\n"
     }
 }

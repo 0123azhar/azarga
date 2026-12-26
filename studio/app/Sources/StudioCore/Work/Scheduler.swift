@@ -258,13 +258,14 @@ public final class Scheduler {
     }
 
     /// What has to go on when no work is left: expired leases and approvals, batched notifications and pushes that failed, old test results and
-    /// screenshots of the desktop. Every round does it. A scheduler ends when nothing is runnable, so the open app does it while none runs.
+    /// screenshots of the desktop, and the audit log's file. Every round does it. A scheduler ends when nothing is runnable, so the open app does it while none runs.
     public static func housekeeping() throws {
         for lease in try DB.leasesExpire() { try DB.audit("lease.expired", ref: lease["resource"].str, ["holder": lease["holder"]]) }
         try Approvals.expire()
         try Notify.flush()
         Diag.tidyArtifacts()
         Privacy.purgeScreenshots(spare: 600)
+        AuditLog.keepUp()
     }
 
     /// One scheduling round. Returns the ids started.

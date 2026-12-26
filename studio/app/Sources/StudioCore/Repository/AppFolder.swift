@@ -38,7 +38,7 @@ public enum AppFolder {
         guard let d = opendir(folder) else {
             let reason = errno
             return reason == EPERM
-                ? (.denied, "macOS does not let this app read \(folder).", "Allow it in System Settings > Privacy & Security > Files and Folders, then open Game Studio again.")
+                ? (.denied, "macOS does not let this app read \(folder).", "Allow it in System Settings > Privacy & Security > Files and Folders, then open Azarga again.")
                 : (.gone, "The folder \(folder) cannot be read: \(String(cString: strerror(reason))).", choose)
         }
         closedir(d)

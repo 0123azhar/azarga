@@ -12,12 +12,13 @@ for the App Store or is merged on GitHub needs your yes for exactly that version
 | To | What | When | Switch it off |
 |---|---|---|---|
 | Your model provider: Anthropic, OpenAI, Google, or your own gateway | The task, the code that the agent reads, the output of its commands | While an agent works | **Connections**: only the providers you add are used. Per app: `studio policy APP --set '{"providers": ["claude"]}'` |
-| `api.anthropic.com`, `chatgpt.com` | The sign-in that Claude Code or Codex keeps on this Mac, to ask how much of your plan is used. The answer is a percentage. The providers do not document these addresses | At most every 5 minutes while the studio runs | `studio components usage_sign_in --off` |
+| Your model provider | The question how much of your plan is used. Claude Code and Codex ask it themselves, with the sign-in that they keep: the studio opens no sign-in and holds no token. The answer is a percentage | At most every 5 minutes while the studio runs, only for an agent on a plan | `studio components plan_usage --off` |
 | A search engine and the pages it finds | Search words and addresses, chosen by the research agent | When a step looks something up | `studio components web --off` |
 | GitHub | Commits, branches, pull requests | Only if you turn the Factory on for an app, or create a repository with `--github` | Off until you turn it on |
 | App Store Connect | A signed request that checks your key | Only after `studio apple connect`. The studio's own releases are dry runs for now | Off until you connect it |
 | Telegram, ntfy, iMessage | Messages to you, with secrets taken out | Only if you set one up | Off until you set it up |
 | Cloudflare | The studio's remote page, for example for ChatGPT on your phone | Only while remote access runs | Off until you start it: `studio remote stop` |
+| GitHub | The question whether there is a newer version: a download of `update.json` from the releases page, without anything about you or your work | Once a day, and only from a signed download. An app that you built never asks | `studio components updates --off` |
 | npm, GitHub, Hugging Face | Downloads: the agents' command lines (a pinned version, checked against its SHA-512), the SwilChain package, the optional search model | When you press Install, build, or run `embed_model.sh` | Install them yourself |
 
 What a provider does with what it receives, how long it keeps it and whether it trains on it, is a matter of your plan with that provider. For company
@@ -77,11 +78,16 @@ amount for the month, and no run starts beyond it. Each work item has a limit of
 - **Provider and key.** `studio connections key PROVIDER --url GATEWAY --limit AMOUNT` runs an agent on your company's key and through your gateway.
   Whether a personal plan may be used for automated work at your company is a question for the provider's terms, and a key of your own answers it.
 - **Your own signed build.** `studio/app/build_app.sh --package` makes a universal disk image. With `STUDIO_SIGN_ID` and `STUDIO_NOTARY_PROFILE` it is
-  signed with your Developer ID and notarized, ready for your device management. There is no official signed build yet.
+  signed with your Developer ID and notarized, ready for your device management, and a list of its parts (CycloneDX) lies beside it. There is no official
+  signed build yet.
+- **Rules for every Mac.** A configuration profile from your device management fixes settings that nobody can change in the studio: which agents may run,
+  that they run only on an API key, remote access, phone chat, desktop control, the sandbox. See [Azarga on the Macs of a company](MANAGED.md).
+- **The audit log in your own system.** `security.audit_file` or `studio audit-export FILE` writes it as JSON lines for a log collector, and its chain of
+  hashes can be checked there again.
 - **Rules per app.** `studio policy APP` holds what agents may write, which checks have to pass, which providers are allowed and what they must know.
 - **Review.** It is all source code under the MIT licence, with one dependency by the same author. `studio/app/check.sh pinned` runs its tests, without
   an account and without a network connection to any provider. What the studio writes into your repository is yours (see `NOTICE.md`).
 
-**What it does not have.** One Mac and one owner: no central administration, no single sign-on, no roles for several people. No certificate such as
-SOC 2 or ISO 27001, no support contract, no automatic updates. It is a source preview, and only the latest revision gets security fixes.
+**What it does not have.** One Mac and one owner: no console that shows all Macs, no single sign-on, no roles for several people. No certificate such as
+SOC 2 or ISO 27001 and no support contract. It is a source preview, and only the latest revision gets security fixes.
 Vulnerabilities go through `SECURITY.md`.

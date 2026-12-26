@@ -114,7 +114,7 @@ struct ReliabilitySettings: View {
         Setting(label: label) {
             Toggle(label, isOn: Binding(get: { Config.get(key).truthy }, set: { v in
                 store.act { AppState.change("\(label): \(v ? "on" : "off")") { try Config.set(key, .bool(v)) } }; tick += 1
-            })).labelsHidden().toggleStyle(.switch)
+            })).labelsHidden().toggleStyle(.switch).managed(key)
         }
     }
     func number(_ label: String, _ key: String, _ opts: [String]) -> some View {
@@ -234,5 +234,12 @@ struct WorkBudget: View {
     func save(_ v: Int?) {
         shown = false
         store.act { AppState.change("Work #\(id) budget: \(v.map { limitText("work_token_budget", $0) } ?? "default")") { try Models.setWorkBudget(id, v) } }
+    }
+}
+
+extension View {
+    /// Locked, with the reason, where a profile of the organisation fixed this setting (Managed).
+    @ViewBuilder func managed(_ key: String?) -> some View {
+        if let key, Managed.holds(key) { disabled(true).help("Your organisation manages this setting.") } else { self }
     }
 }

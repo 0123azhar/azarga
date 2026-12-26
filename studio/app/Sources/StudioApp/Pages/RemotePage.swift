@@ -75,9 +75,9 @@ struct RemotePage: View {
             Card(title: "Connect ChatGPT", component: "mcp_server") {
                 ForEach(Array(["Start remote access above and copy the connector URL.",
                                "Open ChatGPT in your browser and click Plugins in the main sidebar (not in Settings).",
-                               "Choose + › Add custom MCP server: name it Game Studio, paste the URL, choose OAuth as the authentication.",
+                               "Choose + › Add custom MCP server: name it Azarga, paste the URL, choose OAuth as the authentication.",
                                "ChatGPT opens the studio sign-in page. Enter the code this app shows, then Allow.",
-                               "In a chat, turn on the Game Studio plugin and ask, e.g. “what is the studio doing?”"].enumerated()), id: \.offset) { i, t in
+                               "In a chat, turn on the Azarga plugin and ask, e.g. “what is the studio doing?”"].enumerated()), id: \.offset) { i, t in
                     HStack(alignment: .top, spacing: 10) {
                         Text("\(i + 1)").font(.caption.weight(.bold)).frame(width: 20, height: 20).background(Circle().fill(Theme.accent.opacity(0.2))).foregroundStyle(Theme.accent)
                         Text(t).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true)
