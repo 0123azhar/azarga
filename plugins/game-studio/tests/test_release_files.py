@@ -44,7 +44,7 @@ class ReleaseFiles(unittest.TestCase):
         self.run_it()
         bom = lambda: json.loads((self.dist / "Azarga-1.2.3.cdx.json").read_text())
         self.assertEqual([(c["name"], c["version"]) for c in bom()["components"]], [("swilchain-public", "0.4.8")])
-        self.resource("swilchain", "local /Users/somebody/swilchain b2d17a9"); self.run_it()
+        self.resource("swilchain", "local /Volumes/somebody/swilchain b2d17a9"); self.run_it()
         self.assertEqual(bom()["components"][0]["version"], "local"); self.assertNotIn("somebody", json.dumps(bom()))
 
 if __name__ == "__main__": unittest.main()
