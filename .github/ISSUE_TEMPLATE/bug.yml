@@ -1,0 +1,33 @@
+name: Something is wrong
+description: The studio did what it should not, or not what it says
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what should have happened?
+    validations:
+      required: true
+  - type: textarea
+    id: again
+    attributes:
+      label: How can it be seen again?
+      description: The command or the clicks. If `studio demo` shows it too, say so. Then nobody needs your app to find the cause.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: What `studio doctor` prints
+      description: It names folders of your Mac. Take out what is nobody's business.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: From "About Game Studio", or from `git rev-parse --short HEAD`
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: Never paste keys, tokens or somebody else's data. A weakness in security goes to the **Security** tab, not into an issue.

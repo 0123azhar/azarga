@@ -13,7 +13,7 @@ struct AgentPage: View {
     @State private var confirmNewConversation = false
     @State private var transcriptAtBottom = true
     @State private var showAbout = false
-    @AppStorage(Origins.key) private var originsShown = true
+    @AppStorage(Origins.key) private var originsShown = Origins.atFirst
     static let can = ["Explain the studio and its live state: apps, work, phases, models, usage, quotas",
                       "Queue, pause, resume, retry or cancel work; start or pause the studio",
                       "Change models, the token profile, specialists, platforms and quota reserves",

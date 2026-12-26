@@ -64,13 +64,13 @@ final class Store: ObservableObject {
     private func housekeeping() {
         keeper.run("housekeeping") {
             if !Scheduler.isRunning() { try? Scheduler.housekeeping() }
-            Connections.lookAtAgents(after: 3600)                       // Home says when an agent was signed out
+            if !DemoNote.shown { Connections.lookAtAgents(after: 3600) }     // Home says when an agent was signed out
         }
     }
 
     /// Ask the agents' command lines who is signed in, unless they were asked a moment ago.
     func lookAtAgents(after age: Double = 600) {
-        guard !quiet else { return }
+        guard !quiet, !DemoNote.shown else { return }
         keeper.run("agents") { [weak self] in if !Connections.lookAtAgents(after: age).obj.isEmpty { self?.refresh() } }
     }
 
@@ -127,7 +127,7 @@ final class Store: ObservableObject {
     @Published var device: JSON = [:]
     private var deviceTimer: Timer?, deviceBusy = false
     func refreshDevice() {
-        guard !deviceBusy else { return }
+        guard !deviceBusy, !DemoNote.shown else { return }                  // a demo has nothing to do with the owner's iPhone or accounts
         deviceBusy = true
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let d = Apple.deviceSignal()

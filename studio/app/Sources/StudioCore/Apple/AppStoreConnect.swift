@@ -123,7 +123,7 @@ public final class ASCService: ReleaseService {
         let art = Config.artifacts(m["project"].s, m["work_id"].optInt), stem = "release-\(s["version"].s)-\(s["build"].s)"
         let archive = Files.join(art, "\(stem).xcarchive"), logPath = Files.join(art, "\(stem)-upload.log"), opts = Files.join(art, "\(stem)-ExportOptions.plist")
         let auth = ["-allowProvisioningUpdates", "-authenticationKeyPath", c.keyPath, "-authenticationKeyID", c.keyId, "-authenticationKeyIssuerID", c.issuer]
-        let a = Apple.sh(["xcodebuild", "archive", "-project", proj, "-scheme", scheme, "-configuration", "Release", "-destination", dest,
+        let a = Apple.sh(["xcodebuild", "archive"] + Apple.container(p, proj) + ["-scheme", scheme, "-configuration", "Release", "-destination", dest,
                           "-archivePath", archive] + auth + ["DEVELOPMENT_TEAM=\(c.team)", "CODE_SIGN_STYLE=Automatic",
                           "MARKETING_VERSION=\(s["version"].s)", "CURRENT_PROJECT_VERSION=\(s["build"].s)"], timeout: 3600, cwd: p["workdir"].s)
         try Files.write(logPath, a.1)

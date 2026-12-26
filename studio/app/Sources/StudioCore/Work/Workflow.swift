@@ -68,6 +68,9 @@ public enum Workflow {
         return [("macos", "test"), Config.get("apple.simulator").s == "off" ? ("ios-build", "build") : ("ios-sim", "test")]
     }
 
+    /// Has the app a Mac version? An app that the studio did not make may be for the iPhone only.
+    static func runsOnMac(_ p: JSON) -> Bool { checkTargets(p).contains { $0.0 == "macos" } }
+
     /// Replaced in tests.
     nonisolated(unsafe) static var xcode: (String, Int, String, String) throws -> JSON = { try Apple.xcode($0, $1, $2, $3) }
 

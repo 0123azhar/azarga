@@ -2,6 +2,14 @@
 
 azarga is © 2026-present azhar and the azarga contributors and is released under the MIT License ([LICENSE.txt](LICENSE.txt)). The name and logo are covered separately in [TRADEMARKS.md](TRADEMARKS.md).
 
+## Additional permission for generated output
+
+In addition to the MIT License, the copyright holders give this permission:
+
+Files that the templates in `plugins/game-studio/templates/`, the toolkit scripts or Studio write into your own app or game repository are yours. You may use, modify and distribute that output under any terms you choose, without including the copyright notice or permission notice of [LICENSE.txt](LICENSE.txt).
+
+## This repository
+
 This repository is a source snapshot. The project was developed privately from November 2026, and that earlier history is not published.
 
 ## Code and data in this repository

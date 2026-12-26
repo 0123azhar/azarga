@@ -26,8 +26,13 @@ public enum Guide {
     }
 
     static let catalogue: [Capability] = [
+        .init(id: "demo", area: "Apps and work", title: "See it work, without an account", page: "guide",
+              what: "In a minute, one feature goes through the whole studio: plan, build, a test that fails, the repair, a review that finds what no test had, your own look, and the proof of each goal. "
+                  + "The agents follow a script, so it costs nothing; the commits, the compiler, the tests and the proof are real. It has a studio of its own and touches none of your work.",
+              commands: ["demo"]),
         .init(id: "apps", area: "Apps and work", title: "Create or adopt an app", page: "home",
-              what: "Start a new app, game or tool, or bring in an existing repo, and choose the OSes it builds for and its project policy.",
+              what: "Start a new app, game or tool, or bring in an existing repo, and choose the OSes it builds for and its project policy. An existing app keeps its folders: "
+                  + "its project says where the code is, what it is for and how it is tested.",
               commands: ["new", "adopt", "bundle", "platforms", "policy"], tools: ["create_app", "set_platform", "set_app_state"]),
         .init(id: "work", area: "Apps and work", title: "Queue and steer work", page: "app",
               what: "Describe work in plain words; the studio plans, builds, tests and reports it. Pause, resume, cancel or run a step yourself.",

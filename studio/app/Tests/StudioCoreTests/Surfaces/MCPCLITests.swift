@@ -393,6 +393,21 @@ final class CLITests: Base {
         XCTAssertEqual(run("platforms", "two", "--set", "macos, ipados").out, "OK: two builds for: ipados, macos-appstore\n")
     }
 
+    // `studio adopt … MyApp` made "myapp", and `studio enqueue MyApp …` then said "unknown project MyApp".
+    func testAnAppIsFoundByItsNameAsTyped() throws {
+        _ = try Projects.new("Café Timer", parent: tmp, scaffold: false)
+        XCTAssertEqual(run("enqueue", "Café Timer", "feature", "Share a recipe").out, "OK: queued work #1\n")
+        XCTAssertEqual(try DB.work(1)?["project"].s, "cafe-timer")
+        XCTAssertTrue(run("status", "--project", "Cafe Timer").out.contains("cafe-timer [active]"), run("status", "--project", "Cafe Timer").out)
+        XCTAssertEqual(run("platforms", "CAFE-TIMER").out, "OK: cafe-timer builds for: ios, ipados\n")
+        XCTAssertTrue(run("bundle", "Café Timer").out.contains("cafe-timer: "), run("bundle", "Café Timer").out)
+        XCTAssertEqual(run("pause", "--project", "Café Timer").code, 0)
+        XCTAssertEqual(try DB.project("cafe-timer")?["state"].s, "paused")
+        XCTAssertEqual(run("enqueue", "Tea Timer", "feature", "x").out, "FAIL: unknown project Tea Timer\n")      // as typed, not as looked up
+        XCTAssertEqual(CLI.commands.filter(\.takesApp).map(\.name),
+                       ["bundle", "policy", "suggest", "enqueue", "workspace", "chat", "platforms", "device-check", "folder", "sync", "factory", "handoff"])
+    }
+
     // These answered OK for a name that does not exist, or crashed on the number.
     func testACommandForSomethingUnknownFails() throws {
         for (args, why) in [("remote revoke c_nosuch", "no remote client c_nosuch"), ("trace 99", "no work #99"), ("rag --scope project:nosuch --query x", "unknown project nosuch"),

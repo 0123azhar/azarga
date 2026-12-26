@@ -429,6 +429,8 @@ public final class OwnerMCP {
         let out: String
         do {
             try MCPServer.known(t, args)
+            var args = args
+            if !theirs { for key in ["app", "project"] where !args[key].s.isEmpty { args[key] = J(try Projects.slug(of: args[key].s)) } }    // "MyApp" is myapp
             out = try ToolRegistry.invoke(t, args)              // missing argument, then bounds, then the tool
         } catch {
             out = MCPServer.fmt(false, "\(name): \("\(error)".cut(300))")

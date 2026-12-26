@@ -267,11 +267,11 @@ public enum Proof {
     /// Prompt lines for build/debug/QA when criteria need hardware proof: their ids and the probe convention.
     static func probeHint(_ w: JSON, _ p: JSON, _ acceptance: [String]) -> String {
         guard Checks.commands(p).isEmpty else { return "" }
-        let rows = requirements(w, acceptance, [:]).filter { $0["needs"].strings.contains("real-device") }, ids = rows.map { $0["id"].s }
-        guard !ids.isEmpty else { return "" }
+        let rows = requirements(w, acceptance, [:]).filter { $0["needs"].strings.contains("real-device") }, ids = rows.map { $0["id"].s }, file = probeFile(p)
+        guard !ids.isEmpty, !file.isEmpty else { return "" }
         return "RUNTIME PROOF: \(ids.joined(separator: ", "))\(ids.contains(reportedId) ? " (AC0 = the reported behavior)" : "") must be proven on real "
             + "hardware; after QA the studio runs the app on a device. Where the app itself can observe the outcome, call "
-            + "StudioProbe.check(\"\(mark(w["id"].int))\(ids[0])\", passed, \"what was observed\") at that point (App/StudioProbe.swift; inert unless the "
+            + "StudioProbe.check(\"\(mark(w["id"].int))\(ids[0])\", passed, \"what was observed\") at that point (\(file); inert unless the "
             + "studio's run sets STUDIO_PROBE=1). \(mark(w["id"].int)) names this work item: a probe without it is from an earlier one, whose AC1 was "
             + "something else, and proves nothing here. Report only what the code observed; what only a person can perceive (sound, vibration, lock-screen UI) goes to the owner.\n\n"
             + (rows.contains { $0["capture"].truthy } ? "MICROPHONE AND CAMERA: a test that hands the app a finished file shows nothing "
@@ -280,11 +280,16 @@ public enum Proof {
                 + "empty take and tell the person. Put the measured length and level into the probe's detail.\n\n" : "")
     }
 
+    /// Where the probe helper is, beside the code of the app. "": its project does not take up new files by itself.
+    static func probeFile(_ p: JSON) -> String {
+        let folder = p["policy"]["write"].strings.isEmpty ? "App" : p["policy"]["apple"]["sources"].s
+        return folder.isEmpty ? "" : folder + "/StudioProbe.swift"
+    }
+
     /// Put the probe helper into a folder-synchronized Xcode project that lacks it (zero tokens; committed with the build).
     static func ensureProbe(_ p: JSON) {
-        let wd = p["workdir"].s, proj = Apple.xcproject(p).0
-        let file = Files.join(wd, "App", "StudioProbe.swift")
-        guard !wd.isEmpty, !proj.isEmpty, Files.exists(Files.join(wd, "App")), !Files.exists(file),
+        let wd = p["workdir"].s, proj = Apple.xcproject(p).0, place = probeFile(p), file = Files.join(wd, place)
+        guard !wd.isEmpty, !proj.isEmpty, !place.isEmpty, Files.exists((file as NSString).deletingLastPathComponent), !Files.exists(file),
               (Files.read(Files.join(wd, proj, "project.pbxproj")) ?? "").contains("PBXFileSystemSynchronizedRootGroup") else { return }
         try? Files.write(file, probeSource)
     }

@@ -62,13 +62,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 struct StudioApp: App {
+    @MainActor static var first = Page.home
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var store = Store()
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
         Window("Game Studio", id: "main") {
-            ContentView().environmentObject(store)
+            ContentView(page: Self.first).environmentObject(store)
         }
         .windowToolbarStyle(.unified)
         .defaultSize(width: 1440, height: 900)

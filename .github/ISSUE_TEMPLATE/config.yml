@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A weakness in security
+    url: https://github.com/0123azhar/azarga/security/advisories/new
+    about: Report it privately, never as an issue.
+  - name: How does it work?
+    url: https://github.com/0123azhar/azarga/blob/main/studio/README.md
+    about: Everything the studio can do, with every command. The app has the same under Guide.

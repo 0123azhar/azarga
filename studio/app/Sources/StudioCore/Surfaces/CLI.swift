@@ -39,6 +39,11 @@ public enum CLI {
             assert(options[k] == true, "the usage does not show --\(k) with a value")
             return opt[k]
         }
+        /// Apps go by their slug from here on, however they were typed; `first`: the first word is one.
+        mutating func nameApps(first: Bool) throws {
+            if first, let typed = pos.first { pos[0] = try Projects.slug(of: typed) }
+            for key in ["project", "app"] { if let typed = opt[key] { opt[key] = try Projects.slug(of: typed) } }
+        }
         func int(_ k: String) throws -> Int? {
             guard let v = self[k] else { return nil }
             guard let n = Int(v) else { throw StudioError.value("--\(k) must be a whole number") }
@@ -54,6 +59,9 @@ public enum CLI {
         var options: [String: Bool] {
             Rx(#"--([a-z][a-z-]*)( [^\s|\[\]-])?"#).all(usage).reduce(into: ["help": false]) { $0[$1[1]] = !$1[2].isEmpty }
         }
+
+        /// Whether the usage begins with an app: "<project>", "[<app>", "[APP]"; not "<APP|FOLDER>", which may be a folder.
+        var takesApp: Bool { Rx(#"^\[?<?(project|app)[>\] ]"#, ci: true).test(usage) }
     }
 
     public struct Out {
@@ -283,16 +291,18 @@ public enum CLI {
             o.set(true, "new apps are called \(Projects.bundlePrefix ?? "com.example (a placeholder; set yours with --prefix com.yourname)").<name>",
                   apps.map { "\($0["slug"].s): \(firstNonEmpty($0["bundle_id"].s, "no identifier"))" + (Projects.isPlaceholder($0["bundle_id"].s) ? " (placeholder)" : "") })
         },
-        Command(name: "adopt", usage: "<repo> <name> [--kind app] [--platforms ios,ipados] [--bundle ID] [--base BRANCH] [--check]", help: "adopt an existing repo (worked on in a worktree); --check only reports",
+        Command(name: "adopt", usage: "<repo> <name> [--kind app] [--platforms ios,ipados,macos] [--bundle ID] [--base BRANCH] [--check]", help: "adopt an existing repo (worked on in a worktree): its project says what it is for and where the code is; --check only reports",
                 pos: 2...2) { a, o in
             if a.has("check") {
                 let c = Projects.adoptCheck(a.pos[0], a.pos[1], base: a["base"] ?? "HEAD"), bl = c["blockers"].strings
                 o.set(bl.isEmpty, bl.isEmpty ? "safe to adopt \(c["repo"].s) as \(c["slug"].s)" : "cannot adopt yet", bl.map { "blocker: " + $0 } + c["notes"].strings.map { "note: " + $0 })
                 return
             }
-            let p = try Projects.adopt(a.pos[0], a.pos[1], kind: a["kind"] ?? "app", platforms: (a["platforms"] ?? "ios,ipados").split(separator: ",").map(String.init),
+            let found = Projects.adoptCheck(a.pos[0], a.pos[1], base: a["base"] ?? "HEAD")
+            let p = try Projects.adopt(a.pos[0], a.pos[1], kind: a["kind"] ?? "app", platforms: a["platforms"]?.split(separator: ",").map(String.init),
                                        bundleId: a["bundle"] ?? "", base: a["base"] ?? "HEAD")
-            o.set(true, "adopted \(p["slug"].s); studio works in \(p["workdir"].s) (branch studio/\(p["slug"].s))")
+            o.set(true, "adopted \(p["slug"].s) for \(p["platforms"].strings.compactMap { AppState.platformNames[Projects.family($0)] }.joined(separator: ", ")); "
+                  + "studio works in \(p["workdir"].s) (branch studio/\(p["slug"].s))", found["layout"].strings)
         },
         Command(name: "policy", usage: "<project> [--set JSON]", help: "show or merge project policy: checks, write, providers, guidance", pos: 1...1) { a, o in
             var p = try project(a.pos[0])
@@ -538,7 +548,7 @@ public enum CLI {
         Command(name: "device-check", usage: "<project> [--device NAME]", help: "tests, iOS compile and install+launch on connected devices", pos: 1...1) { a, o in
             let slug = a.pos[0], p = try project(slug)
             var rows = ["commit \(Git.head(p["workdir"].s))"], ok = true
-            for (plat, act) in [("macos", "test"), ("ios-build", "build")] {
+            for (plat, act) in [(Workflow.runsOnMac(p) ? "macos" : "ios-sim", "test"), ("ios-build", "build")] {
                 let r = try Apple.xcode(slug, nil, plat, act)
                 rows.append("\(plat) \(act): \(r["result"].s) - \(r["summary"].s.cut(80))")
                 ok = ok && r["result"].s == "pass"
@@ -792,10 +802,12 @@ public enum CLI {
             o.set(false, "unknown command \(name) (studio help lists commands)")
             return (1, o.text)
         }
-        let usage = "usage: studio \(cmd.name) \(cmd.usage)", a: Args
+        let usage = "usage: studio \(cmd.name) \(cmd.usage)"
+        var a: Args
         do { a = try Args(Array(argv.dropFirst()), cmd.options) } catch { o.set(false, "\(error)", [usage]); return (1, o.text) }
         do {
             if a.has("help") || !cmd.pos.contains(a.pos.count) { o.set(a.has("help"), usage, [cmd.help]) } else {
+                try a.nameApps(first: cmd.takesApp)
                 if cmd.options["project"] == true, let slug = a["project"], !slug.isEmpty { _ = try project(slug) }    // "0 lessons" hid a misspelled name
                 try cmd.run(a, &o)
             }

@@ -132,7 +132,7 @@ public enum XcodeBridge {
             if !noWorkspace.contains(name) {
                 let (proj, _) = Apple.xcproject(p)
                 if proj.isEmpty { throw StudioError.value("no .xcodeproj in \(p["slug"].s)") }
-                args["workspaceIdentifier"] = J(try workspace(Files.join(root, proj), agent: project != nil))
+                args["workspaceIdentifier"] = J(try workspace(Files.join(root, Apple.container(p, proj)[1]), agent: project != nil))
             }
         } else if !noWorkspace.contains(name) {
             throw StudioError.value("give the app")

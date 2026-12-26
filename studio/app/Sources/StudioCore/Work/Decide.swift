@@ -9,7 +9,7 @@ import Foundation
 public enum Decide {
     public static let approve = "✅  Approve: go ahead", deny = "❌  Deny: do not do this", evidence = "📄  Show me the evidence first"
     public static let retry = "🔁  I have fixed it: try again now", cancel = "🛑  Cancel this work", later = "⏰  Decide later"
-    public static let verified = "✅  I tested it on the device: it works", stillFails = "❌  I tested it: it still fails"
+    public static let verified = "✅  I tested it: it works", stillFails = "❌  I tested it: it still fails"
     /// Per-check answer when the owner was asked several quick checks: "❌  Fails: AC2 — <check>" (ids may be listed: "AC1, AC3").
     public static let failsPrefix = "❌  Fails: "
     /// Test hooks.
@@ -161,7 +161,7 @@ public enum Decide {
             return "\(name): queued to try again"
         case verified, stillFails:
             try Workflow.ownerVerification(wid, passed: choice == verified, actor: user)
-            return "\(name): device result recorded; " + (choice == verified ? "the evidence gate will finish the work" : "the studio will debug the failed behavior")
+            return "\(name): your answer is recorded; " + (choice == verified ? "the evidence gate will finish the work" : "the studio will debug the failed behavior")
         case _ where choice.hasPrefix(failsPrefix):
             let ids = Rx("AC\\d+", ci: true).all(String(choice.dropFirst(failsPrefix.count)).components(separatedBy: " — ")[0]).map { $0[0].uppercased() }
             guard !ids.isEmpty else { return "\(name): name the failing check (e.g. \(failsPrefix)AC2); nothing changed" }
@@ -413,10 +413,13 @@ public enum AppState {
                     "why": J(res == "pass" ? "" : Track.failure(e["summary"].s)), "result": J(res), "when": J(when(e["ts"].dbl)), "note": J(res == "pass" ? e["device"].s : e["summary"].s.cut(220)),
                     "code": ["kind": "check", "evidence": e["id"]]]
         }
+        let own = Checks.commands(p).map { $0["name"].s }
         return p["platforms"].strings.map { raw in
             let fam = Projects.family(raw)
             var steps: [JSON]
-            if fam == "macos" {
+            if !own.isEmpty {                                       // the commands that check this app, on whatever it runs
+                steps = own.map { step("Check: \($0)", $0, "checklist", "command", $0, nil) }
+            } else if fam == "macos" {
                 let tests = step("Unit tests pass", "Tests", "checklist", "mac", "test", "macOS")
                 var build = step("Builds", "Build", "hammer", "mac", "build", "macOS")
                 if build["result"].s == "none", tests["result"].s == "pass" { build = tests; build["label"] = "Builds"; build["short"] = "Build"; build["icon"] = "hammer"; build["passed"] = .null; build["failed"] = .null }   // a passed test run built it
@@ -424,7 +427,8 @@ public enum AppState {
                          step("Launches and keeps running on this Mac", "Launch", "play.rectangle", "ui", "launch", "this")]      // `ui_launch` records it for "this Mac"
             } else if fam == "ios" || fam == "ipados" {
                 let dev = fam == "ios" ? "iPhone" : "iPad"
-                steps = [step("Unit tests pass (run on this Mac)", "Tests", "checklist", "mac", "test", "macOS"),   // shared code: the tests every work item runs
+                steps = [Workflow.runsOnMac(p) ? step("Unit tests pass (run on this Mac)", "Tests", "checklist", "mac", "test", "macOS")   // shared code: the tests every work item runs
+                             : step("Unit tests pass (in the iOS Simulator)", "Tests", "checklist", "simulator", "test", "Simulator"),
                          step("Compiles for iOS and iPadOS", "Compile", "chevron.left.forwardslash.chevron.right", "build-only", "build", "iOS"), step("Builds for a real \(dev)", "Build for \(dev)", "hammer", "real-device", "build", dev),
                          step("Installs and launches on a real \(dev)", "Run on \(dev)", dev == "iPad" ? "ipad" : "iphone", "real-device", "install+launch", dev)]
             } else {

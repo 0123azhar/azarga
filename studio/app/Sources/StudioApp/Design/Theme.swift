@@ -50,7 +50,7 @@ struct Card<Content: View>: View {
     var title = ""
     var component: String? = nil
     @ViewBuilder var content: Content
-    @AppStorage(Origins.key) private var originsShown = true
+    @AppStorage(Origins.key) private var originsShown = Origins.atFirst
     var body: some View {
         let origin = originsShown ? component.flatMap(Components.get)?.origin : nil
         VStack(alignment: .leading, spacing: 10) {

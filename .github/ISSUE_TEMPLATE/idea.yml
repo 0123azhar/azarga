@@ -1,0 +1,15 @@
+name: An idea
+description: Something that the studio should do, or do better
+labels: [enhancement]
+body:
+  - type: textarea
+    id: want
+    attributes:
+      label: What do you want to get done?
+      description: The situation you are in, rather than the button you have in mind
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What do you do today instead?

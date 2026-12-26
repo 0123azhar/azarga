@@ -171,6 +171,7 @@ struct NewAppSheet: View {
             check = result
             let suggested = result["suggested"].s
             if selectSuggestedBase, !suggested.isEmpty, suggested != base { base = suggested }
+            if selectSuggestedBase, !result["platforms"].strings.isEmpty { plats = Set(result["platforms"].strings) }
         }
     }
 }

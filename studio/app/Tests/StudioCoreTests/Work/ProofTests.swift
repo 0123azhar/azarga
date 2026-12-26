@@ -294,6 +294,9 @@ let found = Apple.errorsOf(log), ends = ["cannot find 'x' in scope", "Fatal erro
         XCTAssertTrue(try Decide.apply(item, fails, actor: "test").contains("AC2 still fails"))
         XCTAssertEqual(try count("SELECT COUNT(*) n FROM evidence WHERE work_id=? AND kind='owner-observed' AND check_name='AC1' AND result='pass'", w), 1)
         XCTAssertEqual(try count("SELECT COUNT(*) n FROM evidence WHERE work_id=? AND kind='owner-observed' AND check_name='AC2' AND result='fail'", w), 1)
+        let said = try DB.q("SELECT target, summary FROM evidence WHERE work_id=? AND kind='owner-observed' ORDER BY id", w)
+        XCTAssertTrue(said[0]["summary"].s.hasPrefix("owner confirms: The alarm rings at the set time"), "\(said)")
+        XCTAssertFalse(said.contains { ($0["summary"].s + $0["target"].s).contains("physical device") }, "nobody said where they looked: \(said)")
         assertBlocked(w)                                          // debugged, then asked again: the old answers were for the old commit
         XCTAssertNotNil(try steps(w)["debug:1"])
         XCTAssertEqual(try state(w)["verification"]["ids"].strings, ["AC1", "AC2"])

@@ -133,6 +133,7 @@ private struct PlanDetails: View {
     /// The permission of the macOS Keychain and what the last reading through it gave.
     private static func signIn(_ k: JSON, _ provider: String) -> String {
         let kc = k["keychain"].s, item = firstNonEmpty(k["item"].s, DirectUsage.items[provider] ?? "")
+        if kc == "off" { return "not used: you switched off Usage from your sign-ins on the Components page" }
         let perm = ["allowed": "allowed", "not found": "no saved sign-in found", "denied": "access denied", "no answer": "the question for permission was not answered", "error": "error", "": "not asked yet"][kc] ?? kc
         let fix = kc == "denied" || kc == "no answer" ? ". Press Read now and choose Always Allow, or allow it in Keychain Access › \(item) › Access Control" : ""
         return "\(item) in the Keychain: \(perm)" + (k["ts"].dbl > 0 ? ", \(Crew.when(k["ts"]))" : "") + (k["read"].s == "ok" ? ", read from \(k["source"].s)" : k["read"].s.isEmpty ? "" : ", \(k["read"].s)") + fix

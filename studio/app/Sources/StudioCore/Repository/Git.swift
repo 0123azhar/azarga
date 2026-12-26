@@ -221,18 +221,23 @@ public enum Checks {
         for c in commands(p) {
             if let n = name, c["name"].s != n { continue }
             try before()
-            let cmd = c["cmd"].strings
-            let r = Sh.run(cmd, cwd: Files.join(p["workdir"].s, c["cwd"].s), timeout: c["timeout"].optDbl ?? 900)
+            let cmd = c["cmd"].strings, limit = c["timeout"].optDbl ?? 900, say = { (s: String) in if let workId { Activity.append(workId, s) } }
+            say("🛠 \(c["name"].s): \(DB.redact(cmd.joined(separator: " ")).cut(120))")
+            let r = Sh.run(cmd, cwd: Files.join(p["workdir"].s, c["cwd"].s), timeout: limit)
             // a timeout keeps the output: its last lines show where the run hung
-            let ok = r.ok, hung = r.code == 124, text = DB.redact(r.text)
-            let lines = text.lines.filter { !$0.trimmed.isEmpty }
+            let ok = r.ok, hung = r.code == 124, text = DB.redact(Diag.ansi.sub(r.text, ""))
             let log = Files.join(Config.artifacts(p["slug"].s, workId), "check-\(c["name"].s)-\(Int(now())).log")
             try Files.write(log, text)
-            let res = ok ? "pass" : "fail", last = (lines.last ?? "no output").cut(200)
-            let summary = hung ? "hung: no exit after \(Int(c["timeout"].optDbl ?? 900)) s, killed; last output: \(last)".cut(260) : last
+            let res = ok ? "pass" : "fail", open = hung ? TestOutput(text)?.open ?? [] : []
+            var (summary, errors) = told(text, ok: ok)
+            if hung {
+                let last = (text.lines.last { !$0.trimmed.isEmpty } ?? "no output").cut(200)
+                summary = "hung: no exit after \(Int(limit)) s, killed; \(open.isEmpty ? "last output: \(last)" : "still running: \(open.prefix(5).joined(separator: ", "))")".cut(260)
+            }
+            say("\(ok ? "✓" : "✗") \(c["name"].s): \(summary.cut(300))")
             try DB.x("INSERT INTO evidence(ts,project,work_id,kind,check_name,target,result,summary,log_path,commit_sha) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                     now(), p["slug"], workId, "command", c["name"], cmd.joined(separator: " ").cut(200), res, summary, log, Git.head(p["workdir"].s))
-            results.append(["target": c["name"], "result": J(res), "summary": J(summary), "errors": J(ok ? [] : Array(lines.suffix(40)))])
+                     now(), p["slug"], workId, "command", c["name"], cmd.joined(separator: " ").cut(200), res, summary.cut(1500), log, Git.head(p["workdir"].s))
+            results.append(["target": c["name"], "result": J(res), "summary": J(summary), "errors": J(errors)])
         }
         return results
     }
