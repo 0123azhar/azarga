@@ -261,10 +261,11 @@ public enum Verification {
 
     @discardableResult
     static func recordOwner(_ w: JSON, candidate: String, passed: Bool, detail: String, checks: [String] = [], checkId: String = "reported-behavior") throws -> Int {
-        let summary = firstNonEmpty(detail, passed ? "owner tested the reported behavior on a physical device and confirmed it works"
-                                                    : "owner tested the reported behavior on a physical device and it still fails")
+        // The words of the check say where to look. Nothing here claims a device that the owner did not name.
+        let what = checks.isEmpty ? "the reported behavior" : checks.joined(separator: "; ")
+        let summary = firstNonEmpty(detail, passed ? "owner confirms: \(what)" : "owner reports that this still fails: \(what)").cut(1500)
         let id = try DB.x("INSERT INTO evidence(ts,project,work_id,kind,check_name,target,device,result,summary,commit_sha,detail) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                          now(), w["project"], w["id"], "owner-observed", checkId, "physical device", "owner",
+                          now(), w["project"], w["id"], "owner-observed", checkId, "the owner's own check", "owner",
                           passed ? "pass" : "fail", summary, candidate, (["checks": J(checks), "owner_note": J(detail)] as JSON).dump()).lastRowId
         try DB.audit("evidence.owner_observed", project: w["project"].s, work: w["id"].int, ref: "evidence:\(id)",
                      ["result": J(passed ? "pass" : "fail"), "commit": J(candidate), "check": J(checkId)])

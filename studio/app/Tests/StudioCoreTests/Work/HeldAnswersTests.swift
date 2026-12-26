@@ -53,7 +53,7 @@ final class HeldAnswersTests: XCTestCase {
     func testTheNoticeSaysWhatIsRecordedAndWhen() throws {
         var held = HeldAnswers()
         let start = Date(), a = try XCTUnwrap(held.hold("tested?", of: 26, Decide.verified, now: start))
-        XCTAssertEqual(a.said, "I tested it on the device: it works")
+        XCTAssertEqual(a.said, "I tested it: it works")
         XCTAssertEqual([0, 0.5, 7.2, 9].map { a.left(at: start.addingTimeInterval($0)) }, [8, 8, 1, 1])
     }
 }

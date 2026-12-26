@@ -74,6 +74,27 @@ final class DirectUsageTests: Base {
         XCTAssertEqual(Quota.fallbackMode("claude"), "ask")
     }
 
+    /// A company may want nobody to open these sign-ins but the tools they belong to. Then neither the Keychain nor Codex's file is read, and nothing is sent.
+    func testSwitchedOffNoSignInIsOpened() throws {
+        login()
+        var opened = 0
+        let real = DirectUsage.keychain
+        DirectUsage.keychain = { opened += 1; return real($0) }
+        DirectUsage.codexFile = { opened += 1; return nil }
+        try Components.set("usage_sign_in", on: false)
+        var r = try Quota.refresh(force: true)
+        XCTAssertEqual(opened, 0); XCTAssertEqual(calls, [])
+        XCTAssertEqual(r["claude"].s, "asked"); XCTAssertEqual(r["codex"].s, "asked")          // the other way of reading stays the owner's choice
+        XCTAssertTrue(Quota.pendingAsks()["claude"]["why"].s.contains("switched off"), Quota.pendingAsks().dump())
+        XCTAssertEqual(DirectUsage.status()["claude"]["keychain"].s, "off")
+        for p in ["claude", "codex"] { try Quota.answerFallback(p, "never") }
+        r = try Quota.refresh(force: true)
+        XCTAssertEqual(r["claude"].s, "off"); XCTAssertEqual(r["codex"].s, "off"); XCTAssertTrue(Quota.pendingAsks().obj.isEmpty)
+        try Components.set("usage_sign_in", on: true)
+        r = try Quota.refresh(force: true)
+        XCTAssertEqual(r["claude"].s, "keychain"); XCTAssertEqual(DirectUsage.status()["claude"]["keychain"].s, "allowed")
+    }
+
     func testCodexLimitReachedThrottles() throws {
         login()
         DirectUsage.http = { _, _ in (200, Data(#"{"rate_limit":{"allowed":false,"limit_reached":true,"primary_window":{"used_percent":100,"limit_window_seconds":18000,"reset_at":4102444800}}}"#.utf8)) }

@@ -1,135 +1,109 @@
 # azarga
 
-azarga is an autonomous product studio for Apple-platform apps and games, plus the **game-studio** toolkit for Claude Code and OpenAI Codex. It is MIT licensed ([LICENSE.txt](LICENSE.txt), [NOTICE.md](NOTICE.md), [TRADEMARKS.md](TRADEMARKS.md)). This is a source preview. Contributions are welcome ([CONTRIBUTING.md](CONTRIBUTING.md)), and security reports go through [SECURITY.md](SECURITY.md).
+**AI agents that have to prove it.** Say what your iPhone, iPad or Mac app should do next. Agents plan it, build it, test it and review it on your
+Mac, and nothing counts as done before there is proof.
 
-**About the names.** azarga is the project's name. The Mac app it builds is called **Game Studio** (`Game Studio.app`, bundle identifier `local.game-studio.app`). That is the name you see in Applications, the Dock and the menu bar. Its command line is `studio`, the toolkit's marketplace is `game-producer`, and it keeps its data in `~/.game-studio`. These names predate azarga and are kept on purpose, so existing installs and their data keep upgrading in place.
+![One feature on its way through the studio: a test fails and is repaired, the review finds what no test had and sends it back, the owner looks at the result, and all three goals are proven](docs/pictures/demo.gif)
 
-## Quickstart
+An agent that writes code is quick to say "done". azarga is the studio around it: somebody who tests, somebody else who reviews, and a record of what
+was really shown. It works with the Claude Code or Codex that you use already, on a copy of your repository, and asks you only what a person has to
+decide. It is free, MIT licensed and all source code.
 
-You need macOS 14 or later, a Swift 6 toolchain (Xcode or the Command Line Tools) and Python 3.11 or later for the toolkit check. The `python3` that comes with Apple's developer tools can be older (Xcode 27.2 ships 3.9.6). The toolkit check then stops with a message naming the version it found, so install a newer Python first (for example from python.org or Homebrew).
+## See it in a minute, without an account
 
-### 1. Try it without any account (Sim)
-
-The `Sim` provider stands in for Claude and Codex. It needs no account, makes no network calls to a model and spends no tokens. A throwaway `GAME_STUDIO_HOME` keeps your real `~/.game-studio` untouched.
+You need a Mac with Xcode 26 or later.
 
 ```sh
-cd studio/app
-swift build                                   # first build fetches the pinned SwilChain release
-export GAME_STUDIO_HOME="$(mktemp -d)"        # throwaway Studio home
-.build/debug/studio soak --seconds 30         # simulated apps and work items with injected faults
-cd ../.. && studio/app/check.sh pinned && studio/app/check.sh toolkit   # the full test suites, also on Sim
+git clone https://github.com/0123azhar/azarga.git
+cd azarga/studio/app
+swift build                    # about a minute, once
+.build/debug/studio demo
 ```
 
-`soak` prints a line such as `OK: soak 30.4s, 190 rounds, 12 restarts`, followed by its invariant checks. It needs an empty home, so export a new `GAME_STUDIO_HOME` before running it again. The two checks each end with an `OK:` line.
+A small app gets a feature with three goals. The agents follow a script with two mistakes of the kind that agents make, so it costs nothing. The rest is
+real: the commits, the compiler, the tests, the way back, the proof and your own answer. The window above shows it live, the terminal tells it. (Without
+Xcode, the Command Line Tools are enough for the terminal: `swift build --product studio`.)
 
-### 2. Use it with real agents
+```
+Build   ✓ The next tide of the day, and the line that shows it, with 3 tests.
+Tests   ✗ 1 test fails: “after the last tide of today, tomorrow's first one is shown” (3 pass)
+Build   ✓ The search goes on after midnight.
+Tests   ✓ 4 tests pass
+Review  ✗ The time is shown in the time zone of the user, not of the harbour
+Build   ✓ The clock has the harbour's time zone.
+Tests   ✓ 5 tests pass
+Review  ✓ The line shows the harbour's own time now, and a test proves it.
+You     ✓ you say that it is so
+Proof   ✓ 3 of 3 goals are proven
+```
 
-Real work runs through the Claude Code or Codex command line that you sign in to yourself. Studio never asks for your password or API key, and agent work uses your own plan's quota.
+## Then with your own app
 
-1. Install and sign in to Claude Code (`claude`), the [Codex CLI](https://github.com/openai/codex) (`codex`) or both.
-2. Build and install the app. It runs the tests first and installs `Game Studio.app` in `~/Applications`:
+1. Install Claude Code (`claude`) or the [Codex CLI](https://github.com/openai/codex) (`codex`) and sign in to it, or [use an API key](docs/studio/TRUST.md#in-a-company).
+2. Build the app and put it into `~/Applications`:
    ```sh
-   studio/app/build_app.sh --install
+   ./build_app.sh --install      # in azarga/studio/app; runs all tests first, which takes some minutes
    ```
-3. Check readiness, then open **Game Studio**:
+   Does a test fail on your Mac? That is worth an [issue](https://github.com/0123azhar/azarga/issues). `./build_app.sh` alone still makes the app, in `dist/`.
+3. Open **Game Studio** and choose **Add app › Use existing repo**, or do it in Terminal:
    ```sh
-   ~/Applications/Game\ Studio.app/Contents/MacOS/studio doctor
+   alias studio="$HOME/Applications/Game\ Studio.app/Contents/MacOS/studio"
+   studio doctor                                   # is everything there that it needs?
+   studio adopt ~/Developer/MyApp MyApp --check    # what it finds in your repository; changes nothing
+   studio adopt ~/Developer/MyApp MyApp
+   studio enqueue MyApp feature "Share a recipe as a PDF"
+   studio run --drain
    ```
-   `doctor` makes no provider calls. It checks that `git` and at least one agent CLI (`claude` or `codex`) are there, that your active apps have what they are built and tested with (Xcode, and the iOS Simulator for iPhone and iPad apps: `xcodebuild -downloadPlatform iOS`, about 9 GB), that Studio's audit chain is intact and that Studio can use the folder of every active app, and it lists your providers, notification channels, sandbox state and Studio home. VS Code's `code` command and the GitHub CLI are reported but optional. It ends with `OK` only when all of that is fine. One agent CLI is enough; the other is then listed as `MISSING`. It does not check sign-in, so an installed but signed-out CLI still counts as found.
-4. Create an app from **Home**, or run `studio new <Name> --parent ~/Developer`. Set your own identifier prefix first (`studio bundle --prefix com.yourname`, or the field in **Add app**): Apple does not let an app's identifier change after the first upload. Studio asks before every upload or release.
-5. Optional: let it work through your GitHub issues. Turn on the **Factory** on the app's page and label an issue `factory`; it comes back as a pull request ([how it works](studio/README.md#factory-from-ticket-to-merged-pull-request)).
 
-Optional: run `studio/app/embed_model.sh` once for semantic search. It downloads an MIT-licensed embedding model (see [NOTICE.md](NOTICE.md)).
+It reads from your project where the code is, which systems it is for and how it is tested ([what it understands](studio/README.md#your-own-app)). Your
+checkout stays as it is: the work happens in a copy on the branch `studio/myapp`. For a new app, press **Create new** or run `studio new NAME`. Set the
+beginning of your identifiers first (`studio bundle --prefix com.yourname`), because Apple lets nobody change one after the first upload.
 
-For the toolkit alone, without Studio, see [Install](#install-once-per-machine) below.
+## What you get
 
-### Updating
-
-This is a source preview, so there is no automatic updater. Two update paths are supported:
-
-- **Rebuild from source (recommended):** `git pull`, then `studio/app/build_app.sh --install`. It runs the tests first, keeps the previous app in `~/.game-studio/backups/previous-app` with a copy of its data, and leaves your data in `~/.game-studio` in place. `~/.game-studio/backups/restore_app.sh previous` puts the previous app back, and `--data` its data too.
-- **Manual DMG install:** on a Mac with the source, `studio/app/build_app.sh --package` makes `dist/Game Studio.dmg`. On the other Mac, quit Game Studio, drag the new app over the old one in Applications and open it. No official DMG is published yet. A self-built DMG is ad-hoc signed, so macOS asks you to allow it once (see [studio/README.md](studio/README.md)).
-
-Versions with the `studio aimem` command could install a background service and a Codex hook, and an update leaves both behind. If you ran `studio aimem install`, remove them once: run `launchctl bootout gui/$(id -u)/com.ai-shared.aimem`, delete `~/Library/LaunchAgents/com.ai-shared.aimem.plist`, and delete the `SessionStart` hook that ends in `aimem context` from `~/.codex/hooks.json`. Your files in `~/.ai-shared` stay.
-
-## About the toolkit
-
-A Claude Code plugin marketplace with one plugin, **game-studio**. It takes a game from idea to release (Steam, macOS, iOS, iPadOS) using specialist agents. It keeps each project's progress separately, and it is built to use few tokens.
-
-The game code lives in its own repository. This repo holds the agents, skills, scripts and templates, plus the **Studio** Mac app and CLI that builds apps and games autonomously (see [studio/README.md](studio/README.md)).
-
-It works in both **Claude Code** and **OpenAI Codex**. All progress is stored in files, so when one tool runs out of quota you can open the same game folder in the other tool and carry on.
-
-## Using the SwilChain framework
-
-SwilChain is the Swift agent framework Studio is built on: thirteen SwiftPM libraries for macOS 14+ (models, tools, MCP, retrieval, memory, tracing, state graphs and A2A). It lives in the repository [0123azhar/swilchain-public](https://github.com/0123azhar/swilchain-public), whose README shows how to add it to a package, and Studio pins its release in `studio/app/Package.resolved`. To change both together, see "Developing the studio" in [studio/README.md](studio/README.md#developing-the-studio).
-
-## Install (once per machine)
-Claude Code:
-```
-/plugin marketplace add /path/to/azarga               # or: /plugin marketplace add 0123azhar/azarga
-/plugin install game-studio@game-producer
-```
-Codex (re-run after every toolkit update):
-```
-python3 /path/to/azarga/plugins/game-studio/scripts/install_codex.py
-```
-This puts the skills in `~/.agents/skills/gs-*` and the agents in `~/.codex/agents/gs-*.toml`. Optionally, map the cheap and mid model tiers first with `gs config codex_models '{"haiku":"<model>","sonnet":"<model>"}'`. The first time you open a game repo in Codex, trust it so its `.codex/hooks.json` session brief can run.
-
-Optional, for both tools:
-```
-python3 /path/to/azarga/plugins/game-studio/scripts/gstate.py config bundle_prefix com.yourname
-python3 /path/to/azarga/plugins/game-studio/scripts/gstate.py config toolkit_src /path/to/azarga
-```
-After changing this repo, run `/plugin marketplace update game-producer` in Claude Code and re-run `install_codex.py`.
-
-## Switching between Claude Code and Codex
-- Each game repo has `AGENTS.md`, which Codex reads. Its `CLAUDE.md` only contains `@AGENTS.md`, so both tools follow the same instructions.
-- Before stopping, agents write a handoff note with `.game/gs resume T<n> "<done; next step; files>"` and commit. The other tool sees this as a RESUME line in its session brief and continues from it. Bigger tasks also get a plan file in `docs/plans/T<n>.md`.
-- Commands have the same names in both tools: `/game-studio:next` in Claude Code is `$gs-next` in Codex, and so on.
-
-## Use
-| command | what it does |
+| | |
 |---|---|
-| `/game-studio:new-game "Name" [dir]` | Creates a new game repo with a Godot skeleton, state, CLAUDE.md and export presets. |
-| `/game-studio:next [T<id> \| auto N \| goal]` | Acts as producer: picks the next task, hands it to the right agent and updates state. |
-| `/game-studio:status [all]` | Shows a short summary of this project, or of every project. |
-| `/game-studio:ship <platform…\|all>` | Runs preflight, builds, signs, notarizes and uploads. The final submit and release stay with you. |
-| `/game-studio:forge-tool <idea>` | Builds a new tool, either for one game or for the shared toolkit. |
+| **Proof for each goal** | You say what has to be true. Each of these ends with what showed it: a test on that very commit, a run on a real device, or your own word. What nobody has shown stays open, and the item says so. |
+| **A second pair of eyes** | The review is done by another agent that did not write the code. What it finds goes back for repair, gets a test where one was missing, and is looked at again. |
+| **Your plan lasts** | It keeps a part of your five hours and of your week for you, takes the smaller model where that is enough, and goes on by itself when there is room again. With an API key you set an amount for the month. |
+| **Your Mac, your repository** | No server, no account with us, no telemetry. Agents write only in the folders of your app, their commands run in a sandbox ([where that ends](docs/studio/TRUST.md#what-an-agent-may-do)), and they never commit, sign, upload or approve. |
+| **Your yes where it counts** | A release is approved for one build and one commit. Change a line, and it asks again. |
+| **From an issue to a pull request** | Label a GitHub issue `factory`. It comes back as a pull request that was tested and reviewed, and takes your comments as work ([how](studio/README.md#factory-from-ticket-to-merged-pull-request)). |
+| **Real iPhones and iPads** | Tests run in the simulator and, when you allow it, on your devices, after a copy of what the app has stored there. |
+| **It learns your app** | A cause that was found once is kept as a lesson, and what fails again and again is shown with its cause. |
 
-**Parallel projects:** open one Claude Code session per game repo. State is stored in each repo (`.game/`), so projects never mix. A registry in `~/.game-studio/registry.json` powers `status all`.
+## Is it for you?
 
-## How it works
-- **Phases:** concept → design → prototype → production → polish → release-prep → publishing → live. Starting a phase adds its standard tasks automatically. Each phase has exit criteria, and you confirm every phase change.
-- **State CLI** (`.game/gs` in every game repo): handles tasks, bugs with severity, decisions, blockers, release info, version and build numbers. Every change is written to disk, so progress survives across sessions and compaction.
-- **Agents:**
+**Yes,** if you have an app in Swift, use Claude Code or Codex for it, and spend your evenings checking whether what they built is true.
 
-  | agent | model | role |
-  |---|---|---|
-  | `gs-designer` | sonnet | game design |
-  | `gs-developer` | sonnet | programming |
-  | `gs-release` | sonnet | builds and store uploads |
-  | `gs-toolsmith` | sonnet | builds new tools |
-  | `gs-qa` | haiku | testing and bug reports |
-  | `gs-artist` | haiku | art and audio |
-  | `gs-marketer` | haiku | research and store listings |
+**Not yet,** if you need a finished download (you build it yourself, there is no signed version so far), work on something other than Apple platforms
+(any repository with a test command works, but the studio is made for apps), or want a team to share one studio: it is made for one person on one Mac.
+For a change of three lines, ask Claude Code directly. That is quicker.
 
-  The main session acts as producer.
-- **Skills** are loaded only when needed: game-design, godot-dev, build-export, publish-steam, publish-apple, store-listing, qa-playtest, art-audio.
-- **Scripts** (`gs run <name>`): check, build, preflight, notarize_mac, apple_upload, steam_upload, make_icons, capture, section.
-- **Quality gate:** `check` records its result in the state. Phases from prototype onward can't advance until the last check passed. Agents must quote the success line (`CHECK OK`, `BUILD OK`, `UPLOAD OK`) when they close a task.
-- **Shared learnings:** `gs learn "…"` saves a lesson to `~/.game-studio/learnings.md`, and `gs learnings <term>` searches it, so lessons from one game help the next.
-- **Human gates:** spending money, account and legal steps, pricing, review submission and going live always wait for your approval.
+Does it do better than a single agent, for the tokens it takes? Measure it on your own app: `studio bench` gives the same tasks to both and compares
+tokens, time and whether the result held.
 
-## How it keeps token use low
-- A SessionStart hook adds a summary of about 10 lines, so Claude does not need to explore the repo to find out where things stand.
-- The commands use `disable-model-invocation`, so their descriptions are not loaded into every session.
-- Simple, repeatable work goes to haiku agents. Agents get file paths instead of file contents, and they reply in 8 lines or fewer.
-- Scripts filter build and test logs down to an OK/FAIL line plus the error lines.
-- Finished tasks are moved to `.game/archive.jsonl` when a phase ends, so `state.json` stays small.
+**For a company:** [Your code, your accounts, your data](docs/studio/TRUST.md) says what leaves the Mac, what agents may do, where that ends, and what
+is missing.
 
-## Default engine
-Godot 4: free, uses text scenes (cheap for agents to read and edit), and exports from the command line to Windows, Linux, macOS and iOS. You can use another engine with `--engine <name>`, then add build scripts for it with `/game-studio:forge-tool`.
+## Good to know
 
-## Developing this toolkit
-See [CONTRIBUTING.md](CONTRIBUTING.md). It covers setting up a checkout, running the checks and sending a change.
+- **It is a preview** and changes often. Update with `git pull` and `studio/app/build_app.sh --install`; your data stays, and the
+  previous version is kept ([more](studio/README.md#updating)).
+- **The names.** azarga is the project. The app is called **Game Studio**, its command `studio`, and its data is in `~/.game-studio`. They are older than
+  the name azarga and stay, so that installed copies go on working.
+- **What it is built on.** [SwilChain](https://github.com/0123azhar/swilchain-public), the Swift framework for agents, for Mac and iPhone apps. It is by
+  the same author, has no dependencies and can be used in your own app.
+- **Only the toolkit?** Its agents, skills and scripts for Claude Code and Codex, for games with Godot too, work without the app:
+  [game-studio](plugins/game-studio/README.md).
+
+| Read on | |
+|---|---|
+| [studio/README.md](studio/README.md) | Everything the studio can do, with every command |
+| [docs/studio/OPERATOR.md](docs/studio/OPERATOR.md) | Day to day: queue work, answer, recover, release |
+| [docs/adr](docs/adr) | Why it is built the way it is |
+| [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md) | Change it, by hand or with an agent |
+| [SECURITY.md](SECURITY.md) | Report a weakness |
+
+MIT licensed ([LICENSE.txt](LICENSE.txt)); what the studio writes for you is yours ([NOTICE.md](NOTICE.md)). The name and the logo have
+[rules of their own](TRADEMARKS.md).

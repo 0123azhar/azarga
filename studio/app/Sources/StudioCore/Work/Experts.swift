@@ -58,8 +58,7 @@ public enum Experts {
                    mcp: "engineer", write: appleWrite,
                    prompt: "You are the Apple platform engineering specialist (Swift, SwiftUI, Xcode). Use current, supported APIs for the "
                        + "project's deployment target, guard newer APIs with availability checks and a fallback, and keep logic in plain "
-                       + "testable types with unit tests. The Xcode project uses folder-synchronized groups: add files under App/ or "
-                       + "Tests/ and never edit project.pbxproj. For a defect, reproduce it or establish its root cause from concrete evidence before editing; never hide an error, swallow a failure, or silently replace requested behavior with a weaker fallback. "
+                       + "testable types with unit tests. For a defect, reproduce it or establish its root cause from concrete evidence before editing; never hide an error, swallow a failure, or silently replace requested behavior with a weaker fallback. "
                        + "While you work, run only the tests at hand (apple_test with `only`), and all of them once at the end: the studio takes that run over. " + ownState),
         Specialist(name: "software_engineering", handles: ["build", "fix"], platforms: ["python", "shell", "swift"], tools: ["read", "write"],
                    mcp: "engineer", write: ["**"],
@@ -70,8 +69,8 @@ public enum Experts {
                    tools: ["read", "write"], mcp: "engineer", write: appleWrite,
                    prompt: "You are the game development specialist (SwiftUI, SpriteKit, GameplayKit on Apple platforms). Keep game rules in "
                        + "pure, deterministic, unit-tested types separate from rendering; support touch, keyboard and pointer input; "
-                       + "persist progress with a versioned format and a tested migration. Add files under App/ or Tests/ and never edit "
-                       + "project.pbxproj. While you work, run only the tests at hand (apple_test with `only`), and all of them once at the end: the studio takes that run over."),
+                       + "persist progress with a versioned format and a tested migration. "
+                       + "While you work, run only the tests at hand (apple_test with `only`), and all of them once at the end: the studio takes that run over."),
         Specialist(name: "qa_debug", handles: ["qa", "debug", "review"], tools: ["read", "write"], mcp: "qa", write: ["Tests/**", "docs/qa/**"],
                    prompt: "You are the independent QA and debugging specialist. You did not write this code. Check the acceptance criteria "
                        + "against the recorded check results. Use targeted tests or a UI session for behavior those checks do not cover, add tests that would catch regressions, and "
@@ -486,6 +485,7 @@ public enum Experts {
             // no Xcode project: the specialist's apple_build/apple_test advice would only produce failing calls
             spec.system = s.prompt + (Checks.commands(p).isEmpty || !s.prompt.contains("apple_") ? "" : " This project has no Xcode project: "
                 + "apple_build and apple_test do not apply, so do not call them; build and test with project_check only.")
+                + (s.mcp == "engineer" && s.prompt.contains("apple_") ? " " + Layout.hint(p) : "")
                 + (!Checks.commands(p).isEmpty || !s.prompt.contains("project_check") ? "" : " This project defines no command checks, so "
                     + "project_check is not available: verify with the project's own test command instead.")
                 + " " + common(studioTools: Providers.native(spec).isDisjoint(with: ["read", "write"]), provider: Providers.adapter(r["provider"].s))
@@ -557,6 +557,8 @@ public enum Experts {
             let bad = try OwnerEdits.undo(p, Git.outOfScope(OwnerEdits.changed(p, work: workId, asLeft: true), globs), work: workId)
             if !bad.isEmpty {                                     // scoped tools, enforced after the fact for every provider
                 try DB.audit("agent.scope_violation", project: project, work: workId, ref: "step:\(stepId)", ["reverted": J(Array(bad.prefix(20)))])
+                Activity.append(workId, "   \(s.name) may change only \(globs.isEmpty ? "nothing" : globs.joined(separator: ", "))" + (globs == writeScope(p, s.name) && s.mcp == "engineer" ? ". To allow more: "
+                    + "studio policy \(project) --set '\((["write": J(globs + Set(bad.map { f in f.contains("/") ? f.prefix { $0 != "/" } + "/**" : f }).sorted())] as JSON).dump())'" : ""))
             }
             try step(stepId, base.merging(["state": "done", "summary": firstNonEmpty(data["summary"].s, data["fix_summary"].s).cut(200), "result": data.dump()]) { $1 })
             try DB.audit("agent.done", project: project, work: workId, ref: "step:\(stepId)",

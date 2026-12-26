@@ -238,6 +238,17 @@ final class TrackTests: WorkflowBase {
         XCTAssertEqual(plan.at(t + 105).goals.map(\.state), [.open])
     }
 
+    /// A goal says what showed it, not what was needed: the owner's word can stand in for a device, and for a test that could not see it.
+    func testAGoalNamesOnlyWhatShowedIt() {
+        let tests = "#4 command tests: 5 passed, 0 failed, 0 skipped", you = "owner #5 owner-observed AC3 on owner: owner confirms: It is easy to read"
+        XCTAssertEqual(Track.by(["automated": tests + "; QA: read it"]), "shown by 5 tests")
+        XCTAssertEqual(Track.by(["automated": tests, "real-device": you, "owner": you]), "shown by 5 tests and you")
+        XCTAssertEqual(Track.by(["automated": tests, "real-device": "device run #6 real-device launch on iPhone: stayed up", "owner": you]), "shown by 5 tests, a real device and you")
+        XCTAssertEqual(Track.by(["automated": "owner confirms #5 owner-observed AC1 on owner: works; checks: " + tests]), "shown by you")
+        XCTAssertEqual(Track.by(["automated": "#4 mac test on macOS: 1 passed, 0 failed", "real-device": "probe #7 runtime AC1 on iPad: ok"]), "shown by 1 test and a real device")
+        XCTAssertEqual(Track.by(["automated": "#4 mac build on macOS: built"]), "shown by tests"); XCTAssertEqual(Track.by([:]), "")
+    }
+
     /// A long step that writes nothing is work, and a night in which a cut-off step stood open is not.
     func testASilentStepIsWork() throws {
         let id = try Projects.enqueue(slug, "feature", "Quiet"), t = Double(Int(Date().timeIntervalSince1970)) - 90_000

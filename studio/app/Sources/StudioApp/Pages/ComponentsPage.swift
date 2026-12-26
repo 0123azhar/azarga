@@ -31,7 +31,11 @@ extension EnvironmentValues {
 }
 
 /// The owner's "Show origins" switch (toolbar and Components page).
-enum Origins { static let key = "showOrigins" }
+enum Origins {
+    static let key = "showOrigins"
+    /// Until somebody has chosen: a demo is for people who do not know the parts yet.
+    static let atFirst = !DemoNote.shown
+}
 
 /// A component's origin tag: coloured capsule with origin icon, module and type. Click opens it on the Components page.
 struct ComponentTag: View {
@@ -66,7 +70,7 @@ struct ComponentTag: View {
 struct PageOrigins: View {
     let page: String
     var compact = false                                     // names only, for narrow panels
-    @AppStorage(Origins.key) private var shown = true
+    @AppStorage(Origins.key) private var shown = Origins.atFirst
     var body: some View {
         let parts = Components.on(page: page)
         if shown, !parts.isEmpty {
@@ -102,7 +106,7 @@ struct OriginBar: View {
 /// Small origin dots for a sidebar row.
 struct RailOrigins: View {
     let page: String
-    @AppStorage(Origins.key) private var shown = true
+    @AppStorage(Origins.key) private var shown = Origins.atFirst
     var body: some View {
         if shown {
             let origins = Set(Components.on(page: page).map(\.origin))
@@ -123,7 +127,7 @@ struct RailRow: View {
 
 /// The sidebar's colour key for the origin dots.
 struct OriginLegend: View {
-    @AppStorage(Origins.key) private var shown = true
+    @AppStorage(Origins.key) private var shown = Origins.atFirst
     var body: some View {
         if shown {
             VStack(alignment: .leading, spacing: 3) {
@@ -154,7 +158,7 @@ struct ComponentsPage: View {
     @State private var hover: String?
     @State private var confirm: Component?
     @State private var tick = 0
-    @AppStorage(Origins.key) private var shown = true
+    @AppStorage(Origins.key) private var shown = Origins.atFirst
     static let nodeWidth: CGFloat = 172, laneGap: CGFloat = 44
 
     var body: some View {

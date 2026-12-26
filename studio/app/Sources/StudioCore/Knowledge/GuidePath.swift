@@ -7,6 +7,7 @@ extension Guide {
     // ---------------------------------------------------------------- in one line
     /// What each capability is for, in one line and in the words somebody would ask with. A test asks for a line for each.
     static let lines: [String: (line: String, icon: String)] = [
+        "demo": ("Watch one feature go through every step, without an account.", "play.circle"),
         "apps": ("Start a new app or bring in one you have, and choose its devices.", "plus.app"),
         "work": ("Say what you want in plain words; pause, resume or cancel it.", "text.bubble"),
         "decisions": ("See what waits for your answer, and answer with one click.", "hand.raised"),
@@ -39,6 +40,7 @@ extension Guide {
     private static let small: Set<String> = ["a", "an", "and", "the", "to", "of", "in", "on", "for", "with", "is", "are", "do", "does", "i", "my", "me", "it", "how", "what", "can", "should", "when", "where", "why", "which", "who", "from", "or", "be", "into", "get", "use", "make"]
     /// Words that people use for something that the catalogue calls by another name.
     private static let also: [String: [String]] = [
+        "demo": ["try", "trial", "tour", "example", "sample", "free", "first"],
         "work": ["feature", "bug", "fix", "task", "change", "build", "stop", "queue"], "decisions": ["approve", "approval", "waiting", "answer", "question"], "proof": ["test", "evidence", "done", "iphone", "ipad", "device"],
         "specialists": ["model", "review", "reviews", "reviewer", "opus", "sonnet", "haiku", "effort", "budget", "cheaper", "tokens"], "usage": ["limit", "limits", "quota", "cost", "price", "money", "tokens", "week", "reserve", "reset", "plan"],
         "debug": ["error", "broken", "fail", "failing", "stuck", "slow", "crash", "log", "logs", "disk"], "phone": ["push", "notification", "notifications", "iphone", "imessage", "telegram"], "restore": ["undo", "backup", "snapshot", "back"],

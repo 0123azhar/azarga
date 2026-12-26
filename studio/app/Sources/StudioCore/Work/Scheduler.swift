@@ -180,11 +180,11 @@ public final class Scheduler {
                 let pend: JSON? = gate ? nil : ((try? Workflow.ownerPending(workId)) ?? nil)
                 let list = zip(pend?["ids"].strings ?? [], pend?["checks"].strings ?? []).enumerated().map { "\($0.offset + 1). [\($0.element.0)] \($0.element.1.cut(120))" }
                 let recommendation = gate
-                    ? (quick.isEmpty ? "test the reported behavior on the physical device, then answer Works or Still fails in the Studio app"
+                    ? (quick.isEmpty ? "test the reported behavior yourself, then answer Works or Still fails in the Studio app"
                                      : quick + " Answer in the Studio app or with `studio decide`.")
                     : why.hasPrefix(AppFolder.blocker) ? quick
                     : pend != nil
-                    ? "if you tested it on the device, answer Works or Still fails for \(list.joined(separator: " ")) in the Studio app or with `studio decide` "
+                    ? "if you tested it, answer Works or Still fails for \(list.joined(separator: " ")) in the Studio app or with `studio decide` "
                       + "(owner proof that completes the evidence finishes the work); otherwise resolve it and choose “try again”"
                     : "resolve it, then choose “try again” in the Studio app (or `studio resume --work \(workId)`)"
                 try Notify.send(project, "Blocked: needs you", Notify.body(why, recommended: recommendation,

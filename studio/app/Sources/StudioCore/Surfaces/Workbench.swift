@@ -47,6 +47,9 @@ enum Workbench {
         .init(name: "scratch", usage: "[new [APP] | remove NAME | list] [--name N] [--simulator iphone|ipad]",
               help: "a throwaway studio to try things in: a copy of the data with a clone of APP, or without APP a sample app; simulated models, no messages, and with --simulator a simulator of its own",
               pos: 0...2) { a, o in try Scratch.command(a, &o) },
+        .init(name: "demo", usage: "[--no-window]",
+              help: "see the studio work in a minute, without an account and at no cost: a feature with two faults on its way through tests, review, your own look and proof; the agents follow a script, everything else is real",
+              pos: 0...0) { a, o in try Demo.command(a, &o) },
     ]
 
     /// Text that has its own OK or FAIL line and may be longer than a command's twenty lines.
@@ -161,7 +164,7 @@ enum Workbench {
 
     /// What the test runs of an app check in its code. `commit`: in a copy of that state, so that a fault can be seen before and after its fix.
     private static func audit(_ what: String, _ commit: String?, _ o: inout CLI.Out) throws {
-        let p = what.contains("/") || what == "." ? nil : try DB.project(what)
+        let p = what.contains("/") || what == "." ? nil : try DB.project(Files.isDir(what) ? what : Projects.slug(of: what))
         var dir = p?["workdir"].s ?? (what.hasPrefix("/") ? what : Files.join(FileManager.default.currentDirectoryPath, what))
         guard Files.isDir(dir) else { throw StudioError.value("\(what) is neither an app of the studio nor a folder") }
         let copy = Files.join(NSTemporaryDirectory(), "studio-audit-\(randomHex(6))")

@@ -4,8 +4,7 @@ Thank you for helping. This page covers setting up a checkout, running the check
 
 ## What you need
 
-- A Mac with macOS 14 or later
-- Xcode or the Xcode Command Line Tools with a Swift 6 toolchain (`swift --version` should report 6.0 or later)
+- A Mac with Xcode 26 or later. The Command Line Tools alone build only the `studio` command: they lack the SwiftUI macros of the window and the XCTest of the tests. The finished app runs on macOS 14 or later
 - Python 3.11 or later for the toolkit check (`python3 --version`)
 - Git
 
@@ -37,7 +36,7 @@ studio/app/check.sh private   # before you publish: no home folders, and none of
 studio/app/check.sh local     # SwilChain's tests, then Studio against ../swilchain-public (when you change both)
 ```
 
-`pinned` and `local` also fail on a compiler warning in Studio's own code. Each check prints a single `OK:` or `FAIL:` line. `--if-new` after the mode skips a check that has already passed on exactly these files. On failure the full log is in `$TMPDIR/gs-check-<mode>.log` (in a worktree with its name at the end). In VS Code the same checks are tasks (**Terminal > Run Task**), and the **Testing** view runs single tests. To try a change in the running app, see the [quickstart](README.md#quickstart).
+`pinned` and `local` also fail on a compiler warning in Studio's own code. Each check prints a single `OK:` or `FAIL:` line. `--if-new` after the mode skips a check that has already passed on exactly these files. On failure the full log is in `$TMPDIR/gs-check-<mode>.log` (in a worktree with its name at the end). In VS Code the same checks are tasks (**Terminal > Run Task**), and the **Testing** view runs single tests. `studio demo` shows a change at work without an account; to try it in the app, see [Then with your own app](README.md#then-with-your-own-app).
 
 Working with an AI agent? [AGENTS.md](AGENTS.md) names the commands that spare it from reading the whole source.
 

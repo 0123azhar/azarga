@@ -16,7 +16,7 @@ enum Scratch {
 
     static func command(_ a: CLI.Args, _ o: inout CLI.Out) throws {
         switch a.pos.first ?? "list" {
-        case "new": o.set(true, "scratch studio ready", try new(a.pos.count > 1 ? a.pos[1] : nil, name: a["name"], simulator: a["simulator"]))
+        case "new": o.set(true, "scratch studio ready", try new(a.pos.count > 1 ? Projects.slug(of: a.pos[1]) : nil, name: a["name"], simulator: a["simulator"]))
         case "remove":
             guard a.pos.count > 1 else { throw StudioError.value("say which one: studio scratch remove NAME") }
             o.set(true, try remove(a.pos[1]))

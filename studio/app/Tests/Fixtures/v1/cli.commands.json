@@ -45,13 +45,13 @@
     "usage": "[<app> [<id>]] [--prefix P]"
   },
   {
-    "help": "adopt an existing repo (worked on in a worktree); --check only reports",
+    "help": "adopt an existing repo (worked on in a worktree): its project says what it is for and where the code is; --check only reports",
     "name": "adopt",
     "pos": [
       2,
       2
     ],
-    "usage": "<repo> <name> [--kind app] [--platforms ios,ipados] [--bundle ID] [--base BRANCH] [--check]"
+    "usage": "<repo> <name> [--kind app] [--platforms ios,ipados,macos] [--bundle ID] [--base BRANCH] [--check]"
   },
   {
     "help": "show or merge project policy: checks, write, providers, guidance",
@@ -646,5 +646,14 @@
       2
     ],
     "usage": "[new [APP] | remove NAME | list] [--name N] [--simulator iphone|ipad]"
+  },
+  {
+    "help": "see the studio work in a minute, without an account and at no cost: a feature with two faults on its way through tests, review, your own look and proof; the agents follow a script, everything else is real",
+    "name": "demo",
+    "pos": [
+      0,
+      0
+    ],
+    "usage": "[--no-window]"
   }
 ]

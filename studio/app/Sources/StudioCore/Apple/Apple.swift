@@ -209,9 +209,15 @@ public enum Apple {
         var scheme = pol["scheme"].s
         if scheme.isEmpty, !proj.isEmpty {
             let shared = Files.ls(Files.join(root, proj, "xcshareddata", "xcschemes")).filter { $0.hasSuffix(".xcscheme") }
-            scheme = ((shared.first ?? proj) as NSString).deletingPathExtension
+            scheme = (((shared.first ?? proj) as NSString).lastPathComponent as NSString).deletingPathExtension
         }
         return (proj, scheme)
+    }
+
+    /// What xcodebuild is told to build: the workspace of an app that needs one, else its project.
+    static func container(_ p: JSON, _ project: String) -> [String] {
+        let space = p["policy"]["apple"]["workspace"].s
+        return space.isEmpty ? ["-project", project] : ["-workspace", space]
     }
 
     @discardableResult
@@ -303,7 +309,13 @@ public enum Apple {
             return ["result": J(ok ? "pass" : "fail"), "summary": J(summary), "errors": J(errorsOf(r.text)), "evidence_id": .int(eid), "log": J(logPath)]
         }
         let (proj, scheme) = xcproject(p)
-        if proj.isEmpty { return ["result": "fail", "summary": "no .xcodeproj in the repository", "errors": [], "blocker": ""] }
+        if proj.isEmpty {
+            return ["result": "fail", "summary": J("no .xcodeproj at the top of the repository. Name it, or the commands that check the app: studio policy \(project) --set "
+                + "'{\"apple\": {\"project\": \"FOLDER/NAME.xcodeproj\"}}' or '{\"checks\": [{\"name\": \"tests\", \"cmd\": [\"swift\", \"test\"]}]}'"), "errors": [], "blocker": ""]
+        }
+        if platform == "macos", !Workflow.runsOnMac(p) {           // Xcode would take the Mac for an iPhone, and ask for a signing certificate
+            return ["result": "fail", "summary": J("\(p["name"].s) has no Mac version: use ios-sim, the iOS Simulator"), "errors": [], "blocker": ""]
+        }
         var d = device ?? .null
         if platform == "ios-sim", !d["booted"].truthy {            // callers that already booted one skip a second simctl round
             let (sel, st) = readySimulator(Simulator.wanted(p, d["udid"].s))
@@ -317,7 +329,7 @@ public enum Apple {
         var logPath = Files.join(art, "\(action)-\(platform)-\(stamp).log")
         let bundle = Files.join(art, "\(action)-\(platform)-\(stamp).xcresult")
         let pol = p["policy"]["apple"]
-        var args = ["xcodebuild", action, "-project", proj, "-scheme", scheme, "-derivedDataPath", dd]
+        var args = ["xcodebuild", action] + container(p, proj) + ["-scheme", scheme, "-derivedDataPath", dd]
         var kind = "", target = "", os = "", sdk = "", devName = "", signing: [String] = [], hold: SimulatorDriver.Hold?
         defer { hold?.release() }
         switch platform {

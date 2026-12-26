@@ -163,6 +163,7 @@ extension Providers {
 
     /// The studio's part of a simulated QA run: when the script gives no acceptance checks, pass every criterion in the prompt.
     static func simShape(_ spec: RunSpec, _ data: inout JSON) {
+        if Demo.here { return DemoScript.answer(spec, &data) }
         guard spec.node == "qa", data["acceptance_checks"].arr.isEmpty,
               let block = spec.prompt.components(separatedBy: "ACCEPTANCE CRITERIA (verified by the orchestrator):\n").dropFirst().first else { return }
         let criteria = block.lines.prefix { $0.hasPrefix("- ") }.map { Proof.split(String($0.dropFirst(2))).1 }

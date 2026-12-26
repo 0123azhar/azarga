@@ -16,6 +16,17 @@ final class OwnerMCPTests: Base {
         m.handle(["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": J(name), "arguments": args]])!["result"]["content"][0]["text"].s
     }
 
+    // A chat app calls an app what its owner calls it.
+    func testAnAppIsFoundByItsNameAsTyped() throws {
+        _ = try Projects.new("Café Timer", parent: tmp, scaffold: false)
+        let m = OwnerMCP()
+        XCTAssertTrue(rpc(m, "queue_work", ["app": "Café Timer", "kind": "feature", "title": "Share a recipe"]).hasPrefix("OK"))
+        XCTAssertEqual(try DB.one("SELECT project FROM work WHERE title='Share a recipe'")?["project"].s, "cafe-timer")
+        XCTAssertTrue(rpc(m, "set_preference", ["project": "Cafe Timer", "key": "tone", "value": "short"]).hasPrefix("OK"))
+        XCTAssertEqual(try Prefs.list("cafe-timer").map { $0["project"].s }, ["cafe-timer"])
+        XCTAssertTrue(rpc(m, "queue_work", ["app": "Tea Timer", "kind": "feature", "title": "x"]).contains("Tea Timer"))
+    }
+
     func testDirectModeGivesOnlyTheStudioAgentAppDo() throws {
         XCTAssertFalse(OwnerMCP(actor: "agent:chat@claude").toolNames.contains("app_do"))               // off by default
         XCTAssertFalse(StudioAgent.system(direct: false).contains("Direct mode is on"))

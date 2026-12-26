@@ -26,9 +26,10 @@ enum DeviceLook {
         } ?? ready
         guard let first = mine.first else { throw StudioError.value("no device is ready: \(devices.first.map { DeviceRun.pick([$0], types: [$0["type"].s.lowercased()]).refusal["summary"].s } ?? "none is paired")") }
         guard a.pos.count > 1 else { throw StudioError.value("\(verb) needs the app: its name in the studio or its bundle identifier") }
+        let named = try Projects.slug(of: a.pos[1])
         switch verb {
         case "files":
-            let app = try bundle(a.pos[1]), filter = a.pos.count > 2 ? a.pos[2] : ""
+            let app = try bundle(named), filter = a.pos.count > 2 ? a.pos[2] : ""
             var rows: [String] = [], ok = false
             for d in mine {
                 guard let c = DeviceData.content(d["udid"].s, app) else { rows.append("\(d["name"].s): the app's files cannot be read (not installed there, from the App Store, or the device is locked)"); continue }
@@ -40,22 +41,22 @@ enum DeviceLook {
             o.set(ok, "files of \(app)", rows)
         case "fetch":
             guard a.pos.count > 2, mine.count == 1 else { throw StudioError.value(a.pos.count > 2 ? "--device says which: \(mine.map { $0["name"].s }.joined(separator: ", "))" : "fetch needs the file, as `studio device files` names it") }
-            let app = try bundle(a.pos[1]), from = a.pos[2], dir = a["save"] ?? NSTemporaryDirectory()
+            let app = try bundle(named), from = a.pos[2], dir = a["save"] ?? NSTemporaryDirectory()
             let to = Files.join(dir.hasPrefix("/") ? dir : Files.join(FileManager.default.currentDirectoryPath, dir), (from as NSString).lastPathComponent)
             try FileManager.default.createDirectory(atPath: (to as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
             let r = DeviceData.ctl(["copy", "from"] + DeviceData.container(first["udid"].s, app) + ["--source", from, "--destination", to])
             guard r.0 == 0, Files.exists(to) else { return o.set(false, "\(from) did not come: \(r.1.trimmed.tail(300))") }
             o.set(true, to, describe(to))
         case "crashes":
-            let since = Date().timeIntervalSince1970 - 14 * 86400, app = a.pos[1]
+            let since = Date().timeIntervalSince1970 - 14 * 86400
             var ok = true
-            let id = try bundle(app), rows = mine.map { d -> String in
-                let udid = d["udid"].s, exe = executable(app) ?? DeviceData.program(udid, id)
+            let id = try bundle(named), rows = mine.map { d -> String in
+                let udid = d["udid"].s, exe = executable(named) ?? DeviceData.program(udid, id)
                 guard let exe else { ok = false; return "\(d["name"].s): nobody can tell: \(id) is not installed there, or the device is locked" }
                 guard let all = DeviceRun.crashes(udid, exe: exe, since: since) else { ok = false; return "\(d["name"].s): nobody can tell: its crash reports cannot be read. Is it unlocked and connected?" }
                 return "\(d["name"].s): " + (all.first.map { DeviceRun.fetch($0, udid, NSTemporaryDirectory()) }.map { "\($0["signature"].s)  \($0["path"].s)" } ?? "none")
             }
-            o.set(ok, "crash reports of \(app), the last 14 days", rows)
+            o.set(ok, "crash reports of \(named), the last 14 days", rows)
         default: throw StudioError.value("device takes files, fetch or crashes; alone it says how the devices stand")
         }
     }

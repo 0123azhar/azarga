@@ -21,7 +21,7 @@ final class GuideTests: Base {
     /// Questions as people ask them, and the entry that has to come first.
     func testAQuestionFindsItsEntryWhileItIsTyped() {
         for (asked, id) in [("When does my limit reset?", "usage"), ("how do I undo a change", "restore"), ("connect cursor", "connections"), ("put my app on TestFlight", "apple"), ("which model reviews the code", "specialists"),
-                            ("get a push on my phone", "phone"), ("something keeps failing", "debug"), ("git issue to pull request", "factory"), ("bring in an existing app", "apps"), ("pau", "work"), ("set_preference", "prefs")] {
+                            ("get a push on my phone", "phone"), ("something keeps failing", "debug"), ("git issue to pull request", "factory"), ("bring in an existing app", "apps"), ("can I try it without an account", "demo"), ("pau", "work"), ("set_preference", "prefs")] {
             XCTAssertEqual(Guide.find(asked).first, id, "\(asked): \(Guide.find(asked))")
         }
         for nothing in ["", "   ", "how do I", "zeppelin", "?!", String(repeating: "x", count: 60_000)] { XCTAssertEqual(Guide.find(nothing), [], String(nothing.prefix(20))) }

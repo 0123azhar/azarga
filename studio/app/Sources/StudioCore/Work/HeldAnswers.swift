@@ -1,4 +1,4 @@
-// An answer that the owner clicked by mistake. "I tested it on the device: it works" used to be recorded at once, and seconds later the studio
+// An answer that the owner clicked by mistake. "I tested it: it works" used to be recorded at once, and seconds later the studio
 // had closed the work on it. The window now holds such an answer for a moment, with an Undo. Nothing is recorded before that time is over, so
 // there is nothing to repair afterwards; when the app is closed meanwhile, the question simply stays open.
 @_spi(Internal) import SwilChainCore

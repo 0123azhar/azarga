@@ -3,6 +3,7 @@
 // The endpoints are undocumented, so a failure goes to the owner's fallback choice in `Quota.refresh`.
 // Tokens are only held in memory for the request; they are never logged, stored or shown.
 // Keychain permission is tracked per provider in kv `keychain` and audited when it changes.
+// The component switch `usage_sign_in` turns all of it off: then no sign-in is opened and nothing is sent.
 @_spi(Internal) import SwilChainCore
 import Foundation
 
@@ -37,6 +38,7 @@ public enum DirectUsage {
     /// Keychain permission and last read result per provider, for the Usage page and owner tools.
     public static func status() -> JSON { (try? DB.kvGet("keychain")) ?? [:] }
 
+    /// `kc`: what the Keychain said (see `keychain`), or off while the owner's switch is off.
     static func note(_ provider: String, keychain kc: String, detail: String = "", source: String = "", read: String) {
         let stored: String? = try? DB.kvChange("keychain") { k in
             let prev = k[provider]["keychain"].s
@@ -56,6 +58,11 @@ public enum DirectUsage {
 
     /// Read and record one provider. Returns nil on success, otherwise why it failed. Codex also returns a run snapshot.
     public static func read(_ provider: String, auto: Bool) -> (why: String?, snap: JSON?) {
+        guard Components.isOn("usage_sign_in") else {
+            let why = "reading it with your sign-in is switched off"
+            note(provider, keychain: "off", read: why)
+            return (why, nil)
+        }
         do { return provider == "claude" ? (try claude(auto: auto), nil) : try codex(auto: auto) }
         catch { note(provider, keychain: status()[provider]["keychain"].s, read: "\(error)".cut(160)); return ("\(error)".cut(160), nil) }
     }

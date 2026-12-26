@@ -65,11 +65,11 @@ extension Track {
     }
     /// A failed check in words: the name of a test is a sentence without its spaces.
     static func why(_ told: String) -> String {
-        guard let m = Rx(#"(\d+) failed.*?; (?:\w+\.)?(\w+)\(\)"#).first(told), let n = Int(m[1]), n > 0 else {
+        guard let m = Rx(#"(\d+) failed.*?; (?:“(.+?)”|(?:\w+\.)?(\w+)\([\w:]*\))"#).first(told), let n = Int(m[1]), n > 0 else {
             if let e = compiler(told) { return "\(e.file):\(e.line): \(e.text)" }
             return plain(told.hasPrefix("0 passed, 0 failed, 0 skipped | ") ? String(told.dropFirst(32)) : told).cut(240)
         }
-        return "\(n == 1 ? "1 test fails" : "\(n) tests fail\(n > 1 ? ", first" : "")"): “\(sentence(m[2]))”"
+        return "\(n == 1 ? "1 test fails" : "\(n) tests fail\(n > 1 ? ", first" : "")"): “\(m[2].isEmpty ? sentence(m[3]) : m[2])”"
     }
     /// The same for one line on a page: no folders of this Mac, no signs that only separate, no more than it takes.
     static func failure(_ told: String) -> String {

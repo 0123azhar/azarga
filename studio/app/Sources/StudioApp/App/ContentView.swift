@@ -17,7 +17,7 @@ struct ContentView: View {
     @State private var columns = NavigationSplitViewVisibility.all
     @State private var scope = Scope()
     @State private var focus: String?
-    @AppStorage(Origins.key) private var originsShown = true
+    @AppStorage(Origins.key) private var originsShown = Origins.atFirst
 
     /// What the page is about, which the panel beside it follows.
     private var place: Scope { if case .app(let slug) = page { return Scope(app: slug) }; return page == .specialists ? scope : Scope() }
@@ -62,6 +62,7 @@ struct ContentView: View {
 
     func detail(_ s: JSON, _ app: JSON?) -> some View {
         VStack(spacing: 0) {
+            if DemoNote.shown { DemoNote() }
             NoticeBar()
             ScrollViewReader { reader in ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -199,7 +200,8 @@ struct UsageFallbackAsk: ViewModifier {
         let p = asks.keys.sorted().first { !answered.contains("\($0):\(asks[$0]!["ts"].dbl)") }
         let a = p.map { asks[$0]! } ?? .null
         let name = p == "claude" ? "Claude" : "ChatGPT (Codex)"
-        return content.alert("\(name) usage couldn't be read from the Keychain", isPresented: Binding(get: { p != nil }, set: { _ in })) {
+        let off = p != nil && !Components.isOn("usage_sign_in")
+        return content.alert(off ? "Read \(name) usage another way?" : "\(name) usage couldn't be read from the Keychain", isPresented: Binding(get: { p != nil }, set: { _ in })) {
             if let p {
                 let answer = { (c: String) in
                     answered.insert("\(p):\(a["ts"].dbl)")
@@ -237,6 +239,22 @@ private struct PauseStyle: ViewModifier {
     let toolbar: Bool, paused: Bool
     @ViewBuilder func body(content: Content) -> some View {
         if toolbar { content.labelStyle(.titleAndIcon).foregroundStyle(paused ? Theme.warn : Theme.text) } else { content.buttonStyle(Pill(primary: paused)) }
+    }
+}
+
+/// Says what is real in a demo, and how to go on with an app of one's own.
+struct DemoNote: View {
+    static let shown = Demo.here
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: "theatermasks").foregroundStyle(Theme.accent).accessibilityHidden(true)
+            Text("**Demo.** The agents follow a script. The commits, the compiler, the tests and the proof are real. For your own app: `studio doctor` says what is missing, `studio adopt FOLDER NAME` brings it in.")
+                .textSelection(.enabled).lineLimit(3)            // no fixedSize here: at no width it is taller than the screen, and the window grows with it
+            Spacer(minLength: 0)
+        }
+        .font(.callout).padding(10)
+        .glass(RoundedRectangle(cornerRadius: 14, style: .continuous), tint: Theme.accent.opacity(0.12))
+        .padding(.horizontal, 20).padding(.top, 10)
     }
 }
 

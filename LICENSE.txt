@@ -19,10 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
-Additional permission for generated output
-
-Files that the templates in plugins/game-studio/templates/, the toolkit scripts
-or Studio write into your own app or game repository are yours. You may use,
-modify and distribute that output under any terms you choose, without
-including the copyright notice or permission notice above.

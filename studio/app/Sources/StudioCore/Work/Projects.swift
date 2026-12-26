@@ -15,6 +15,13 @@ public enum Projects {
         return Rx("[^a-z0-9]+").sub(latin.lowercased(), "-").trimmingCharacters(in: CharacterSet(charactersIn: "-"))
     }
 
+    /// The app that a name stands for: its slug ("myapp"), or its name as its owner writes it ("MyApp"). A name that no app has stays as it is.
+    static func slug(of name: String) throws -> String {
+        guard try DB.project(name) == nil else { return name }
+        let slug = slugify(name)
+        return try DB.project(slug) == nil ? name : slug
+    }
+
     /// The toolkit's own settings (`gs config`), next to the studio's folder.
     private static var toolkitSettings: String { Files.join(Config.gsHome(), "config.json") }
 
@@ -241,11 +248,10 @@ public enum Projects {
         out["dirty"] = .int(dirty)
         if dirty > 0 { notes.append("\(dirty) uncommitted file\(dirty == 1 ? "" : "s") stay only in your folder. The studio starts from the last commit, so commit what it should see.") }
         if Files.exists(Files.join(root, ".gitmodules")) { notes.append("Submodules are not checked out in the studio's copy.") }
-        let names = Files.ls(root)
-        let xcode = names.contains { $0.hasSuffix(".xcodeproj") }
-        out["xcode"] = .bool(xcode)
-        if !xcode {
-            notes.append("No Xcode project at the top level. Add build and test commands afterwards (`studio policy \(slug.isEmpty ? "APP" : slug) --set '{\"checks\": [...]}'`) so the studio can verify its work.")
+        if base == "HEAD" || locals.contains(base) {                               // what the studio's copy will hold
+            let found = Layout(root, at: Git.run(root, "branch", "--list", branch).isEmpty ? base : branch, slug: slug)
+            out["policy"] = .object(found.policy); out["platforms"] = J(found.platforms); out["bundle_id"] = J(found.bundleId); out["layout"] = J(found.notes)
+            notes += found.notes
         }
         if Restore.isSelf(root) { notes.append("This is the studio's own source: a restore point is saved automatically before each work item.") }
         return done()
@@ -254,12 +260,14 @@ public enum Projects {
     /// Register an existing repo; all studio work happens in a separate worktree on branch studio/<slug>.
     /// Runs `adoptCheck` first and refuses on any blocker. `base` = the branch to start from and follow (stored as policy
     /// `base`); "HEAD" starts from the current commit and follows main/master. A failed adoption leaves nothing behind.
+    /// `platforms` and `bundleId`: what the project itself says, unless they are given. Its layout goes into the policy (`Layout`).
     @discardableResult
-    public static func adopt(_ repo: String, _ name: String, kind: String = "app", platforms: [String] = ["ios", "ipados"], bundleId: String = "",
+    public static func adopt(_ repo: String, _ name: String, kind: String = "app", platforms: [String]? = nil, bundleId: String = "",
                              base: String = "HEAD") throws -> JSON {
-        let c = adoptCheck(repo, name, base: base)
+        let c = adoptCheck(repo, name, base: base), said = c["platforms"].strings
         if let b = c["blockers"].strings.first { throw StudioError.value(b) }
-        let repo = c["repo"].s, slug = c["slug"].s, wt = c["workdir"].s, branch = c["branch"].s, platforms = normalized(platforms, kind: kind)
+        let repo = c["repo"].s, slug = c["slug"].s, wt = c["workdir"].s, branch = c["branch"].s
+        let platforms = normalized(platforms ?? (said.isEmpty ? ["ios", "ipados"] : said), kind: kind)
         var madeTree = false, madeBranch = false
         do {
             if !Files.exists(wt) {
@@ -274,8 +282,16 @@ public enum Projects {
                          name, repo, wt, kind, J(platforms).dump(), now(), slug)
                 try DB.audit("project.restored", project: slug, ["repo": J(repo), "workdir": J(wt)])
                 try workspace(slug)
-            } else { _ = try insert(slug, name, repo, kind, platforms, bundleId, wt) }
-            if base != "HEAD" { try DB.x("UPDATE projects SET policy=? WHERE slug=?", (["base": J(base)] as JSON).dump(), slug) }
+            } else { _ = try insert(slug, name, repo, kind, platforms, firstNonEmpty(bundleId, c["bundle_id"].s), wt) }
+            // What the owner has set before the app was deleted stays.
+            let found = c["policy"].obj, mine = try DB.project(slug)!["policy"].obj
+            var policy = found.merging(mine) { $1 }
+            if let apple = found["apple"]?.obj, let own = mine["apple"]?.obj { policy["apple"] = .object(apple.merging(own) { $1 }) }
+            if base != "HEAD" { policy["base"] = J(base) }
+            if policy != mine {
+                try DB.x("UPDATE projects SET policy=? WHERE slug=?", JSON.object(policy).dump(), slug)
+                try DB.audit("project.policy", project: slug, ["keys": J(policy.keys.filter { policy[$0] != mine[$0] }.sorted()), "from": "adopt"])
+            }
             return try DB.project(slug)!
         } catch {
             if madeTree { Git.run(repo, "worktree", "remove", "--force", wt) }

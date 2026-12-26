@@ -25,7 +25,7 @@ extension Workflow {
     public static func ownerVerification(_ workId: Int, passed: Bool, failed: [String] = [], note: String = "", actor: String) throws {
         guard let w = try DB.work(workId), let row = try DB.one("SELECT next, state FROM wf WHERE work_id=?", workId),
               var st = JSON.parse(row["state"].s), let pend = try ownerPending(workId) else {
-            throw StudioError.value("work #\(workId) has no criterion waiting for owner or physical-device evidence")
+            throw StudioError.value("work #\(workId) has nothing that waits for the owner's check")
         }
         let candidate = pend["candidate"].s
         let checks = pend["checks"].strings, ids = pend["ids"].strings
@@ -58,7 +58,7 @@ extension Workflow {
             let resume = row["next"].s
             try save(workId, ledger["proven"].truthy || pend["gate"].truthy || resume.isEmpty ? "acceptance_gate" : resume, st)
         } else {
-            let finding: JSON = ["severity": "P1", "title": "Physical-device acceptance failed", "detail": J(observation), "file": ""]
+            let finding: JSON = ["severity": "P1", "title": "The owner's own check failed", "detail": J(observation), "file": ""]
             st["qa"]["doubts"] = .array(doubts(st))               // this answer is about something else
             st["qa"]["passed"] = false
             st["qa"]["findings"] = [finding]

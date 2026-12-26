@@ -328,12 +328,13 @@ public enum Track {
         stages = (stages + checks.filter { $0.station == .you }.map { Stage(node: "owner", from: $0.ts, to: $0.ts) }).sorted { $0.from < $1.from }
 
         let seen = try DB.q("SELECT id, ts FROM evidence WHERE work_id=?", id).reduce(into: [Int: Double]()) { $0[$1["id"].int] = $1["ts"].dbl }
-        let items = ((try? Proof.report(id)) ?? [:])["items"].arr, needs = Set(items.flatMap { $0["needs"].strings })
+        let items = ((try? Proof.report(id)) ?? [:])["items"].arr, hands = Checks.commands((try? DB.project(w["project"].s)) ?? [:]).isEmpty      // else no step of this work runs on a device
+        let needs = Set(items.flatMap { $0["needs"].strings }).subtracting(hands ? [] : ["real-device"])
         let goals = items.map { i -> Goal in
             let proof = i["proof"].obj.sorted { $0.key < $1.key }.map(\.value.s), told = proof.joined(separator: " ") + i["failed"].s
             let at = Rx("#(\\d+) ").all(told).compactMap { Int($0[1]).flatMap { seen[$0] } }.max()
             let state: Goal.State = i["status"].s == "proven" ? .proven : i["status"].s == "failed" ? .failed : done ? .closed : !live && !Set(i["missing"].strings).isDisjoint(with: ["owner", "real-device"]) ? .yours : .open
-            return Goal(id: i["id"].s, text: i["criterion"].s.trimmed, state: state, by: state == .proven ? by(i["needs"].strings, told) : state == .failed ? i["failed"].s.cut(200) : "", at: at)
+            return Goal(id: i["id"].s, text: i["criterion"].s.trimmed, state: state, by: state == .proven ? by(i["proof"].obj.mapValues(\.s)) : state == .failed ? i["failed"].s.cut(200) : "", at: at)
         }
 
         let s = JSON.parse(try DB.one("SELECT state FROM wf WHERE work_id=?", id)?["state"].s) ?? [:]
@@ -370,11 +371,13 @@ public enum Track {
                     events: events, goals: goals, needs: needs, stages: stages, checks: checks, commits: commits, shots: shots, shifts: shifts)
     }
 
-    private static func by(_ needs: [String], _ told: String) -> String {
+    /// What showed a goal, from its proofs (`Proof`): each names its source, and "owner …" is the owner's word, also where a test or a device was needed.
+    static func by(_ proof: [String: String]) -> String {
         var out: [String] = []
-        if needs.contains("automated") { out.append(Rx("(\\d+) passed").first(told).map { "\($0[1]) tests" } ?? "tests") }
-        if needs.contains("real-device") { out.append("a real device") }
-        if needs.contains("owner") { out.append("you") }
+        func shown(_ need: String) -> String? { proof[need].flatMap { $0.hasPrefix("owner ") ? nil : $0 } }
+        if let tests = shown("automated") { out.append(Rx("(\\d+) passed").first(tests).map { $0[1] == "1" ? "1 test" : "\($0[1]) tests" } ?? "tests") }
+        if shown("real-device") != nil { out.append("a real device") }
+        if proof.values.contains(where: { $0.hasPrefix("owner ") }) { out.append("you") }
         return out.isEmpty ? "" : "shown by " + (out.count > 1 ? out.dropLast().joined(separator: ", ") + " and " + out.last! : out[0])
     }
 }

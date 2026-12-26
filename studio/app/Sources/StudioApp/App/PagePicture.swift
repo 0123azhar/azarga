@@ -8,7 +8,11 @@ import SwiftUI
 @main
 enum Launch {
     @MainActor static func main() {
-        if let picture = PagePicture(CommandLine.arguments) { picture.take() } else { StudioApp.main() }
+        if let picture = PagePicture(CommandLine.arguments) { return picture.take() }
+        // The page to begin with, as "app/NAME". Not an argument: AppKit takes one for a file to open.
+        let page = (ProcessInfo.processInfo.environment["STUDIO_PAGE"] ?? "").components(separatedBy: "/")
+        if Page.ids.contains(page[0]) { StudioApp.first = Page.named(page[0], firstApp: page.count > 1 ? page[1] : nil) }
+        StudioApp.main()
     }
 }
 
